@@ -27,6 +27,17 @@ public sealed record AutoAssessment
     /// </summary>
     public bool LocalPlan { get; init; }
 
+    /// <summary>Keep a contextual reply to completed work in the main acting conversation.</summary>
+    public AutoAssessment ContinueImplementation(string text, string? previousRequest, string? previousReply)
+    {
+        if (Kind != "question" || Topic != "current" || string.IsNullOrWhiteSpace(previousRequest) ||
+            string.IsNullOrWhiteSpace(previousReply) || !MessageRouting.IsFollowUp(text) ||
+            MessageRouting.Assess(previousRequest).Intent == RouteIntent.Ask)
+            return this;
+
+        return this with { Kind = "action" };
+    }
+
     public static AutoAssessment Local(string text)
     {
         var route = MessageRouting.Assess(text);

@@ -8,6 +8,25 @@ namespace Codale.Core.Tests;
 public sealed class AutoPlanningTests
 {
     [Theory]
+    [InlineData("what about dark mode?")]
+    [InlineData("how about the mobile layout?")]
+    [InlineData("why did you change that?")]
+    public void Questions_following_implementation_continue_as_work(string text)
+    {
+        var assessment = AutoAssessment.Local(text).ContinueImplementation(text, "add a login page", "Added the login page.");
+        Assert.Equal(RouteIntent.Act, assessment.Intent);
+    }
+
+    [Fact]
+    public void Questions_without_a_completed_implementation_remain_questions()
+    {
+        const string text = "what about dark mode?";
+        var assessment = AutoAssessment.Local(text);
+        Assert.Equal(RouteIntent.Ask, assessment.ContinueImplementation(text, null, null).Intent);
+        Assert.Equal(RouteIntent.Ask, assessment.ContinueImplementation(text, "how does login work?", "It uses a session.").Intent);
+        Assert.Equal(RouteIntent.Ask, (assessment with { Topic = "new" }).ContinueImplementation(text, "add a login page", "Done.").Intent);
+    }
+    [Theory]
     [InlineData("build a complete authentication system with sessions, roles and tests")]
     [InlineData("add billing with subscriptions")]
     [InlineData("rewrite the storage architecture")]

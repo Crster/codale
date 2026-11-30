@@ -68,7 +68,7 @@ public static partial class MessageRouting
         "(b) the work is large and cross-cutting: a new subsystem such as authentication or billing, a migration, " +
         "or a rewrite or re-architecture spanning many files, or (c) the target or desired result cannot be identified at all " +
         "('make it better'). Size, the word new, or a missing detail the agent can reasonably choose never means plan.\n" +
-        "ask: explanation, investigation, review or comparison with no requested changes. " +
+        "ask: only when the user seeks information, including yes/no questions, explanations, reviews or comparisons, with no requested changes. " +
         "'Why is X slow? Fix it' is act. 'How do I fix X?' is ask. " +
         "An acknowledgment followed by a question ('yes, why is it broken?') is ask, not approval to edit. " +
         "Use last_agent_message only to resolve replies such as approvals or answers to questions. " +
@@ -142,7 +142,7 @@ public static partial class MessageRouting
         if (IsPlanOnly(text)) return new(message, RouteIntent.Plan, NewTopic: false, Confident: true);
 
         // A question that asks for nothing to change. Long text may hide a request inside pasted detail: the model reads it.
-        if (IsQuestion(text) && !IsChangeRequest(text) && !BugConfirmation().IsMatch(text))
+        if (IsQuestion(text) && !IsChangeRequest(text))
             return new(message, RouteIntent.Ask, NewTopic: false, Confident: text.Length <= MaxPureQuestionChars);
 
         // Large subsystems, rewrites and migrations, and requests with no identifiable target always plan, unless the
@@ -162,10 +162,6 @@ public static partial class MessageRouting
     }
 
     private const int MaxPureQuestionChars = 600;
-
-    /// <summary>"is this correct? the totals are over 100%": the user reports a problem and wants it fixed, so it is not an ask.</summary>
-    [GeneratedRegex(@"^(?:is|are)\s+(?:this|that|these|those|it)\s+(?:correct|right|expected|normal|intended|a\s+bug|wrong|broken|supposed\s+to)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex BugConfirmation();
 
     /// <summary>
     /// Plans that hold whatever the model says: an explicit plan request, work that is big, a new feature or too
@@ -359,15 +355,14 @@ public static partial class MessageRouting
     }
 
     /// <summary>
-    /// True when the message reads as a question: it opens with an interrogative or an
-    /// explain-style verb, or is punctuated as one. Anything else - a statement, a
+    /// True when the message opens with an interrogative or an explain-style verb.
+    /// A question mark alone does not make a request read-only. Anything else - a statement, a
     /// complaint, a wish - is not something an ask turn should take.
     /// </summary>
     public static bool IsQuestion(string message)
     {
-        var text = Codale.Core.Agents.SessionTitles.StripFillers(message.Trim());
-        text = AcknowledgementPrefix().Replace(text, "");
-        return QuestionOpener().IsMatch(text) || message.TrimEnd().EndsWith('?');
+        var text = AcknowledgementPrefix().Replace(PolitenessPattern().Replace(message.Trim(), ""), "");
+        return QuestionOpener().IsMatch(text) || QuestionOpener().IsMatch(Codale.Core.Agents.SessionTitles.StripFillers(text)) || YesNoQuestion().IsMatch(text);
     }
 
     [GeneratedRegex(@"[.!?;,\r\n]+\s*")]
@@ -395,16 +390,16 @@ public static partial class MessageRouting
     private static partial Regex BackReference();
 
     /// <summary>
-    /// How a question opens: an interrogative, an auxiliary with its subject ("is the build broken", "do we have", but not
-    /// "do the same"), or an explain-style verb. "investigate", "check" and "look into" are not here: they usually lead to a fix.
+    /// Information-seeking openers. "investigate", "check" and "look into" are not here: they usually lead to a fix.
     /// </summary>
     [GeneratedRegex(
         @"^(?:what|whats|what's|why|how|where|when|which|who|whom|whose|" +
-        @"(?:is|are|was|were|does|did|can|could|should|would|will|has|have|am)\s+(?:you|we|i|they|he|she|it|this|that|these|those|there|the|a|an|my|our|your|any|some|all|each|every)\b|" +
-        @"do\s+(?!(?:the\s+same|that|this|it|so|these|those)\b)(?:you|we|i|they|he|she|there|the|a|an|my|our|your|any|some|all|each|every|this)\b|" +
-        @"explain|describe|tell\s+me|walk\s+me|summari[sz]e|review|compare|list|find\s+out|check\s+whether|check\s+if|i\s+wonder|any\s+(?:idea|way|suggestion)s?|is\s+there|are\s+there|how\s+come)\b",
+        @"explain|describe|tell\s+me|walk\s+me|summari[sz]e|review|compare|list|find\s+out|check\s+whether|check\s+if|i\s+wonder|(?:i\s+)?(?:want|need|would\s+like|'d\s+like)\s+to\s+know|any\s+(?:idea|way|suggestion)s?)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex QuestionOpener();
+
+    [GeneratedRegex(@"^(?:is|are|was|were|does|did|can|could|should|would|will|has|have|am|do)\s+[\p{L}\p{N}_]+\b", RegexOptions.IgnoreCase)]
+    private static partial Regex YesNoQuestion();
 
     private static string Clip(string text, int max)
     {

@@ -64,6 +64,7 @@ public sealed partial class ChatViewModel
             assessment = assessment with { Topic = "new" };
         // An empty chat is a fresh topic: only then (or on a new topic) can a planner be worth its cost.
         if (earlier.Length == 0) assessment = assessment with { FreshTopic = true };
+        assessment = assessment.ContinueImplementation(text, earlier.LastOrDefault(), LastRoutingReply);
         _autoAssessment = assessment;
         OnPropertyChanged(nameof(AutoRoutingDetails));
         TopicRedirect? redirect = assessment.Topic switch

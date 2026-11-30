@@ -88,7 +88,6 @@ public sealed class MessageRoutingTests
     [InlineData("how does the router decide?")]
     [InlineData("what is the default mode")]
     [InlineData("can you explain the todo flow")]
-    [InlineData("does the todo depend on the mode?")]
     [InlineData("why does the terminal flicker")]
     public void A_pure_question_stays_ask_when_the_model_says_ask(string original)
     {
@@ -96,6 +95,30 @@ public sealed class MessageRoutingTests
 
         Assert.Equal(RouteIntent.Ask, decision.Intent);
     }
+
+    [Theory]
+    [InlineData("can we add login page")]
+    [InlineData("can we add a login page?")]
+    [InlineData("could you implement the login page?")]
+    [InlineData("the login page needs work?")]
+    public void Polite_requests_and_question_marks_do_not_force_ask(string message)
+    {
+        Assert.NotEqual(RouteIntent.Ask, MessageRouting.RouteWithoutModel(message).Intent);
+        Assert.NotEqual(RouteIntent.Ask, MessageRouting.Interpret(Call("ask", "yes"), message).Intent);
+    }
+
+    [Theory]
+    [InlineData("what does the login page do?")]
+    [InlineData("when is the user logged in?")]
+    [InlineData("where is the login page?")]
+    [InlineData("how can we add a login page?")]
+    [InlineData("does the todo depend on the mode?")]
+    [InlineData("is the login page accessible?")]
+    [InlineData("can we access the existing login page?")]
+    [InlineData("does Codale support login?")]
+    [InlineData("I want to know whether login is supported")]
+    public void Information_questions_remain_ask(string message) =>
+        Assert.Equal(RouteIntent.Ask, MessageRouting.RouteWithoutModel(message).Intent);
 
     [Fact]
     public void An_unknown_intent_becomes_act()
