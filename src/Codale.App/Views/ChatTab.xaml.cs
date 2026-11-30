@@ -990,6 +990,17 @@ public sealed partial class ChatTab : UserControl
     private void OnDraftKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (!_draftBox.IsEnabled) return;
+        if (e.Key is VirtualKey.Space && KeyChord.FromKeyPress(e.Key) is { Ctrl: true, Shift: false, Alt: false }
+            && _draftBox.SelectionLength == 0
+            && ComposerCompletion.FindToken(_draftBox.Text, Math.Min(_draftBox.SelectionStart, _draftBox.Text.Length)) is not null)
+        {
+            e.Handled = true;
+            _suggestArmed = true;
+            ViewModel.Draft = _draftBox.Text;
+            ViewModel.UpdateSuggestions(_draftBox.SelectionStart);
+            ShowSuggestions();
+            return;
+        }
         // Tab accepts the highlighted / or @ row like Enter does, but only completes it:
         // a command is not sent, so its arguments can still be typed.
         if (e.Key is VirtualKey.Tab && IsSuggestOpen && SuggestList.SelectedItem is SuggestionItem picked)
@@ -1361,7 +1372,7 @@ public sealed partial class ChatTab : UserControl
             return;
         }
 
-        // The / and @ lists open from their buttons only; typing the trigger is just text. Once
+        // The / and @ lists open from their buttons or Ctrl+Space; typing the trigger is just text. Once
         // open, typing filters the list, and moving off the token closes it.
         if (_suggestArmed)
         {
@@ -1380,7 +1391,7 @@ public sealed partial class ChatTab : UserControl
         UpdatePrediction();
     }
 
-    /// <summary>Set by the / and @ buttons: the suggestion list may show until it is closed.</summary>
+    /// <summary>Set when suggestions are requested; the list may show until it is closed.</summary>
     private bool _suggestArmed;
 
     private ComposerPredictor? _predictor;

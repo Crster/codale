@@ -315,6 +315,16 @@ public sealed class ClaudeStreamParserTests
     }
 
     [Fact]
+    public void Command_lifecycle_is_recognised_without_an_unknown_warning()
+    {
+        var parser = new ClaudeStreamParser();
+
+        var ignored = Assert.IsType<CliMessageIgnored>(Assert.Single(parser.Parse(
+            """{"type":"command_lifecycle","status":"started"}""")));
+        Assert.Equal("command_lifecycle", ignored.Kind);
+    }
+
+    [Fact]
     public void Permission_check_status_ping_is_recognised_but_not_shown()
     {
         var parser = new ClaudeStreamParser();

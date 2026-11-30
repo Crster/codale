@@ -18,14 +18,4 @@ The tokenizer preserves complete outer-to-inner scope stacks, including otherwis
 
 The editor applies theme background, foreground, gutter, line-number, caret, selection, active-line, occurrence, and find-highlight colors. Token backgrounds sit beneath selection and search overlays. Fenced code uses the theme's editor foreground/background. RGB, RGBA, and shorthand colors preserve alpha; swap-chain backgrounds are composited to an opaque surface. Global legacy `settings` and VS Code `tokenColors` are supported. Catalog payloads are already flattened; theme files containing unresolved `include` paths are rejected rather than partially applied. Separate dark/light settings follow app appearance and are saved in the application database. Downloaded theme JSON lives under the syntax store's themes directory.
 
-To refresh the snapshot from a local checkout:
-
-```powershell
-npm ci --prefix scripts
-node scripts/refresh-textmate-associations.mjs C:/path/to/textmate-grammars-themes
-node scripts/update-textmate-catalog.mjs C:/path/to/textmate-grammars-themes
-```
-
-The association refresh reads publisher manifests at the source revisions recorded by Shiki and writes only metadata to `scripts/textmate-associations.json`. Its Linguist revision is pinned in the refresh script. The regular catalog generator can reuse that checked-in metadata snapshot offline. Association source URLs and license notices are retained. Neither script adds grammar payloads to the application.
-
-Review the generated metadata and run the Core and Settings tests plus an App build. The script also updates upstream license notices copied into the application output. Individual source and license URLs are shown in download tooltips.
+The catalog metadata is bundled with the application. The former catalog generation scripts and their association snapshot are no longer included in this repository; updating the catalog requires a new generation workflow. Individual source and license URLs are shown in download tooltips.

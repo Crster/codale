@@ -45,7 +45,7 @@ public sealed class ClaudeStreamParser
     /// <c>tool_progress</c> streams a running tool's intermediate state; the tool row
     /// already shows a running state, and the finished result arrives on its own.
     /// </summary>
-    private static readonly HashSet<string> IgnoredMessageTypes = ["tool_progress"];
+    private static readonly HashSet<string> IgnoredMessageTypes = ["tool_progress", "command_lifecycle"];
 
     public IEnumerable<AgentEvent> Parse(string line)
     {

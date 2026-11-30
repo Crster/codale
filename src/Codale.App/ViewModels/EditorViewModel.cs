@@ -401,6 +401,48 @@ with(StringComparer.OrdinalIgnoreCase),         ".png", ".jpg", ".jpeg", ".gif",
         IsDirty = true;
     }
 
+    /// <summary>Read an external update without disturbing an edited buffer.</summary>
+    public async Task<bool> RefreshFromDiskAsync()
+    {
+        if (IsDirty || !CanEdit || FilePath is not { } path)
+        {
+            return false;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > MaxEditBytes)
+            {
+                return false;
+            }
+
+            var stamp = (info.LastWriteTimeUtc, info.Length);
+            var bytes = await File.ReadAllBytesAsync(path);
+            var (text, format) = await Task.Run(() => TextFileCodec.Decode(bytes));
+            var after = new FileInfo(path);
+            if (IsDirty || FilePath != path || !after.Exists ||
+                (after.LastWriteTimeUtc, after.Length) != stamp || LooksBinary(text))
+            {
+                return false;
+            }
+
+            LoadedText = text;
+            _format = format;
+            _diskStamp = stamp;
+            _overwriteArmed = false;
+            Message = null;
+            WordCount = CountWords(text);
+            OnPropertyChanged(nameof(EncodingLabel));
+            OnPropertyChanged(nameof(LineEndingLabel));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false; // A writer may still hold the file; the next check retries.
+        }
+    }
+
     /// <summary>
     /// Writes the buffer back in the encoding and line ending it was read in. Refuses once
     /// when the file changed on disk since it was opened (an agent or another editor wrote

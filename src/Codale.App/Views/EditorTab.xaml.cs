@@ -30,6 +30,7 @@ public sealed partial class EditorTab : UserControl
 
     /// <summary>Word counting defers until typing pauses; the count is not worth a stall per keystroke.</summary>
     private readonly DispatcherQueueTimer _wordCountTimer;
+    private readonly DispatcherQueueTimer _fileCheckTimer;
 
     /// <summary>
     /// Zoom re-lays the text after the event, so the scroll re-anchor runs on a short
@@ -58,6 +59,12 @@ public sealed partial class EditorTab : UserControl
         _syntax = syntax;
         InitializeComponent();
         FileEditor.ApplyAppSettings(smart.Settings);
+
+        _fileCheckTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _fileCheckTimer.Interval = TimeSpan.FromSeconds(1);
+        _fileCheckTimer.Tick += (_, _) => _ = CheckAndUpdateIfModifiedAsync();
+        Loaded += (_, _) => { _fileCheckTimer.Start(); _ = CheckAndUpdateIfModifiedAsync(); };
+        Unloaded += (_, _) => _fileCheckTimer.Stop();
 
         _zoomSettleTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(120);
@@ -635,7 +642,29 @@ public sealed partial class EditorTab : UserControl
                 return false;
             }
 
-            await ReloadAsync();
+            var cursor = FileEditor.CursorPosition;
+            var scroll = FileEditor.VerticalScroll;
+            if (!await ViewModel.RefreshFromDiskAsync() || ViewModel.LoadedText is not { } text)
+            {
+                return false;
+            }
+
+            _loadingText = true;
+            try
+            {
+                FileEditor.LoadText(text);
+                FileEditor.SetCursorPosition(cursor.LineNumber, Math.Max(0, cursor.CharacterPositionInLine - 1), select: false, scrollIntoView: false);
+                FileEditor.SetVerticalScroll(scroll);
+            }
+            finally
+            {
+                _loadingText = false;
+            }
+            if (_previewing)
+            {
+                MarkdownPreview.Markdown = text;
+            }
+            _ = RefreshDiffMarkersAsync(refetchHead: true);
             return true;
         }
         finally
@@ -827,6 +856,10 @@ public sealed partial class EditorTab : UserControl
 
     private void OnEditorTextChanged()
     {
+        if (_previewing)
+        {
+            MarkdownPreview.Markdown = FileEditor.GetText();
+        }
         if (!_loadingText)
         {
             ViewModel.MarkDirty();
