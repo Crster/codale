@@ -20,6 +20,22 @@ public sealed class SpecialistSessionTests
         Assert.True(replay.Length <= "parent context\n\nEarlier child conversation:\n".Length + 12000);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Planner_and_answer_children_are_told_to_write_in_simple_english(bool planner)
+    {
+        var factory = new FakeFactory();
+        await using var child = new SpecialistSession(factory, Request with { SystemPromptAppend = "parent guidance" }, new() { Planner = planner });
+        await child.SendAsync("what does this do?");
+        var instructions = factory.Requests.Single().SystemPromptAppend!;
+        Assert.StartsWith(planner ? SpecialistSession.PlannerInstruction : SpecialistSession.AnswerInstruction, instructions);
+        Assert.Contains(SpecialistSession.PlainLanguage, instructions);
+        Assert.EndsWith("parent guidance", instructions);
+        if (planner) Assert.Contains("short, direct question a non-expert can answer", instructions);
+        else Assert.Contains("Start with the direct answer", instructions);
+    }
+
     private static AgentSessionRequest Request => new()
     {
         CliId = "claude", WorkingDirectory = Path.GetTempPath(), Model = "parent-model", Effort = "medium",

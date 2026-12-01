@@ -85,7 +85,7 @@ public sealed class TaskToolsTests
     }
 
     [Fact]
-    public async Task Memory_search_falls_back_to_chat_only_when_no_saved_note_matches()
+    public async Task Memory_search_lists_relevant_notes_first_then_dated_chat_turns()
     {
         var root = Directory.CreateTempSubdirectory("codale-chat-recall-").FullName;
         try
@@ -95,8 +95,9 @@ public sealed class TaskToolsTests
             oldLog.AppendUser("Where is the retry policy implemented?");
             new Codale.Agents.History.FeatureLog(directory, "older-chat", "chat-b").AppendUser("Unrelated parallel request");
             oldLog.EndTurn("completed");
-            var oldTurn = oldLog.ReadIndexPage(default, 10).Records.Single(record =>
-                record.GetProperty("type").GetString() == "turnEnd").GetProperty("turnId").GetString()!;
+            var turnEnd = oldLog.ReadIndexPage(default, 10).Records.Single(record => record.GetProperty("type").GetString() == "turnEnd");
+            var oldTurn = turnEnd.GetProperty("turnId").GetString()!;
+            var turnDate = turnEnd.GetProperty("at").GetDateTimeOffset();
             Codale.Workspace.WorkspaceDb.Use(directory, db =>
             {
                 using var knowledge = new Codale.Search.ProjectKnowledgeIndex(db);
@@ -108,18 +109,30 @@ public sealed class TaskToolsTests
             const string query = """{"query":"retry policy"}""";
             await Call(server, "memory_save", """{"title":"Formatting","text":"Use four spaces for indentation."}""");
             var result = Text(await Call(server, "memory_search", query));
-            Assert.Contains("Indexed chat history", result);
+            Assert.DoesNotContain("Saved memories", result);
+            Assert.DoesNotContain("Formatting", result);
+            Assert.StartsWith("Indexed chat history", result);
             Assert.Contains("earlier-chat", result);
             Assert.Contains("Retry the request after a transient timeout.", result);
             Assert.Contains("Retry.cs (edited)", result);
             Assert.Contains("User asked: Where is the retry policy implemented?", result);
+            Assert.Contains($"[Session older-chat, turn {oldTurn} · {turnDate:yyyy-MM-dd}]", result);
+            Assert.Contains("Matched: retry, policy", result);
             Assert.DoesNotContain("Unrelated parallel request", result);
             Assert.DoesNotContain("Topics:", result);
 
             await Call(server, "memory_save", """{"title":"Retry policy","text":"Use a single retry for transient errors."}""");
             var saved = Text(await Call(server, "memory_search", query));
+            Assert.StartsWith("Saved memories", saved);
             Assert.Contains("Use a single retry for transient errors.", saved);
-            Assert.DoesNotContain("Indexed chat history", saved);
+            Assert.DoesNotContain("Use four spaces", saved);
+            var history = saved.IndexOf("Indexed chat history", StringComparison.Ordinal);
+            Assert.True(history > saved.IndexOf("Use a single retry", StringComparison.Ordinal));
+            Assert.Contains("User asked: Where is the retry policy implemented?", saved[history..]);
+            Assert.DoesNotContain("Unrelated parallel request", saved);
+
+            Assert.Equal("No matching saved memories or indexed chat turns.",
+                Text(await Call(server, "memory_search", """{"query":"translate this paragraph into French"}""")));
         }
         finally
         {

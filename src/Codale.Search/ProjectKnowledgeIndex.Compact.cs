@@ -20,7 +20,8 @@ public sealed partial class ProjectKnowledgeIndex
     private sealed record CompactFile(long Id, string Path, string Hash, SourceSymbol[] Symbols, string[] Subjects, long Length = -1, long Written = 0);
     private sealed record ProfileVector(string Path, string Hash);
     private sealed record IndexedTurn(string Worktree, string Session, string Turn, string[] Terms, TurnFile[] Files, string? Reply = null);
-    public sealed record SessionRecall(string Session, string Turn, string[] Terms, TurnFile[] Files, string? Reply);
+    /// <summary>An earlier chat turn recalled for a query; <paramref name="Matched"/> lists the query terms it matched, in query order.</summary>
+    public sealed record SessionRecall(string Session, string Turn, string[] Terms, TurnFile[] Files, string? Reply, string[] Matched);
     private sealed record GitSummary(string Hash, string Revision, FileCommit[] Commits);
     private readonly ConcurrentDictionary<(string Root, string Path), GitSummary> _gitSummaries = new();
     private readonly ConcurrentDictionary<(string Root, string Path), byte> _gitPending = new();
@@ -119,9 +120,31 @@ public sealed partial class ProjectKnowledgeIndex
     internal IEnumerable<string> TurnEvidence(string root, string prompt) =>
         MatchTurns(ProjectPaths.Normalize(root), prompt).SelectMany(t => t.Files.Take(12)).Select(f => f.Path);
 
-    public IReadOnlyList<SessionRecall> RecallSessions(string worktree, string query, int limit) =>
-        [.. MatchTurns(ProjectPaths.Normalize(worktree), query).Take(limit)
-            .Select(t => new SessionRecall(t.Session, t.Turn, t.Terms, t.Files, t.Reply))];
+    /// <summary>
+    /// Earlier chat turns that clearly relate to <paramref name="query"/>, best first, at most one per session; empty when
+    /// none does. A turn's request words weigh more than the paths of the files it touched, and a turn sharing only a
+    /// common word with the query is left out (see <see cref="TermRelevance"/>).
+    /// </summary>
+    public IReadOnlyList<SessionRecall> RecallSessions(string worktree, string query, int limit)
+    {
+        var root = ProjectPaths.Normalize(worktree);
+        var terms = TopicTerms(query);
+        if (terms.Length == 0 || limit <= 0) return [];
+        var turns = Use<IReadOnlyList<IndexedTurn>>(db =>
+            [.. db.Index(Turns(root)).FindKeywords(terms.Select(t => new KeywordTerm(t)), 40)
+                .Select(hit => hit.Record<IndexedTurn>()?.Get()).OfType<IndexedTurn>()
+                .Where(t => string.Equals(t.Worktree, root, StringComparison.OrdinalIgnoreCase))]);
+        var candidates = turns.Select(t => new TermRelevance.Candidate<IndexedTurn>(t, t.Terms.ToHashSet(StringComparer.Ordinal),
+            t.Files.SelectMany(f => SearchText.Tokens(f.Path)).Select(SearchText.Stem).ToHashSet(StringComparer.Ordinal))).ToArray();
+        return [.. TermRelevance.Rank(terms, candidates, candidates.Length)
+            .DistinctBy(match => match.Item.Session, StringComparer.Ordinal).Take(limit)
+            .Select(match => new SessionRecall(match.Item.Session, match.Item.Turn, match.Item.Terms, match.Item.Files, match.Item.Reply,
+                [.. match.Matched.Where(term => !IsTopicAlias(term))]))];
+    }
+
+    // The synthetic "topicN" terms stand for a group of synonyms; they explain nothing to a reader.
+    private static bool IsTopicAlias(string term) =>
+        term.StartsWith("topic", StringComparison.Ordinal) && term.Length > 5 && term[5..].All(char.IsDigit);
 
     /// <summary>Brings the profiles in line with the snapshot; returns the files whose content changed since they were last profiled.</summary>
     private List<string> RefreshCompact(string root, SourceSnapshot snapshot)

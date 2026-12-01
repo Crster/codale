@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -198,10 +199,10 @@ public static class TaskTools
             }),
     ];
 
-    private static Dictionary<(string Session, string Turn), (string? Request, string? Reply)> ReadRecallExcerpts(
+    private static Dictionary<(string Session, string Turn), (string? Request, string? Reply, DateTimeOffset? At)> ReadRecallExcerpts(
         string directory, IReadOnlyList<Codale.Search.ProjectKnowledgeIndex.SessionRecall> matches)
     {
-        var excerpts = new Dictionary<(string, string), (string?, string?)>();
+        var excerpts = new Dictionary<(string, string), (string?, string?, DateTimeOffset?)>();
         foreach (var session in matches.GroupBy(match => match.Session))
         {
             var wanted = session.Select(match => match.Turn).ToHashSet(StringComparer.Ordinal);
@@ -230,7 +231,8 @@ public static class TaskTools
                             break;
                         case "turnEnd":
                             if (ReadText(record, "turnId") is { } id && wanted.Remove(id))
-                                excerpts[(session.Key, id)] = turn;
+                                excerpts[(session.Key, id)] = (turn.Request, turn.Reply,
+                                    DateTimeOffset.TryParse(ReadText(record, "at"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at : null);
                             pending.Remove(chat);
                             break;
                     }
@@ -319,7 +321,9 @@ public static class TaskTools
 
             new McpTool(
                 "memory_search",
-                "Look up saved memories in this workspace. Returns the three best matches; if no saved memory matches, returns the three best indexed chat turns instead. Pass a few specific keywords (a topic, a command, a tool name), " +
+                "Look up what is known about this workspace. Returns up to three relevant saved memories first, then up to two clearly relevant earlier chat turns " +
+                "(with the date, the request, the reply, the matched words and the files read or edited); weak matches are left out, so either part may be empty. " +
+                "Pass a few specific keywords (a topic, a command, a tool name), " +
                 "not a whole sentence of the task. Check it at the start of a task that depends on project conventions, and before asking the user " +
                 "something they may already have told you. If nothing comes back, try one different keyword before concluding nothing is known.",
                 McpTool.Schema(
@@ -330,29 +334,33 @@ public static class TaskTools
                 (a, _) => Guarded(() =>
                 {
                     var query = a.RequiredString("query");
-                    const int limit = 3;
-                    var found = memory.Search(query, limit);
-                    if (found.Count > 0) return "Saved memories\n" + string.Join("\n\n", found.Select(Show));
-
+                    var found = memory.Search(query, 3);
                     var sessions = WorkspaceDb.Use(directory, db =>
                     {
                         using var knowledge = new Codale.Search.ProjectKnowledgeIndex(db);
-                        return knowledge.RecallSessions(projectRoot, query, limit);
+                        return knowledge.RecallSessions(projectRoot, query, 2);
                     });
-                    if (sessions.Count == 0) return "No matching saved memories or indexed chat turns.";
+                    if (found.Count == 0 && sessions.Count == 0) return "No matching saved memories or indexed chat turns.";
 
-                    var excerpts = ReadRecallExcerpts(directory, sessions);
-                    return "Indexed chat history (historical context)\n" + string.Join("\n\n", sessions.Select(turn =>
+                    var sections = new List<string>();
+                    if (found.Count > 0) sections.Add("Saved memories\n" + string.Join("\n\n", found.Select(Show)));
+                    if (sessions.Count > 0)
                     {
-                        var (request, reply) = excerpts.GetValueOrDefault((turn.Session, turn.Turn));
-                        reply ??= turn.Reply;
-                        return
-                        $"[Session {turn.Session}, turn {turn.Turn}]\n" +
-                        (request is null ? "" : $"User asked: {request}\n") +
-                        (reply is null ? "" : $"Assistant reported: {reply}\n") +
-                        (turn.Files.Length == 0 ? "" : "\nFiles: " + string.Join(", ", turn.Files.Take(8)
-                            .Select(file => $"{file.Path} ({(file.Edited ? "edited" : "read")})")));
-                    }));
+                        var excerpts = ReadRecallExcerpts(directory, sessions);
+                        sections.Add("Indexed chat history (historical context)\n" + string.Join("\n\n", sessions.Select(turn =>
+                        {
+                            var (request, reply, at) = excerpts.GetValueOrDefault((turn.Session, turn.Turn));
+                            reply ??= RecallExcerpt(turn.Reply, 1200);
+                            return
+                            $"[Session {turn.Session}, turn {turn.Turn}{(at is { } date ? $" · {date:yyyy-MM-dd}" : "")}]\n" +
+                            (request is null ? "" : $"User asked: {request}\n") +
+                            (reply is null ? "" : $"Assistant reported: {reply}\n") +
+                            (turn.Matched.Length == 0 ? "" : $"Matched: {string.Join(", ", turn.Matched)}\n") +
+                            (turn.Files.Length == 0 ? "" : "Files: " + string.Join(", ", turn.Files.OrderByDescending(file => file.Edited).Take(8)
+                                .Select(file => $"{file.Path} ({(file.Edited ? "edited" : "read")})")));
+                        })));
+                    }
+                    return string.Join("\n\n", sections);
                 })),
 
             new McpTool(

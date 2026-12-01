@@ -4325,9 +4325,10 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 finally
                 {
                     routingClock.Stop();
-                    CompletePreparationNotice(routingStatus,
-                        $"Auto Mode · {routingClock.Elapsed.TotalSeconds:0.00}s · {(stopped.IsCancellationRequested ? "Stopped" : redirect is not null ? "Suggested another session" : decision.Intent.ToString())} · {_autoAssessment?.Source ?? "Local"}");
-                    if (!stopped.IsCancellationRequested && redirect is null) Items.Remove(routingStatus);
+                    // Routed on: the row goes. Stopped or held back: the row is finished in place, and it stays.
+                    if (!stopped.IsCancellationRequested && redirect is null) RemovePreparationNotice(routingStatus);
+                    else CompletePreparationNotice(routingStatus,
+                        $"Auto Mode · {routingClock.Elapsed.TotalSeconds:0.00}s · {(stopped.IsCancellationRequested ? "Stopped" : "Suggested another session")} · {_autoAssessment?.Source ?? "Local"}");
                     _briefing = null;
                 }
                 if (stopped.IsCancellationRequested) return;
@@ -5320,16 +5321,28 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         Reflow();
     }
 
-    /// <summary>Finishes a preparation row without changing its position or original time.</summary>
+    /// <summary>
+    /// Finishes a preparation row without changing its position or original time. The row is
+    /// removed and reinserted rather than replaced in place: the transcript keeps drawing the
+    /// old row for a replaced item, which left "Routing…" on screen after the routing ended.
+    /// </summary>
     private NoticeItem CompletePreparationNotice(NoticeItem pending, string text)
     {
         var index = Items.IndexOf(pending);
         if (index < 0) return pending;
 
         var completed = new NoticeItem { Text = text, Timestamp = pending.Timestamp };
-        Items[index] = completed;
+        Items.RemoveAt(index);
+        Items.Insert(index, completed);
         Reflow();
         return completed;
+    }
+
+    /// <summary>Takes a preparation row out of the transcript, wherever it has moved to.</summary>
+    private void RemovePreparationNotice(NoticeItem pending)
+    {
+        if (!Items.Remove(pending)) return;
+        Reflow();
     }
 
     /// <summary>

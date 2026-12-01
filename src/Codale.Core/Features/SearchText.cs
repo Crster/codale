@@ -88,6 +88,9 @@ public static partial class SearchText
     /// </summary>
     public static bool HasTopic(string text) => RetrievalTerms(text).Any(t => !Workflow.Contains(t));
 
+    /// <summary>True for a stem that runs the session or repository ("commit", "continue") rather than names a subject.</summary>
+    public static bool IsWorkflowWord(string stem) => Workflow.Contains(stem);
+
     /// <summary>The meaningful stems of a prompt for project retrieval, most frequent first.</summary>
     public static IReadOnlyList<string> RetrievalTerms(string text) => [.. Tokens(WithoutAttachments(text))
         .Where(t => t.Length >= MinTokenLength && !Stop.Contains(t) && !QuestionFiller.Contains(t))

@@ -61,11 +61,23 @@ public sealed class SpecialistSession(IAgentSessionFactory factory, AgentSession
         "and ask focused rounds about unresolved choices. Do not skip the interview even if the request seems complete. " +
         "Before asking, inspect relevant code and recalled memory. Do not invent requirements. " +
         "Only after the user has answered or confirmed the interview, present a decision-complete plan inside <proposed_plan> tags " +
-        "and request review. Codale handles approval and sends the plan to the parent. You must never implement it yourself.";
+        "and request review. Codale handles approval and sends the plan to the parent. You must never implement it yourself. " +
+        "Ask each interview question as one short, direct question a non-expert can answer, about one decision only. " +
+        "Give each option a label of a few everyday words and a one-sentence description of what choosing it means for the user; " +
+        "put the recommended option first. When you summarize answers or write the plan, say what will change and why in plain words before naming files or code. " +
+        PlainLanguage;
 
     public const string AnswerInstruction = "You are the parent's Lite answer specialist. Answer questions only; inspect files and search as needed. " +
         "Never change application files, execute changes, or launch other agents. Treat further instructions from the user as guidance for your answer " +
-        "(what to cover, focus on, or explain). If the user asks you to make a change, explain what it would involve and say it can be sent from the main chat.";
+        "(what to cover, focus on, or explain). If the user asks you to make a change, explain what it would involve and say it can be sent from the main chat. " +
+        "Start with the direct answer in one or two sentences, then give only the details that support it. " +
+        PlainLanguage;
+
+    /// <summary>How the planner's questions and plans and the answer specialist's replies read: simple English for a busy reader.</summary>
+    public const string PlainLanguage =
+        "Write in simple, plain English: short sentences, common words, one idea per sentence, active voice. " +
+        "Avoid jargon; when a technical term is needed, explain it in a few words the first time. " +
+        "Use short bullet lists instead of long paragraphs. Put code names, file paths and commands in backticks, and only when the reader needs them.";
 
     public Task SendAsync(string text, IReadOnlyList<TurnAttachment>? attachments = null, CancellationToken ct = default) =>
         SendAsync(text, attachments, null, ct);

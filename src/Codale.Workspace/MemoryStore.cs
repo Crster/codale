@@ -1,5 +1,6 @@
 using System.Text;
 
+using Codale.Core.Features;
 using Codale.Db;
 
 namespace Codale.Workspace;
@@ -15,8 +16,8 @@ public sealed record MemorySource(string? SessionId, string Kind, string Evidenc
 
 /// <summary>
 /// What the agent keeps between conversations: short notes about the workspace (decisions, conventions, where
-/// things are, what the user prefers). Saving a note under a title that exists replaces it. Recall ranks by
-/// meaning (the database's embeddings) and by the words themselves, so an exact term still finds its note.
+/// things are, what the user prefers). Saving a note under a title that exists replaces it. Recall ranks by the
+/// words themselves, weighted by how rare each is among the notes, and returns only notes that clearly relate.
 /// </summary>
 public sealed class MemoryStore(string directory, WorkspaceDatabasePool? databases = null)
 {
@@ -101,43 +102,27 @@ public sealed class MemoryStore(string directory, WorkspaceDatabasePool? databas
         .OrderByDescending(n => n.SavedAt).ToArray());
 
     /// <summary>
-    /// The notes that best answer <paramref name="query"/>, best first; empty when none relate to it. Words found in a
-    /// note's title or tags count for more than words in its body, and the meaning-based (embedding) score adds to the
-    /// word score instead of replacing it, so a note both related and worded alike rises above one that is only either.
+    /// The notes that answer <paramref name="query"/>, best first, at most <paramref name="limit"/>; empty when none
+    /// clearly relates to it. The query's filler ("improve", "please") is dropped and its words stemmed; a word counts
+    /// for more the fewer notes contain it, and for more in a note's title or tags than in its body. A note sharing
+    /// only a common word with the query is left out (see <see cref="TermRelevance"/>), so a whole prompt can be the query.
     /// </summary>
     public IReadOnlyList<MemoryNote> Search(string query, int limit = 5) => Use<IReadOnlyList<MemoryNote>>(db =>
     {
         query = query.Trim();
         if (query.Length == 0 || limit <= 0) return [];
-        var terms = Terms(query);
-        var scores = new Dictionary<string, (MemoryNote Note, double Score)>();
+        var terms = SearchText.RetrievalTerms(query);
+        if (terms.Count == 0) return [];
         var now = DateTimeOffset.Now;
-        var candidates = db.Index(SearchIndex).Find(query, (int)Math.Clamp((long)limit * 5, 16, int.MaxValue));
-        foreach (var hit in candidates)
+        var candidates = Notes(db).Select(note => new TermRelevance.Candidate<MemoryNote>(note,
+            TermRelevance.Stems($"{note.Title} {string.Join(' ', note.Tags)}"), TermRelevance.Stems(note.Text))
         {
-            if (hit.Record<MemoryNote>()?.Get() is not { } note) continue;
-            var head = Terms($"{note.Title} {string.Join(' ', note.Tags)}");
-            var body = Terms(note.Text);
-            var score = 0.0;
-            if (terms.Count > 0)
-            {
-                var inHead = terms.Count(t => Matches(head, t)) / (double)terms.Count;
-                var inBody = terms.Count(t => Matches(head, t) || Matches(body, t)) / (double)terms.Count;
-                score = inBody * 0.6 + inHead * 0.4;
-            }
-            if (Searchable(note).Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 1);
-            if (score > 0 || hit.Score >= 0.35f) scores[note.Id] = (note, score + Math.Min(hit.Score, 1) * 0.5);
-        }
-
-        // A recent note edges out an equally good old one; the nudge is small so relevance still decides.
-        return (IReadOnlyList<MemoryNote>)[.. scores.Values
-            .Select(s => (s.Note, Score: s.Score + Math.Max(0, 0.05 - (now - s.Note.SavedAt).TotalDays / 3650)))
-            .OrderByDescending(s => s.Score).Take(limit).Select(s => s.Note)];
+            Phrase = Searchable(note).Contains(query, StringComparison.OrdinalIgnoreCase),
+            // A recent note edges out an equally good old one; the nudge is small so relevance still decides.
+            Boost = 1 + Math.Max(0, 0.05 - (now - note.SavedAt).TotalDays / 3650),
+        }).ToArray();
+        return [.. TermRelevance.Rank(terms, candidates, limit).Select(match => match.Item)];
     });
-
-    // "build" finds "building", "tests" finds "test": a shared four-letter stem is a match.
-    private static bool Matches(HashSet<string> words, string term) =>
-        words.Contains(term) || (term.Length >= 5 && words.Any(w => w.Length >= 5 && (w.StartsWith(term[..4]) && term.StartsWith(w[..4]))));
 
     /// <summary>How much of the shorter text's words the other repeats, 0 to 1; 0 when either is too short or they differ much in size.</summary>
     private static double Similarity(string a, string b)
