@@ -1704,8 +1704,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     public (string? Model, string? Effort) TierConfig(string tier) => tier switch
     {
         "lite" => (FlashModel, "low"),
-        "flash" => (FlashModel, "high"),
-        "pro" => (ProModel, "low"),
+        "flash" => (FlashModel, "medium"),
+        "pro" => (ProModel, "medium"),
         "plus" => (ProModel, "high"),
         _ => (null, null),
     };
