@@ -588,6 +588,12 @@ with(StringComparer.OrdinalIgnoreCase),         "dotnet", "git", "npm", "pnpm", 
     public static string DescribeIntent(string command)
     {
         command = UnwrapShellCommand(command);
+        // A PowerShell here-string is data piped to the real program, not a program named @.
+        var hereString = Regex.Match(command, "\\A@(?<quote>['\"])\\r?\\n[\\s\\S]*?\\r?\\n\\k<quote>@[ \\t]*\\|[ \\t]*(?<program>[\\w.-]+)");
+        if (hereString.Success)
+        {
+            return $"Pipe script to {hereString.Groups["program"].Value}";
+        }
         var actions = new List<string>();
         foreach (var segment in ShellCommandAnalyzer.SplitSegments(command))
         {

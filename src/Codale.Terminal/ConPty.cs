@@ -40,6 +40,16 @@ internal sealed partial class ConPty : IDisposable
         _process.HProcess == IntPtr.Zero ||
         (WaitForSingleObject(_process.HProcess, 0) == 0);
 
+    /// <summary>Reads the exit code from the original process handle, which remains valid after exit.</summary>
+    public int GetExitCode()
+    {
+        if (!GetExitCodeProcess(_process.HProcess, out var code))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        return unchecked((int)code);
+    }
+
     /// <summary>
     /// True while a live process names the shell as its parent: the command a wrapped shell
     /// launched, or whatever is running at its prompt. The shell itself outlives a command it
@@ -355,6 +365,10 @@ internal sealed partial class ConPty : IDisposable
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetExitCodeProcess(IntPtr process, out uint exitCode);
 
     private const uint TH32CS_SNAPPROCESS = 0x00000002;
     private static readonly IntPtr INVALID_HANDLE_VALUE = -1;

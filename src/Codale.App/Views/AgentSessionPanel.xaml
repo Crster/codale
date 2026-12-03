@@ -456,43 +456,18 @@
                                            FontSize="11" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            Visibility="{x:Bind UsageVisibility(IsUsageLoading, Session.Status.HasFallbackUsage), Mode=OneWay}" />
 
-                                <StackPanel Spacing="3">
-                                    <Grid>
-                                        <TextBlock Text="Current context" FontSize="12" VerticalAlignment="Bottom" />
-                                        <TextBlock HorizontalAlignment="Right" FontSize="13" FontWeight="SemiBold"
-                                                   Text="{x:Bind Session.Status.ContextPercentText, Mode=OneWay}" />
-                                    </Grid>
-                                    <Grid Height="6" CornerRadius="3" Background="{ThemeResource ControlFillColorSecondaryBrush}">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
-                                            <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
-                                        </Grid.ColumnDefinitions>
-                                        <Border CornerRadius="3" Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" />
-                                    </Grid>
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock VerticalAlignment="Center" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                   Text="{x:Bind Session.Status.ContextText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
-                                        <Button Grid.Column="1" Style="{StaticResource ShellTextButton}" Click="OnCompactClick"
+                                <Button HorizontalAlignment="Right" Style="{StaticResource ShellTextButton}" Click="OnCompactClick"
                                                 IsEnabled="{x:Bind CanCompact, Mode=OneWay}"
                                                 ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <FontIcon FontSize="10" Glyph="&#xF133;" />
-                                                <TextBlock Text="Compact" />
-                                            </StackPanel>
-                                        </Button>
-                                    </Grid>
-                                </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon FontSize="10" Glyph="&#xF133;" />
+                                        <TextBlock Text="Compact" />
+                                    </StackPanel>
+                                </Button>
 
-                                <!--  Footer: session totals and the provider's own usage page, under a hairline.  -->
+                                <!--  Footer: the provider's own usage page.  -->
                                 <StackPanel Spacing="4">
                                     <Border Height="1" Margin="0,0,0,2" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                    <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                               Visibility="{x:Bind UsageVisibility(IsUsageLoading, HasUsage), Mode=OneWay}"
-                                               Text="{x:Bind SessionTotalsText, Mode=OneWay}" TextWrapping="Wrap" />
                                     <Button HorizontalAlignment="Right" Style="{StaticResource ShellTextButton}" Click="OnUsageDetailsClick"
                                             ToolTipService.ToolTip="Open the usage page in your browser">
                                         <StackPanel Orientation="Horizontal" Spacing="6">

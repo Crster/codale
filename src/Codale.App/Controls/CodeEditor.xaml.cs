@@ -90,6 +90,7 @@ public sealed partial class CodeEditor : UserControl
         GotFocus += (_, _) => RestartCaretBlink();
         LostFocus += (_, _) =>
         {
+            _typedForGhostHint = false;
             _caretTimer.Stop();
             _caretVisible = false;
             Invalidate();

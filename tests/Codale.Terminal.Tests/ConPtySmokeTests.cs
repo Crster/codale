@@ -9,6 +9,20 @@ namespace Codale.Terminal.Tests;
 /// </summary>
 public sealed class ConPtySmokeTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public async Task A_quickly_exiting_process_reports_its_actual_exit_code(int expected)
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var session = new TerminalSession();
+            session.Exited += (_, code) => exited.TrySetResult(code);
+            session.Start(Path.GetTempPath(), $"cmd.exe /c exit {expected}");
+            Assert.Equal(expected, await exited.Task.WaitAsync(TimeSpan.FromSeconds(30)));
+        }
+    }
     /// <summary>
     /// Collects everything the session emits. Sessions created on a thread with no
     /// SynchronizationContext deliver OutputReceived inline on the reader thread.

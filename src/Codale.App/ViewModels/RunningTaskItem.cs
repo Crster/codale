@@ -171,11 +171,10 @@ public sealed partial class RunningTaskItem : ObservableObject
         }
     }
 
-    /// <summary>The command a shell task runs: its "$ " header lines, else its title.</summary>
+    /// <summary>The command a shell task runs: its complete "$ " header, else its title.</summary>
     public string CommandOf()
     {
-        var lines = Header.Split('\n').Where(l => l.StartsWith("$ ", StringComparison.Ordinal)).Select(l => l[2..]).ToList();
-        return lines.Count > 0 ? string.Join('\n', lines) : Title.Trim();
+        return Header.StartsWith("$ ", StringComparison.Ordinal) ? Header[2..].Trim() : Title.Trim();
     }
 
     /// <summary>The title for a tooltip: a long script keeps only its first <see cref="MaxTipLines"/> lines.</summary>

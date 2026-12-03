@@ -32,7 +32,7 @@ public sealed class BlockCommandTests : IDisposable
         var script = Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
 
         // Single quotes are doubled inside the PowerShell literal, and the state file is named in it.
-        Assert.Contains("'echo ''it''''s'''", script);
+        Assert.Contains("'echo ''it''''s''\n$__codaleCommandOk = $?\n'", script);
         Assert.Contains(launch.StateFile, script);
         Assert.Null(launch.ScriptFile);
     }
@@ -172,6 +172,10 @@ public sealed class BlockCommandTests : IDisposable
         var (native, _, nativeState) = await RunAsync(shell, "cmd /c exit 3", start);
         Assert.Equal(3, native);
         Assert.NotNull(nativeState);
+
+        var (recovered, output, _) = await RunAsync(shell, "cmd /c exit 3; Write-Output 'Done.'", start);
+        Assert.Equal(0, recovered);
+        Assert.Contains("Done.", output);
 
         var (syntax, _, syntaxState) = await RunAsync(shell, "if (", start);
         Assert.Equal(1, syntax);

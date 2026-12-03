@@ -23,6 +23,7 @@ public sealed partial class CodeEditor
     private DocumentPosition _ghostSeenAt;
     private bool _ghostPending;
     private DocumentPosition _ghostPendingAt;
+    private bool _typedForGhostHint;
 
     /// <summary>
     /// The one line to insert at the caret, from the code before and after it and the proposals already passed over
@@ -35,8 +36,8 @@ public sealed partial class CodeEditor
 
     private bool GhostVisible => _ghostText.Length > 0 && !_model.HasMultipleSelections && _ghostAt == caret && _model.Primary.IsEmpty;
 
-    /// <summary>The hint shows only where Ctrl+Space would act: focused, caret after code at the end of its line, nothing else shown.</summary>
-    private bool GhostHintVisible => ShowInlineHint && InlineCompleter is not null && _ghostText.Length == 0 && !CompletionOpen
+    /// <summary>The hint follows typing at the end of a line, until the user moves or clicks elsewhere.</summary>
+    private bool GhostHintVisible => _typedForGhostHint && ShowInlineHint && InlineCompleter is not null && _ghostText.Length == 0 && !CompletionOpen
         && FocusState != FocusState.Unfocused && !HasSelection && !_model.HasMultipleSelections && _model.Primary.IsEmpty
         && AtEndOfCodeLine();
 

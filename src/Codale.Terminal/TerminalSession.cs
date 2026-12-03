@@ -205,21 +205,19 @@ public sealed class TerminalSession : IDisposable, IAsyncDisposable
 
         try
         {
-            using var process = System.Diagnostics.Process.GetProcessById(_pty.ProcessId);
-            await process.WaitForExitAsync(_cancellation.Token).ConfigureAwait(false);
-            exitCode = process.ExitCode;
+            while (!_pty.HasExited)
+            {
+                await Task.Delay(50, _cancellation.Token).ConfigureAwait(false);
+            }
+            exitCode = _pty.GetExitCode();
         }
-        catch (ArgumentException)
+        catch (System.ComponentModel.Win32Exception)
         {
-            // Already gone by the time we looked; the code stays unreadable.
+            // The process handle could not be queried; the code stays unreadable.
         }
         catch (OperationCanceledException)
         {
             return;
-        }
-        catch (InvalidOperationException)
-        {
-            // Same race, hit between WaitForExitAsync and ExitCode.
         }
 
         if (_cancellation.IsCancellationRequested)
@@ -383,7 +381,12 @@ public sealed class TerminalSession : IDisposable, IAsyncDisposable
         // Closing the pseudoconsole is what unblocks the pipe read (a synchronous pipe read
         // ignores the token), and it can stall while output drains - so it runs off the
         // caller's (UI) thread. The wait is bounded; shutdown still reaps the shell.
-        var teardown = Task.Run(_pty.Dispose);
+        var teardown = Task.Run(async () =>
+        {
+            // Keep the process handle alive until the exit watcher has stopped using it.
+            if (_watcher is not null) await _watcher.ConfigureAwait(false);
+            _pty.Dispose();
+        });
         try
         {
             teardown.Wait(TeardownWait);

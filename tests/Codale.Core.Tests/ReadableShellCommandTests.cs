@@ -122,6 +122,21 @@ public sealed class ReadableShellCommandTests
         Assert.Equal(["cat <<EOF > notes.md", "    line one", "    line two", "echo done"], readable.Lines.Select(l => l.ToString()));
     }
 
+    [Theory]
+    [InlineData("'")]
+    [InlineData("\"")]
+    public void A_powershell_here_string_keeps_its_body_and_pipe(string quote)
+    {
+        var command = $"pwsh -Command @{quote}\nfrom pathlib import Path\nPath('x').write_text('done')\n{quote}@ | python -";
+        var readable = ReadableShellCommand.Parse(command);
+
+        Assert.Equal("PowerShell", readable.Shell);
+        Assert.Contains("from pathlib import Path", readable.ToString());
+        Assert.Contains("write_text('done')", readable.ToString());
+        Assert.Contains("piped to python -", readable.ToString());
+        Assert.Equal("Pipe script to python", ShellCommandSummary.DescribeIntent(command));
+    }
+
     [Fact]
     public void Windows_paths_keep_their_backslashes()
     {

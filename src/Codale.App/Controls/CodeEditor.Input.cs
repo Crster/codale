@@ -58,6 +58,13 @@ public sealed partial class CodeEditor
         var shift = IsShiftDown();
         var alt = IsAltDown();
 
+        if (e.Key is not (VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.LeftShift or VirtualKey.RightShift
+            or VirtualKey.LeftControl or VirtualKey.RightControl or VirtualKey.LeftMenu or VirtualKey.RightMenu))
+        {
+            _typedForGhostHint = false;
+            Invalidate();
+        }
+
         if (e.Key == VirtualKey.Tab && !CompletionOpen && !shift && AcceptGhost())
         {
             e.Handled = true;
@@ -230,6 +237,8 @@ public sealed partial class CodeEditor
             : ch.ToString();
         _pendingHighSurrogate = null;
         _model.Type(text);
+        _typedForGhostHint = true;
+        Invalidate();
         OnCharacterTyped(ch);
     }
 
@@ -374,6 +383,8 @@ public sealed partial class CodeEditor
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _typedForGhostHint = false;
+        Invalidate();
         Focus(FocusState.Pointer);
         CloseCompletion();
         var point = e.GetCurrentPoint(RootGrid);

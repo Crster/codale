@@ -80,8 +80,7 @@ public sealed partial class AgentSessionPanel : UserControl, INotifyPropertyChan
         }
     }
 
-    // Model and permission mode stay in the composer. Account usage and context (with Compact) live here.
-    // The rail button shows whenever there is a session, so context is always one click away.
+    // Model and permission mode stay in the composer. Account usage and Compact live here.
     public bool HasUsage => Session is not null;
 
     public bool IsUsageLoading => Session is { IsConnecting: true } or { IsSwitchingProfile: true }
@@ -97,8 +96,7 @@ public sealed partial class AgentSessionPanel : UserControl, INotifyPropertyChan
         s.HasFiveHour ? s.FiveHourSummary : s.HasLongWindowOnly ? s.SevenDaySummary :
         s.ShowSubscriptionUsageStatus ? s.SubscriptionUsageStatus : s.FallbackUsageSummary;
 
-    public string UsageSummary => IsUsageLoading ? "Loading account usage…" : Session?.Status is not { } s ? "" :
-        string.Join("\n", new[] { $"Context {s.ContextSummary}", QuotaSummary }.Where(t => t.Length > 0));
+    public string UsageSummary => IsUsageLoading ? "Loading account usage…" : QuotaSummary;
 
     public bool ShowCompactIcon => !IsUsageLoading && CanCompact && Session?.Status.ContextPercent >= 80;
     public bool ShowUsagePercent => !IsUsageLoading && !ShowCompactIcon;
@@ -118,16 +116,9 @@ public sealed partial class AgentSessionPanel : UserControl, INotifyPropertyChan
     /// <summary>The unfilled rest of a usage meter.</summary>
     public GridLength Remainder(double percent) => Star(100 - percent);
 
-    /// <summary>Session cost and tokens as the CLI reports them; empty when it reports neither.</summary>
-    public string SessionTotalsText => Session?.Status is not { } s ? "" : string.Join("  ·  ", new[]
-    {
-        $"{(s.SessionCostUsd > 0 ? "Session cost" : "Estimated cost")} ${s.UsageCostUsd:0.00}",
-        s.HasSessionTokens ? s.TokensText : null,
-    }.Where(t => t is not null));
-
     private void OnStatusPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        foreach (var property in new[] { nameof(HasUsage), nameof(UsagePercent), nameof(UsageSummary), nameof(UsagePercentText), nameof(ShowUsagePercent), nameof(ShowCompactIcon), nameof(CurrentPromptText), nameof(SessionTotalsText), nameof(CanCompact) })
+        foreach (var property in new[] { nameof(HasUsage), nameof(UsagePercent), nameof(UsageSummary), nameof(UsagePercentText), nameof(ShowUsagePercent), nameof(ShowCompactIcon), nameof(CurrentPromptText), nameof(CanCompact) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
     }
 

@@ -195,22 +195,24 @@ public static class BlockCommand
     /// </summary>
     public static string PowerShellScript(string command, string stateFile)
     {
-        var quotedCommand = Quote(command);
+        // Capture the final command's PowerShell status inside the script block: piping the
+        // block to Out-Default otherwise replaces it with the formatter's success status.
+        var quotedCommand = Quote(command + "\n$__codaleCommandOk = $?\n");
         var quotedState = Quote(stateFile);
         return $$"""
             $global:LASTEXITCODE = $null
             $__codaleOk = $true
-            $__codaleErrors = $global:Error.Count
+            $__codaleCommandOk = $false
             try {
                 # Out-Default here, not at the end of the script: objects are formatted in batches,
                 # and the exit below would otherwise drop a table still waiting to be printed.
                 . ([scriptblock]::Create({{quotedCommand}})) | Out-Default
-                $__codaleOk = $? -and $global:Error.Count -eq $__codaleErrors
+                $__codaleOk = $__codaleCommandOk
             } catch {
                 $__codaleOk = $false
                 Write-Error -ErrorRecord $_ -ErrorAction Continue
             }
-            $__codaleCode = if ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $global:LASTEXITCODE } elseif ($__codaleOk) { 0 } else { 1 }
+            $__codaleCode = if ($__codaleOk) { 0 } elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $global:LASTEXITCODE } else { 1 }
             try {
                 $__codaleCwd = (Get-Location -PSProvider FileSystem).ProviderPath
                 $__codaleState = @{ cwd = $__codaleCwd; env = [Environment]::GetEnvironmentVariables(); exit = $__codaleCode }
