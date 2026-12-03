@@ -12,11 +12,19 @@ public sealed record McpServerSpec
     /// <summary>The server's name; its tools surface as <c>mcp__{Name}__{tool}</c>.</summary>
     public required string Name { get; init; }
 
-    public required string Command { get; init; }
+    public string Command { get; init; } = "";
+
+    /// <summary>Streamable HTTP endpoint. When present, the server uses HTTP instead of stdio.</summary>
+    public string? Url { get; init; }
+
+    /// <summary>Keep the tools behind Claude's tool search, including tools marked eager by the server.</summary>
+    public bool PreferDeferred { get; init; }
 
     public IReadOnlyList<string> Args { get; init; } = [];
 
     public IReadOnlyDictionary<string, string>? Env { get; init; }
+
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
 
     /// <summary>
     /// Every tool call asks the user, whatever the permission mode says - for servers
@@ -45,41 +53,12 @@ public sealed record McpServerSpec
                          !s.AskTools.Contains(toolName[PrefixOf(s.Name).Length..], StringComparer.Ordinal));
 
     /// <summary>Standard <c>mcp_config.json</c> document for MCP-compliant CLIs.</summary>
-    public static string? ToStandardMcpConfig(IReadOnlyList<McpServerSpec> servers)
-    {
-        if (servers.Count == 0)
-        {
-            return null;
-        }
-
-        var map = new JsonObject();
-        foreach (var server in servers)
-        {
-            var entry = new JsonObject
-            {
-                ["command"] = server.Command,
-                ["args"] = new JsonArray(server.Args.Select(a => (JsonNode)a).ToArray()),
-            };
-
-            if (server.Env is { Count: > 0 } env)
-            {
-                var vars = new JsonObject();
-                foreach (var (key, value) in env)
-                {
-                    vars[key] = value;
-                }
-
-                entry["env"] = vars;
-            }
-
-            map[server.Name] = entry;
-        }
-
-        return new JsonObject { ["mcpServers"] = map }.ToJsonString();
-    }
+    public static string? ToStandardMcpConfig(IReadOnlyList<McpServerSpec> servers) => ToMcpConfig(servers, claude: false);
 
     /// <summary>The <c>--mcp-config</c> document for a set of servers, or null when there are none.</summary>
-    public static string? ToClaudeConfig(IReadOnlyList<McpServerSpec> servers)
+    public static string? ToClaudeConfig(IReadOnlyList<McpServerSpec> servers) => ToMcpConfig(servers, claude: true);
+
+    private static string? ToMcpConfig(IReadOnlyList<McpServerSpec> servers, bool claude)
     {
         if (servers.Count == 0)
         {
@@ -89,22 +68,22 @@ public sealed record McpServerSpec
         var map = new JsonObject();
         foreach (var server in servers)
         {
-            var entry = new JsonObject
+            var entry = new JsonObject();
+            if (claude && server.PreferDeferred) entry["alwaysLoad"] = false;
+            if (server.Url is { } url)
             {
-                ["type"] = "stdio",
-                ["command"] = server.Command,
-                ["args"] = new JsonArray(server.Args.Select(a => (JsonNode)a).ToArray()),
-            };
-
-            if (server.Env is { Count: > 0 } env)
+                entry["type"] = "http";
+                entry["url"] = url;
+                if (server.Headers is { Count: > 0 } headers)
+                    entry["headers"] = new JsonObject(headers.Select(e => new KeyValuePair<string, JsonNode?>(e.Key, (JsonNode)e.Value)));
+            }
+            else
             {
-                var vars = new JsonObject();
-                foreach (var (key, value) in env)
-                {
-                    vars[key] = value;
-                }
-
-                entry["env"] = vars;
+                if (claude) entry["type"] = "stdio";
+                entry["command"] = server.Command;
+                entry["args"] = new JsonArray(server.Args.Select(a => (JsonNode)a).ToArray());
+                if (server.Env is { Count: > 0 } env)
+                    entry["env"] = new JsonObject(env.Select(e => new KeyValuePair<string, JsonNode?>(e.Key, (JsonNode)e.Value)));
             }
 
             map[server.Name] = entry;

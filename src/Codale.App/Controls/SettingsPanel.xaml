@@ -160,6 +160,12 @@
                             <TextBlock Text="Keyboard Shortcuts" />
                         </StackPanel>
                     </RadioButton>
+                    <RadioButton x:Name="TabNavExtensions" Checked="OnCategoryTabChanged" Style="{StaticResource CategoryRadioButton}">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <FontIcon FontSize="14" Glyph="&#xE74C;" />
+                            <TextBlock Text="MCP &amp; Skills" />
+                        </StackPanel>
+                    </RadioButton>
                 </StackPanel>
                 <TextBlock
                     Grid.Row="2"
@@ -547,6 +553,34 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
+                    </StackPanel>
+
+                    <StackPanel x:Name="SectionExtensions" Spacing="16" Visibility="Collapsed">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,Auto" Style="{StaticResource SettingRow}">
+                                    <StackPanel VerticalAlignment="Center" Spacing="3">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="MCP servers" />
+                                        <TextBlock Style="{StaticResource RowDesc}" Text="Enabled servers are available to sessions. Tool definitions load on demand when the CLI and model support tool search." />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" VerticalAlignment="Center" Click="OnAddMcpServerClick" Content="Add server" />
+                                </Grid>
+                                <StackPanel x:Name="ExtensionServersPanel" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,Auto" Style="{StaticResource SettingRow}">
+                                    <StackPanel VerticalAlignment="Center" Spacing="3">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Skills" />
+                                        <TextBlock Style="{StaticResource RowDesc}" Text="Register a SKILL.md file. Sessions search by task and read only the skills they use." />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" VerticalAlignment="Center" Click="OnAddSkillClick" Content="Add skill" />
+                                </Grid>
+                                <StackPanel x:Name="ExtensionSkillsPanel" />
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Style="{StaticResource Hint}" Text="Chat applies server changes before the next turn. Restart an agent CLI to apply server changes there." />
                     </StackPanel>
 
                 </Grid>

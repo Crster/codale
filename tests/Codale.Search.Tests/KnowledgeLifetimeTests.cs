@@ -8,6 +8,10 @@ namespace Codale.Search.Tests;
 /// <summary>Resource lifetime of the project knowledge index: disposal during work, use after disposal, and repeated disposal.</summary>
 public sealed class KnowledgeLifetimeTests : IDisposable
 {
+    private sealed class FixedSource(SourceIndex source) : ISourceIndexes
+    {
+        public SourceIndex For(string root) => source;
+    }
     private readonly string _directory = Directory.CreateTempSubdirectory("codale-knowledge-lifetime-").FullName;
     private readonly string _root;
 
@@ -86,14 +90,36 @@ public sealed class KnowledgeLifetimeTests : IDisposable
     }
 
     [Fact]
+    public async Task SavedIndexSurvivesReopeningAndEndingTurnDoesNotRefresh()
+    {
+        using var store = new CodaleDatabase(Path.Combine(_directory, "saved.db"));
+        using (var first = new ProjectKnowledgeIndex(store))
+        {
+            Assert.False(first.HasSavedIndex(_root));
+            await first.RefreshAsync(_root);
+            Assert.True(first.HasSavedIndex(_root));
+        }
+
+        using var reopened = new ProjectKnowledgeIndex(store);
+        Assert.True(reopened.HasSavedIndex(_root));
+        var changes = 0;
+        reopened.IndexingChanged += () => Interlocked.Increment(ref changes);
+        reopened.BeginAgentTurn(_root);
+        reopened.EndAgentTurn(_root);
+        Assert.Equal(0, changes);
+        await reopened.RefreshAsync(_root);
+        Assert.True(changes >= 2);
+    }
+
+    [Fact]
     public async Task IndexingReportsBusyThenIdleEvenWhenSourceFilesAreReused()
     {
         using var store = new CodaleDatabase(Path.Combine(_directory, "busy.db"));
-        using var index = new ProjectKnowledgeIndex(store);
+        using var source = new SourceIndex(_root);
+        using var index = new ProjectKnowledgeIndex(store, new FixedSource(source));
         var states = new List<bool>();
         index.IndexingChanged += () => states.Add(index.IsIndexing);
         await index.RefreshAsync(_root);
-        var source = SourceIndex.For(_root);
         var unchanged = source.Current!.Files[0];
         source.Invalidate();
         await index.RefreshAsync(_root);

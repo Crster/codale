@@ -56,7 +56,7 @@ public sealed partial class SettingsPanel : UserControl
 
     }
 
-    public void InitializeServices(SmartExperienceHost smart, IAgentSessionFactory agentSessions, AppSettingsStore settings, KeyboardShortcuts shortcuts, SyntaxSelection syntax, IWindowOwner owner)
+    public void InitializeServices(SmartExperienceHost smart, IAgentSessionFactory agentSessions, AppSettingsStore settings, KeyboardShortcuts shortcuts, SyntaxSelection syntax, IWindowOwner owner, AgentExtensionSettings extensions)
     {
         _owner = owner;
         _settings = settings;
@@ -64,6 +64,7 @@ public sealed partial class SettingsPanel : UserControl
         _syntax = syntax;
         _smart = smart;
         _agentSessions = agentSessions;
+        _extensions = extensions;
         Reload();
     }
 
@@ -142,7 +143,7 @@ public sealed partial class SettingsPanel : UserControl
 
     private void OnCategoryTabChanged(object sender, RoutedEventArgs e)
     {
-        if (SectionGeneral is null || SectionAi is null || SectionEditor is null || SectionTerminal is null || SectionGitShortcuts is null)
+        if (SectionGeneral is null || SectionAi is null || SectionEditor is null || SectionTerminal is null || SectionGitShortcuts is null || SectionExtensions is null)
         {
             return;
         }
@@ -152,6 +153,7 @@ public sealed partial class SettingsPanel : UserControl
         SectionEditor.Visibility = TabNavEditor.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SectionTerminal.Visibility = TabNavTerminal.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SectionGitShortcuts.Visibility = TabNavGitShortcuts.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SectionExtensions.Visibility = TabNavExtensions.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
         if (PageTitle is null || PageSubtitle is null)
         {
@@ -163,7 +165,10 @@ public sealed partial class SettingsPanel : UserControl
             : TabNavEditor.IsChecked == true ? ("Editor", "How code is shown and edited.")
             : TabNavTerminal.IsChecked == true ? ("Terminal", "Shell, font and scrollback for terminal tabs.")
             : TabNavGitShortcuts.IsChecked == true ? ("Keyboard Shortcuts", "Click a shortcut, then press the new keys.")
+            : TabNavExtensions.IsChecked == true ? ("MCP & Skills", "Shared by Codale chats and agent CLI sessions launched in Codale.")
             : ("General", "Appearance, folders and the chat.");
+
+        if (TabNavExtensions.IsChecked == true && _extensions is not null) RefreshExtensions();
     }
 
     private void OnAppSettingsChanged(object? sender, EventArgs e)
@@ -459,6 +464,8 @@ public sealed partial class SettingsPanel : UserControl
         _providers.Clear();
         _providers.AddRange(_settings.ByokProviders);
         BuildProviderEditors();
+
+        if (TabNavExtensions.IsChecked == true) RefreshExtensions();
 
         _loading = false;
     }

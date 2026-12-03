@@ -43,15 +43,21 @@ public sealed partial class ChatViewModel
         var questions = AutoDecisions.Questions();
         var canRedirect = !keep && FeatureId is not null && earlier.Length > 0;
         if (canRedirect) questions["session"] = AutoDecisions.SessionQuestion(sessions, FeatureId!);
-        var memory = RecallMemory(text);
+        var current = sessions.FirstOrDefault(s => s.Id == FeatureId);
+        var lastReply = LastRoutingReply;
         var state = new
         {
-            current_session = sessions.FirstOrDefault(s => s.Id == FeatureId),
-            recent_user_messages = earlier,
-            last_agent_reply = LastRoutingReply,
-            new_message = text,
+            current_session = current is null ? null : new
+            {
+                current.Id,
+                Name = ClipContext(current.Name, 160),
+                Focus = ClipContext(current.Description.Length > 0 ? current.Description : current.Summary, 800),
+            },
+            recent_user_messages = earlier.Select(m => ClipContext(m, 1200)),
+            last_agent_reply = lastReply is null ? null : ClipContext(lastReply, 1600),
+            new_message = ClipContext(text, 4000),
             attachments = shown.Attachments.Select(a => new { a.Name, kind = a.Kind.ToString(), a.Path }),
-            memory,
+            memory = FormatMemory(RelevantMemory(text)),
         };
         var general = _smart.CreateClient(SmartFeatureSettings.General);
         var assessment = await AutoRouter.AssessLocalFirstAsync(text, state, questions,
@@ -60,11 +66,11 @@ public sealed partial class ChatViewModel
             async (system, input, token) => _smart.Settings.SmartFeatureEnabled("routing") && general.IsEnabled
                 ? await general.CompleteAsync("routing", system, input, 800, token) : null, ct);
         if (canRedirect && !assessment.FieldSources.ContainsKey("session") &&
-            TopicShift.IsNewTopic(text, earlier, LastRoutingReply) && !MessageRouting.IsFollowUp(text))
+            TopicShift.IsNewTopic(text, earlier, lastReply) && !MessageRouting.IsFollowUp(text))
             assessment = assessment with { Topic = "new" };
         // An empty chat is a fresh topic: only then (or on a new topic) can a planner be worth its cost.
         if (earlier.Length == 0) assessment = assessment with { FreshTopic = true };
-        assessment = assessment.ContinueImplementation(text, earlier.LastOrDefault(), LastRoutingReply);
+        assessment = assessment.ContinueImplementation(text, earlier.LastOrDefault(), lastReply);
         _autoAssessment = assessment;
         OnPropertyChanged(nameof(AutoRoutingDetails));
         TopicRedirect? redirect = assessment.Topic switch

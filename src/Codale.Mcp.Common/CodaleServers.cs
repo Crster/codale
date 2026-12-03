@@ -21,6 +21,9 @@ public static class CodaleServers
     /// <summary>User-defined workspace todos.</summary>
     public const string Todo = "codale-todo";
 
+    /// <summary>Optional catalog of skills registered in Codale Settings.</summary>
+    public const string Skills = "codale-skills";
+
     public static IReadOnlyList<string> All { get; } = [Panel, Command, Terminal, Memory, Todo];
 
     /// <summary>The server a tool belongs to; null for a tool none of them has.</summary>

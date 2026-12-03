@@ -24,10 +24,10 @@ public sealed class ProjectLayeringTests
         ["Codale.Settings"] = ["Codale.Agents", "Codale.Db", "Codale.Workspace"],
         ["Codale.Mcp.Common"] = [],
         ["Codale.Browser"] = [],
-        ["Codale.Mcp.Browser"] = ["Codale.Core", "Codale.Mcp.Common"],
+        ["Codale.Mcp.Browser"] = ["Codale.Core", "Codale.Mcp.Common", "Codale.Settings"],
         ["Codale.Mcp.Computer"] = ["Codale.Mcp.Common"],
         ["Codale.Mcp.Phone"] = ["Codale.Mcp.Common"],
-        ["Codale.Mcp.Tasks"] = ["Codale.Core", "Codale.Commands", "Codale.Workspace", "Codale.Mcp.Common"],
+        ["Codale.Mcp.Tasks"] = ["Codale.Core", "Codale.Commands", "Codale.Workspace", "Codale.Mcp.Common", "Codale.Agents", "Codale.Search", "Codale.Settings"],
         ["Codale.App"] =
         [
             "Codale.Agents", "Codale.Commands", "Codale.Core", "Codale.Db", "Codale.Editor", "Codale.Git",

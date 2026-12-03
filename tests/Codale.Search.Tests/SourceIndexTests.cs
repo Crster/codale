@@ -267,8 +267,8 @@ public sealed class SourceIndexTests : IDisposable
     {
         var symbols = SourceSymbols.Extract("using System;\n\nnamespace A;\n\npublic class Foo\n{\n    public void Bar() { }\n}\n");
 
-        Assert.Contains(new SourceSymbol("Foo", SourceSymbolKind.Type, 5, 8), symbols);
-        Assert.Contains(new SourceSymbol("Bar", SourceSymbolKind.Function, 7, 7), symbols);
+        Assert.Contains(symbols, s => s.Name == "Foo" && s.Kind == SourceSymbolKind.Type && s.Line == 5 && s.EndLine == 8);
+        Assert.Contains(symbols, s => s.Name == "Bar" && s.Kind == SourceSymbolKind.Function && s.Line == 7 && s.EndLine == 7);
     }
 
     [Fact]
@@ -277,8 +277,8 @@ public sealed class SourceIndexTests : IDisposable
         var symbols = SourceSymbols.Extract(
             "public class Outer\n{\n    public int Run()\n    {\n        var s = \"}\";\n        if (s != null)\n        {\n        }\n        return 1;\n    }\n}\n");
 
-        Assert.Contains(new SourceSymbol("Outer", SourceSymbolKind.Type, 1, 11), symbols);
-        Assert.Contains(new SourceSymbol("Run", SourceSymbolKind.Function, 3, 10), symbols);
+        Assert.Contains(symbols, s => s.Name == "Outer" && s.Kind == SourceSymbolKind.Type && s.Line == 1 && s.EndLine == 11);
+        Assert.Contains(symbols, s => s.Name == "Run" && s.Kind == SourceSymbolKind.Function && s.Line == 3 && s.EndLine == 10);
     }
 
     [Fact]
@@ -286,7 +286,7 @@ public sealed class SourceIndexTests : IDisposable
     {
         var symbols = SourceSymbols.Extract("def load(path):\n    text = open(path).read()\n\n    return text\n\nx = load('a')\n", path: "source.py");
 
-        Assert.Contains(new SourceSymbol("load", SourceSymbolKind.Function, 1, 4), symbols);
+        Assert.Contains(symbols, s => s.Name == "load" && s.Kind == SourceSymbolKind.Function && s.Line == 1 && s.EndLine == 4);
     }
 
     [Fact]
@@ -294,11 +294,11 @@ public sealed class SourceIndexTests : IDisposable
     {
         var symbols = SourceSymbols.Extract(
             "public class Store\n{\n    private readonly int retryLimit = 3;\n    public void Save()\n    {\n        var pendingCount = 0;\n    }\n}\n");
-        Assert.Contains(new SourceSymbol("retryLimit", SourceSymbolKind.Variable, 3, 3), symbols);
-        Assert.Contains(new SourceSymbol("pendingCount", SourceSymbolKind.Variable, 6, 6), symbols);
+        Assert.Contains(symbols, s => s.Name == "retryLimit" && s.Kind == SourceSymbolKind.Property && s.Line == 3 && s.EndLine == 3);
+        Assert.Contains(symbols, s => s.Name == "pendingCount" && s.Kind == SourceSymbolKind.Variable && s.Line == 6 && s.EndLine == 6);
 
         var script = SourceSymbols.Extract("$serverName = 'web'\n", path: "script.ps1");
-        Assert.Contains(new SourceSymbol("serverName", SourceSymbolKind.Variable, 1, 1), script);
+        Assert.Contains(script, s => s.Name == "serverName" && s.Kind == SourceSymbolKind.Variable && s.Line == 1 && s.EndLine == 1);
     }
 
     [Fact]
@@ -334,6 +334,6 @@ public sealed class SourceIndexTests : IDisposable
         Assert.Contains(suggestions, s => s.Text == "retry" && s.Kind is null);
 
         var variables = snapshot.Suggest("maxR");
-        Assert.Contains(variables, s => s.Text == "maxRetries" && s.Kind == SourceSymbolKind.Variable);
+        Assert.Contains(variables, s => s.Text == "maxRetries" && s.Kind == SourceSymbolKind.Property);
     }
 }

@@ -536,7 +536,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             return [];
         }
 
-        var servers = WithBrowserControl(_mcpSettings.Servers());
+        IReadOnlyList<McpServerSpec> servers = WithBrowserControl([.. _mcpSettings.Servers(), .. _mcpSettings.ExtensionServers(out _)]);
         var workingDirectory = ProjectPath;
         if (_mcpSettings.TasksAvailable &&
             EnsureTaskHost() is { } host &&
@@ -2177,6 +2177,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         {
             var workingDirectory = ProjectPath;
             IReadOnlyList<McpServerSpec> mcpServers = _mcpSettings is null ? [] : await Task.Run(_mcpSettings.Servers);
+            if (_mcpSettings is { } mcpSettings)
+                mcpServers = [.. mcpServers, .. mcpSettings.ExtensionServers(out _sessionExtensionsKey)];
 
             // Long-running commands go through Codale's own task server; only when it
             // shipped are the agent's background shells refused (there'd be no other way).
@@ -2248,6 +2250,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             _session = session;
 
             await session.StartAsync();
+            ResetSentContext();
 
             IsConnected = true;
             NotifyModelDisplays();
@@ -2409,6 +2412,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     /// <summary>The standing instruction followed by the enabled MCP servers' usage note, when there is one.</summary>
     /// <summary>The modes (<see cref="McpServerSettings.ModesKey"/>) the running session started with.</summary>
     private string? _sessionToolModes;
+    private string? _sessionExtensionsKey;
 
     /// <summary>Two comma-separated tool lists as one, or null when both are empty.</summary>
     private static string? JoinTools(string? a, string? b) =>
@@ -2417,6 +2421,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     private string WithMcpDirective(string directive, IReadOnlyList<McpServerSpec> servers)
     {
         var text = servers.Count > 0 && _mcpSettings?.Directive(servers) is { Length: > 0 } note ? $"{directive} {note}" : directive;
+        if (servers.Any(s => s.Name == Codale.Mcp.CodaleServers.Skills))
+            text += " Search codale-skills for relevant registered skills when starting a task or when a skill is named; open and follow matching skills.";
         var tasks = IsCodexSession ? McpServerSettings.TasksDirectiveGeneric : McpServerSettings.TasksDirective;
         return servers.Any(s => s.Name == Codale.Mcp.CodaleServers.Panel) ? $"{text} {tasks}" : text;
     }
@@ -3011,6 +3017,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 break;
 
             case ConversationCompacted compacted:
+                ResetSentContext();
                 // The boundary carries the window's new occupancy, and the turn it sits in
                 // ends with no assistant message: the stale pre-compact reading below would
                 // otherwise be re-applied at turn end and the meter would never drop.
@@ -4425,6 +4432,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             // MCP settings and Claude's extra directories are read when the CLI starts.
             var toolsChanged = _mcpSettings is not null &&
                 (_sessionToolModes != _mcpSettings.ModesKey() ||
+                _sessionExtensionsKey != _mcpSettings.ExtensionsKey() ||
                 !_sessionMcpServers.Where(s => s.Name is McpServerSettings.BrowserName or McpServerSettings.ComputerName or McpServerSettings.PhoneName)
                     .Select(s => s.Name).OrderBy(n => n, StringComparer.Ordinal)
                     .SequenceEqual(_mcpSettings.Servers().Select(s => s.Name).OrderBy(n => n, StringComparer.Ordinal), StringComparer.Ordinal));
@@ -4544,12 +4552,15 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var context = !compact ? TakeHandoffContext() : null;
+            IReadOnlyList<Codale.Workspace.MemoryNote> notes = [];
+            string? specialists = null;
             if (!compact)
             {
-                var recalled = RecallMemory(text);
-                var children = SpecialistContext();
-                if (recalled.Length > 0 || children.Length > 0)
-                    context = SessionBriefing.ConversationBlock(SessionBriefing.StripContext(context ?? "") + "\n" + recalled + "\n" + children);
+                notes = RelevantMemory(text).Where(n => !_sentMemoryNotes.TryGetValue(n.Id, out var savedAt) || savedAt != n.SavedAt).ToArray();
+                specialists = SpecialistContext();
+                var children = specialists == _sentSpecialistContext ? "" : specialists;
+                if (notes.Count > 0 || children.Length > 0)
+                    context = SessionBriefing.ConversationBlock(SessionBriefing.StripContext(context ?? "") + "\n" + FormatMemory(notes) + "\n" + children);
             }
 
             Status.BeginCacheTurn();
@@ -4565,6 +4576,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             else
             {
                 await session.SendAsync(new UserTurn(text) { Attachments = attachments, PlanOnly = planOnly, AskOnly = askOnly, ContextPrefix = context });
+                foreach (var note in notes) _sentMemoryNotes[note.Id] = note.SavedAt;
+                _sentSpecialistContext = specialists;
             }
         }
         catch (Exception ex)

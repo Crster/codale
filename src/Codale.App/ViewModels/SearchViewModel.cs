@@ -169,10 +169,8 @@ public sealed partial class SearchViewModel : ObservableObject
         _syntax = syntax;
         _projectPath = projectPath;
 
-        // The scan runs in the background from the moment the project opens, so the
-        // first search is answered from memory.
         _index = SourceIndex.For(projectPath);
-        _index.Warm();
+        if (knowledge is null || !knowledge.HasSavedIndex(projectPath)) _index.Warm();
     }
 
     public RangeObservableCollection<SearchFileItem> Files { get; } = [];

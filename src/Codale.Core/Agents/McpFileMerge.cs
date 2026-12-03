@@ -43,9 +43,19 @@ public static class McpFileMerge
             foreach (var (name, entry) in ours.ToList())
             {
                 ours.Remove(name);
+                if (format != McpFileFormat.Standard && entry is JsonObject nonClaude) nonClaude.Remove("alwaysLoad");
                 if (format == McpFileFormat.OpenCode)
                 {
                     var spec = servers.First(s => s.Name == name);
+                    if (spec.Url is { } url)
+                    {
+                        var remote = new JsonObject { ["type"] = "remote", ["url"] = url, ["enabled"] = true };
+                        if (spec.Headers is { Count: > 0 } headers)
+                            remote["headers"] = new JsonObject(headers.Select(e => new KeyValuePair<string, JsonNode?>(e.Key, (JsonNode)e.Value)));
+                        map[name] = remote;
+                        continue;
+                    }
+
                     var local = new JsonObject
                     {
                         ["type"] = "local",
@@ -72,6 +82,7 @@ public static class McpFileMerge
                 {
                     // Gemini has no "type" field; "trust" skips its per-call confirmation.
                     e.Remove("type");
+                    if (e.Remove("url", out var url)) e["httpUrl"] = url;
                     var spec = servers.First(s => s.Name == name);
                     if (spec.AutoApprove && !spec.RequireApproval)
                     {

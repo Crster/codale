@@ -43,7 +43,7 @@ public sealed partial class MainWindow : Window, IWindowOwner
     {
         _services = services;
         InitializeComponent();
-        SettingsHost.InitializeServices(services.Smart, services.AgentSessions, services.Settings, services.Shortcuts, services.Syntax, this);
+        SettingsHost.InitializeServices(services.Smart, services.AgentSessions, services.Settings, services.Shortcuts, services.Syntax, this, new(services.Database));
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);

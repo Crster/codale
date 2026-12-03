@@ -1,6 +1,8 @@
 using Codale.Core.Tasks;
+using Codale.Core.Projects;
 using Codale.Mcp;
 using Codale.Mcp.Tasks;
+using Codale.Settings;
 
 // One exe, two roles: each of Codale's workspace MCP servers (--server NAME, see CodaleServers),
 // and the CLI's PreToolUse hook (run as a command).
@@ -26,14 +28,24 @@ if (args.Contains("--pretooluse-hook"))
     return 0;
 }
 
+var index = Array.IndexOf(args, "--server");
+var name = index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+if (name == CodaleServers.Skills)
+{
+    using var database = new ApplicationDatabase(CodalePaths.DataRoot);
+    await new McpServer(name, "1.0.0", SkillTools.Create(new AgentExtensionSettings(database)))
+    {
+        Instructions = "Codale has user-registered skills. Search codale-skills for relevant skills when starting a task or when the user names one, then open and follow matching skills.",
+    }.RunStdioAsync();
+    return 0;
+}
+
 if (client is null)
 {
     Console.Error.WriteLine("codale: CODALE_TASKS_PIPE / CODALE_TASKS_TOKEN are not set; Codale starts this server.");
     return 1;
 }
 
-var index = Array.IndexOf(args, "--server");
-var name = index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
 if (name is null || !CodaleServers.All.Contains(name))
 {
     Console.Error.WriteLine($"codale: pass --server with one of {string.Join(", ", CodaleServers.All)}.");

@@ -2,6 +2,7 @@ using Codale.Core.Agents;
 using Codale.Core.Projects;
 using Codale.Workspace;
 using Codale.Mcp;
+using Codale.Settings;
 
 namespace Codale.App.Services;
 
@@ -38,6 +39,7 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
     private readonly ApplicationDatabase _database = database;
     private readonly string _worktreeKey = ProjectPaths.InstanceKey(projectPath);
     private readonly McpHostExecutables _hosts = new(baseDirectory ?? AppContext.BaseDirectory, StagingRoot());
+    private readonly AgentExtensionSettings _extensions = new(database);
 
     /// <summary>Allow unless the user changed it; a global preference.</summary>
     public AgentToolMode BrowserMode
@@ -123,6 +125,37 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
     /// shells stay allowed, because blocking them would leave no way to run a dev server.
     /// </summary>
     public bool TasksAvailable => File.Exists(ExePath("Codale.Mcp.Tasks"));
+
+    private bool HasSkills => TasksAvailable && _extensions.Skills.Any(s => s.Enabled);
+
+    private IReadOnlyList<AgentMcpServer> EnabledServers() => [.. _extensions.Servers.Where(s => s.Enabled)];
+
+    private static string ExtensionKey(IReadOnlyList<AgentMcpServer> servers, bool skills) =>
+        System.Text.Json.JsonSerializer.Serialize(new { servers, skills });
+
+    public string ExtensionsKey() => ExtensionKey(EnabledServers(), HasSkills);
+
+    public IReadOnlyList<McpServerSpec> ExtensionServers(out string key)
+    {
+        var enabled = EnabledServers();
+        var skills = HasSkills;
+        key = ExtensionKey(enabled, skills);
+        var servers = enabled.Select(s => s.ToSpec()).ToList();
+        if (skills)
+        {
+            servers.Add(new McpServerSpec
+            {
+                Name = CodaleServers.Skills,
+                Command = RunnablePath("Codale.Mcp.Tasks"),
+                Args = ["--server", CodaleServers.Skills],
+                PreferDeferred = true,
+                AutoApprove = true,
+                Env = new Dictionary<string, string> { [CodalePaths.DataRootVariable] = _database.Folder },
+            });
+        }
+
+        return servers;
+    }
 
     /// <summary>
     /// Codale's workspace servers (<see cref="CodaleServers"/>: panel, command, terminal, memory, todo), each

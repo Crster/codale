@@ -12,39 +12,57 @@ public static class McpConfigText
         var doc = System.Text.Json.Nodes.JsonNode.Parse(McpServerSpec.ToClaudeConfig(servers)!)!.AsObject();
         foreach (var (_, entry) in doc["mcpServers"]!.AsObject())
         {
-            entry!["type"] = "local";
+            if (entry!["url"] is null) entry["type"] = "local";
+            entry.AsObject().Remove("alwaysLoad");
             entry["tools"] = new System.Text.Json.Nodes.JsonArray("*");
         }
 
         return doc.ToJsonString();
     }
 
-    public static string CodexOverrides(bool powershell, IReadOnlyList<McpServerSpec> servers)
-    {
-        static string Literal(string value) => $"'{value}'";
+    public static string CodexOverrides(bool powershell, IReadOnlyList<McpServerSpec> servers) =>
+        string.Join(' ', CodexOverrides(servers).Select(pair => $"-c {Quote(powershell, $"{pair.Key}={pair.Value}")}"));
 
-        var parts = new List<string>();
+    public static IReadOnlyList<(string Key, string Value)> CodexOverrides(IReadOnlyList<McpServerSpec> servers)
+    {
+        static string Literal(string value) => value.Any(c => c == '\'' || char.IsControl(c))
+            ? System.Text.Json.JsonSerializer.Serialize(value)
+            : $"'{value}'";
+
+        var parts = new List<(string Key, string Value)>();
         foreach (var server in servers)
         {
             var key = $"mcp_servers.{server.Name}";
-            parts.Add($"-c {Quote(powershell, $"{key}.command={Literal(server.Command)}")}");
-            parts.Add($"-c {Quote(powershell, $"{key}.args=[{string.Join(",", server.Args.Select(Literal))}]")}");
-            if (server.Env is { Count: > 0 } env)
+            if (server.Url is { } url)
             {
-                parts.Add($"-c {Quote(powershell, $"{key}.env={{{string.Join(",", env.Select(e => $"{e.Key}={Literal(e.Value)}"))}}}")}");
+                parts.Add(($"{key}.url", Literal(url)));
+                if (server.Headers is { Count: > 0 } headers)
+                    parts.Add(($"{key}.http_headers", $"{{{string.Join(",", headers.Select(e => $"{Literal(e.Key)}={Literal(e.Value)}"))}}}"));
+            }
+            else
+            {
+                parts.Add(($"{key}.command", Literal(server.Command)));
+                parts.Add(($"{key}.args", $"[{string.Join(",", server.Args.Select(Literal))}]"));
+                if (server.Env is { Count: > 0 } env)
+                    parts.Add(($"{key}.env", $"{{{string.Join(",", env.Select(e => $"{e.Key}={Literal(e.Value)}"))}}}"));
             }
 
             if (server.RequireApproval)
             {
-                parts.Add($"-c {Quote(powershell, $"{key}.default_tools_approval_mode='prompt'")}");
+                parts.Add(($"{key}.default_tools_approval_mode", "'prompt'"));
+                continue;
             }
-            else if (server.AutoApprove)
+
+            if (server.AutoApprove)
             {
-                parts.Add($"-c {Quote(powershell, $"{key}.default_tools_approval_mode='approve'")}");
+                parts.Add(($"{key}.default_tools_approval_mode", "'approve'"));
             }
+
+            foreach (var tool in server.AskTools.Where(tool => !string.IsNullOrWhiteSpace(tool)).Select(tool => tool.Trim()))
+                parts.Add(($"{key}.tools.{tool}.approval_mode", "'prompt'"));
         }
 
-        return string.Join(' ', parts);
+        return parts;
     }
 
     /// <summary>The Browser Use and Computer Use choices as Codex <c>-c features.*</c> overrides, each with a leading space.</summary>
@@ -66,30 +84,24 @@ public static class McpConfigText
         if (servers.Any(s => s.Name == browserName))
         {
             parts.Add(
-                $"The {McpServerSpec.PrefixOf(browserName)}* tools drive Codale's own Chromium (not the user's; hidden, keeps logins). " +
-                "After changing something a browser can show, verify it before reporting done: browser_navigate, browser_snapshot (prefer it " +
-                "over screenshots; its refs like e12 expire at the next snapshot), exercise the flow, check browser_console_messages. " +
-                "For a sign-in, captcha or 2FA call browser_handoff; never ask for credentials. Layouts: browser_set_viewport or " +
-                "browser_responsive_check; dark mode: browser_emulate.");
+                $"The {McpServerSpec.PrefixOf(browserName)}* tools drive Codale's own Chromium with persistent logins. " +
+                "Verify web changes by navigating, snapshotting, exercising the flow and checking console messages. " +
+                "Use refs from the latest snapshot and browser_handoff for sign-in, CAPTCHA or 2FA.");
         }
 
         if (servers.Any(s => s.Name == computerName))
         {
             parts.Add(
-                $"You can also see and control the user's Windows desktop with the {McpServerSpec.PrefixOf(computerName)}* tools, for what " +
-                "the browser tools cannot reach: native apps, installers, system dialogs, the running build of a desktop app. They act on the " +
-                "real screen, so take a computer_screenshot before every click (coordinates refer to the latest screenshot) and the user approves each action.");
+                $"The {McpServerSpec.PrefixOf(computerName)}* tools control the real Windows desktop. " +
+                "Take a screenshot before each click and use its coordinates. The user approves actions.");
         }
 
         if (servers.Any(s => s.Name == phoneName))
         {
             parts.Add(
-                $"You can control an Android phone or emulator over adb with the {McpServerSpec.PrefixOf(phoneName)}* tools, to build and test " +
-                $"mobile apps. MANDATORY: NEVER execute raw 'adb' commands via terminal or shell tools. Always use the {phoneName} tools instead. " +
-                "Call phone_devices first, and take a phone_screenshot or phone_ui_tree before every tap or swipe (coordinates are " +
-                "device pixels on the latest view). Build with the shell (e.g. gradlew installDebug; use run_in_terminal for long-running builds or " +
-                "dev servers), install with phone_install, start the app with phone_launch_app and read phone_logcat for crashes before you " +
-                "report the work as done. phone_port_forward (reverse) lets the phone reach a dev server on this computer.");
+                $"Use {McpServerSpec.PrefixOf(phoneName)}* for Android devices and emulators. Never run raw adb commands. " +
+                "Call phone_devices first. Take a screenshot or read the UI tree before each tap or swipe. " +
+                "Build with the shell, then verify by installing, launching and checking phone_logcat for crashes.");
         }
 
         return parts.Count == 0 ? null : string.Join(' ', parts);

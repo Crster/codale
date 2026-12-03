@@ -14,17 +14,19 @@ public sealed partial class WorkspaceHealthViewModel : ObservableObject, IDispos
     private readonly SynchronizationContext? _ui;
 
     private readonly ProjectKnowledgeIndex? _knowledge;
+    private readonly bool _hasSavedIndex;
 
     public WorkspaceHealthViewModel(string projectPath, ProjectKnowledgeIndex? knowledge = null)
     {
         _ui = SynchronizationContext.Current;
         _index = SourceIndex.For(projectPath);
         _knowledge = knowledge;
+        _hasSavedIndex = knowledge?.HasSavedIndex(projectPath) == true;
 
         _index.StateChanged += OnIndexStateChanged;
         if (_knowledge is not null) _knowledge.IndexingChanged += OnIndexStateChanged;
 
-        _index.Warm();
+        if (!_hasSavedIndex) _index.Warm();
         Refresh();
     }
 
@@ -56,10 +58,10 @@ public sealed partial class WorkspaceHealthViewModel : ObservableObject, IDispos
 
         IndexText = _index.IsScanning || _knowledge?.IsIndexing == true
             ? "Indexing…"
-            : snapshot is null ? "Index not built" : $"{snapshot.Files.Count:N0} files indexed";
+            : snapshot is null ? (_hasSavedIndex ? "Index ready" : "Index not built") : $"{snapshot.Files.Count:N0} files indexed";
 
         IndexTooltip = snapshot is null
-            ? "The project index is built when the workspace opens."
+            ? (_hasSavedIndex ? "Saved project index is available; files are refreshed on demand." : "The project index is built when the workspace opens.")
             : $"Listed {snapshot.AllFiles.Count:N0} files · read {snapshot.FilesRead:N0} in the last scan · " +
               $"model holds {model.FileCount:N0} files{(model.IsDirty ? " · saving" : "")} · built {snapshot.BuiltAt:t}";
 

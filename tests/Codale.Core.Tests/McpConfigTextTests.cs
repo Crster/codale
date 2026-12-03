@@ -63,6 +63,41 @@ public sealed class McpConfigTextTests
     }
 
     [Fact]
+    public void HttpTransportAndClaudeDeferralSurviveLaunchConfigSerialization()
+    {
+        const string url = "https://example.test/mcp";
+        var server = new McpServerSpec { Name = "remote", Url = url, PreferDeferred = true, RequireApproval = true };
+        Assert.Contains(("mcp_servers.remote.url", $"'{url}'"), McpConfigText.CodexOverrides([server]));
+        Assert.DoesNotContain(McpConfigText.CodexOverrides([server]), pair => pair.Key.EndsWith(".command"));
+        Assert.Contains("\"alwaysLoad\":false", McpServerSpec.ToClaudeConfig([server]));
+        Assert.DoesNotContain("alwaysLoad", McpConfigText.CopilotConfig([server]));
+
+        var gemini = new System.Text.Json.Nodes.JsonObject();
+        McpFileMerge.Apply(gemini, [server], McpFileFormat.Gemini, new HashSet<string>());
+        Assert.Equal(url, gemini["mcpServers"]!["remote"]!["httpUrl"]!.GetValue<string>());
+        Assert.Null(gemini["mcpServers"]!["remote"]!["alwaysLoad"]);
+    }
+
+    [Fact]
+    public void CustomHeadersAndEnvironmentReachEachCliFormat()
+    {
+        var local = new McpServerSpec { Name = "local", Command = "node", Env = new Dictionary<string, string> { ["API_KEY"] = "example" } };
+        var remote = new McpServerSpec { Name = "remote", Url = "https://example.test/mcp", Headers = new Dictionary<string, string> { ["X-Api-Key"] = "example" } };
+        var claude = System.Text.Json.Nodes.JsonNode.Parse(McpServerSpec.ToClaudeConfig([local, remote])!)!;
+        Assert.Equal("example", claude["mcpServers"]!["local"]!["env"]!["API_KEY"]!.GetValue<string>());
+        Assert.Equal("example", claude["mcpServers"]!["remote"]!["headers"]!["X-Api-Key"]!.GetValue<string>());
+        Assert.Contains(McpConfigText.CodexOverrides([remote]), p => p.Key == "mcp_servers.remote.http_headers" && p.Value.Contains("X-Api-Key"));
+        foreach (var format in new[] { McpFileFormat.Gemini, McpFileFormat.OpenCode })
+        {
+            var config = new System.Text.Json.Nodes.JsonObject();
+            McpFileMerge.Apply(config, [local, remote], format, new HashSet<string>());
+            var map = config[McpFileMerge.MapKey(format)]!;
+            Assert.Equal("example", map["remote"]!["headers"]!["X-Api-Key"]!.GetValue<string>());
+            Assert.Equal("example", map["local"]![format == McpFileFormat.OpenCode ? "environment" : "env"]!["API_KEY"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public void TheDirectiveIsNullWhenNoToolIsOn() =>
         Assert.Null(McpConfigText.Directive([Server("other")], "browser-use", "computer-use", "phone-use"));
 

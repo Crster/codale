@@ -191,11 +191,18 @@ public sealed partial class ChatViewModel
 
     private void CaptureHandoff()
     {
+        const int budget = 16_000;
         var (text, more) = FeatureHistoryText(60);
+        if (text.Length > budget)
+        {
+            const string omitted = "\n\n[…]\n\n";
+            text = text[..2000] + omitted + text[^(budget - 2000 - omitted.Length)..];
+            more = true;
+        }
         _handoffContext = text.Length == 0
             ? null
             : "This conversation was started in another coding agent and is continued here. " +
-              "Earlier transcript" + (more ? " (most recent part)" : "") + ":\n\n" + text;
+              "Earlier transcript" + (more ? " (excerpt)" : "") + ":\n\n" + text;
     }
 
     private void ClearFeature()

@@ -74,6 +74,10 @@ public sealed partial class ProjectKnowledgeIndex : IDisposable
     public bool IsIndexing => Volatile.Read(ref _indexing) > 0;
     public event Action? IndexingChanged;
 
+    /// <summary>Whether this worktree has saved source profiles from an earlier indexing run.</summary>
+    public bool HasSavedIndex(string worktree) =>
+        Use(db => db.Record<CompactFile>().FindPrefix(Scope(ProjectPaths.Normalize(worktree))).Any());
+
     public Task RefreshAsync(string worktree)
     {
         worktree = ProjectPaths.Normalize(worktree);
@@ -147,14 +151,13 @@ public sealed partial class ProjectKnowledgeIndex : IDisposable
     public void BeginAgentTurn(string worktree) =>
         _agentTurns.AddOrUpdate(ProjectPaths.Normalize(worktree), 1, (_, count) => count + 1);
 
-    /// <summary>The turn <see cref="BeginAgentTurn"/> marked is over; the last one to end refreshes the index.</summary>
+    /// <summary>The turn <see cref="BeginAgentTurn"/> marked is over.</summary>
     public void EndAgentTurn(string worktree)
     {
         worktree = ProjectPaths.Normalize(worktree);
         var left = _agentTurns.AddOrUpdate(worktree, 0, (_, count) => Math.Max(0, count - 1));
         if (left > 0) return;
         _agentTurns.TryRemove(new KeyValuePair<string, int>(worktree, 0));
-        Warm(worktree);
     }
 
     public void Warm(string worktree)

@@ -42,7 +42,7 @@ public sealed partial class FeatureService : IDisposable
         _historyRefresh = new Timer(_ => Changed?.Invoke(this, EventArgs.Empty));
         // Any change to the feature list (a chat appended to a feature, a summary written) refreshes the history list.
         Knowledge.FeaturesChanged += ScheduleHistoryRefresh;
-        Knowledge.Warm(projectPath);
+        if (!Knowledge.HasSavedIndex(projectPath)) Knowledge.Warm(projectPath);
     }
 
     private void ScheduleHistoryRefresh()

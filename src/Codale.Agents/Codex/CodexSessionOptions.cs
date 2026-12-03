@@ -159,40 +159,8 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
     /// <c>.args</c>, <c>.env</c>, and per-server tool approval modes, values as TOML
     /// literal strings. Exposed for the tests.
     /// </summary>
-    public static IReadOnlyList<(string Key, string Value)> McpOverrides(IReadOnlyList<Codale.Core.Agents.McpServerSpec> servers)
-    {
-        static string Literal(string value) => $"'{value}'";
-
-        var pairs = new List<(string, string)>();
-        foreach (var server in servers)
-        {
-            var key = $"mcp_servers.{server.Name}";
-            pairs.Add(($"{key}.command", Literal(server.Command)));
-            pairs.Add(($"{key}.args", $"[{string.Join(",", server.Args.Select(Literal))}]"));
-            if (server.Env is { Count: > 0 } env)
-            {
-                pairs.Add(($"{key}.env", $"{{{string.Join(",", env.Select(e => $"{e.Key}={Literal(e.Value)}"))}}}"));
-            }
-
-            if (server.RequireApproval)
-            {
-                pairs.Add(($"{key}.default_tools_approval_mode", "'prompt'"));
-                continue;
-            }
-
-            if (server.AutoApprove)
-            {
-                pairs.Add(($"{key}.default_tools_approval_mode", "'approve'"));
-            }
-
-            foreach (var tool in server.AskTools.Where(tool => !string.IsNullOrWhiteSpace(tool)).Select(tool => tool.Trim()))
-            {
-                pairs.Add(($"{key}.tools.{tool}.approval_mode", "'prompt'"));
-            }
-        }
-
-        return pairs;
-    }
+    public static IReadOnlyList<(string Key, string Value)> McpOverrides(IReadOnlyList<Codale.Core.Agents.McpServerSpec> servers) =>
+        Codale.Core.Agents.McpConfigText.CodexOverrides(servers);
 }
 
 public sealed record CodexCustomProvider(

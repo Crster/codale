@@ -49,7 +49,7 @@ public sealed partial class ChatViewModel
                 Briefing = $"Project: {ProjectPath}\nCurrent session: {FeatureName}\n" +
                     "The parent conversation below already covers what was read and found in the workspace: build on it, " +
                     "and inspect only the files you still need instead of rescanning the project.\n\n" +
-                    $"Parent conversation:\n{ParentTranscript()}\n{RecallMemory(text)}",
+                    $"Parent conversation:\n{ParentTranscript()}\n{FormatMemory(RelevantMemory(text))}",
             };
             item = CreateSpecialist(snapshot);
             _specialists.Add(item);
@@ -65,7 +65,7 @@ public sealed partial class ChatViewModel
     }
 
     /// <summary>The recent parent conversation, user and assistant turns, newest kept when over budget.</summary>
-    private string ParentTranscript(int maxChars = 24000, int perTurn = 4000)
+    private string ParentTranscript(int maxChars = 12000, int perTurn = 3000)
     {
         var turns = Items.Where(i => !ReferenceEquals(i, _preShown?.Item)).Select(i => i switch
         {
@@ -89,8 +89,7 @@ public sealed partial class ChatViewModel
     {
         var session = new SpecialistSession(_agentSessions, _connectedRequest! with
         {
-            // Only memory tools are useful to a read-only child; terminal, command, browser mutation and secret tools are excluded.
-            McpServers = _connectedRequest!.McpServers.Where(s => s.Name == "codale-memory").ToArray(),
+            McpServers = _connectedRequest!.McpServers.Where(s => s.Name is Codale.Mcp.CodaleServers.Memory or Codale.Mcp.CodaleServers.Skills).ToArray(),
             SystemPromptAppend = "Recall project preferences with codale-memory memory_search. Do not use parent task or artifact tools. " +
                 "Saved notes are context; current user instructions take precedence.",
         }, snapshot);
@@ -144,8 +143,8 @@ public sealed partial class ChatViewModel
     private string SpecialistContext() => string.Join("\n\n", _specialists.TakeLast(2).Select(child =>
     {
         var s = child.Session.Snapshot;
-        var text = string.Join("\n", s.Messages.TakeLast(4).Select(m => $"{m.Role}: {m.Text}"));
-        return $"Inline {(s.Planner ? "planner" : "answer")} conversation ({s.Id}):\n" + text[..Math.Min(text.Length, 8000)];
+        var text = string.Join("\n", s.Messages.TakeLast(4).Select(m => $"{m.Role}: {ClipContext(m.Text, 1000)}"));
+        return $"Inline {(s.Planner ? "planner" : "answer")} conversation ({s.Id}):\n" + text;
     }));
 
     private async Task<bool> TryApplyAutoConfigurationAsync(string text, IReadOnlyList<TurnAttachment> attachments)

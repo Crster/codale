@@ -4,9 +4,9 @@ namespace Codale.Core.Tests;
 public sealed class ProjectKnowledgePathsTests
 {
     [Fact]
-    public void Temporary_directory_is_under_local_app_data()
+    public void Temporary_directory_is_under_data_root()
     {
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Codale", "temp"), CodalePaths.TempDirectory);
+        Assert.Equal(Path.Combine(CodalePaths.DataRoot, "temp"), CodalePaths.TempDirectory);
     }
 
     [Theory]
