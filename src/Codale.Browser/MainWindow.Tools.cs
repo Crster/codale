@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Drawing;
+using System.Drawing.Imaging;
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -6,11 +8,13 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Streams;
 
 namespace Codale.Browser;
 
 /// <summary>
-/// The page tools on the address row: the element picker (copies a CSS selector), the view breakpoint menu, and the
+/// The page tools on the address row: the element picker, the view breakpoint menu, and the
 /// DevTools protocol events that feed the Network and Console panel (the panel itself is in MainWindow.Panel.cs).
 /// </summary>
 public sealed partial class MainWindow
@@ -69,13 +73,21 @@ public sealed partial class MainWindow
 
         string? type;
         string? selector;
+        double x = 0, y = 0, width = 0, height = 0;
         try
         {
             using var document = JsonDocument.Parse(json);
             type = ConsoleFormat.Str(document.RootElement, "type");
             selector = ConsoleFormat.Str(document.RootElement, "selector");
+            if (type == "codale-pick")
+            {
+                x = document.RootElement.GetProperty("x").GetDouble();
+                y = document.RootElement.GetProperty("y").GetDouble();
+                width = document.RootElement.GetProperty("width").GetDouble();
+                height = document.RootElement.GetProperty("height").GetDouble();
+            }
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
             return;
         }
@@ -89,12 +101,62 @@ public sealed partial class MainWindow
         if (type != "codale-pick" || string.IsNullOrWhiteSpace(selector)) return;
 
         PickToggle.IsChecked = false;
-        var data = new DataPackage();
-        data.SetText(selector);
-        Clipboard.SetContent(data);
-        Clipboard.Flush();
+        RunSafe(() => CopyElementAsync(tab, selector, x, y, width, height));
+    }
 
-        SelectorTip.Subtitle = selector;
+    private async Task CopyElementAsync(BrowserTab tab, string selector, double x, double y, double width, double height)
+    {
+        try
+        {
+            if (width <= 0 || height <= 0 || tab.IsClosed || tab.View.CoreWebView2 is not { } core)
+                throw new InvalidOperationException("The element has no visible area.");
+            var result = await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", JsonSerializer.Serialize(new
+            {
+                format = "png", clip = new { x, y, width, height, scale = 1 }, captureBeyondViewport = false,
+            }));
+            using var response = JsonDocument.Parse(result);
+            var bytes = Convert.FromBase64String(response.RootElement.GetProperty("data").GetString()!);
+            using var source = new MemoryStream(bytes);
+            using var preview = System.Drawing.Image.FromStream(source);
+            const int gap = 12, paddingX = 6, paddingY = 4;
+            using var font = new Font("Segoe UI", 20, FontStyle.Regular, GraphicsUnit.Pixel);
+            int imageWidth = Math.Max(preview.Width, 320);
+            using var measureBitmap = new Bitmap(1, 1);
+            using var measure = Graphics.FromImage(measureBitmap);
+            using var format = new StringFormat(StringFormat.GenericDefault) { Trimming = StringTrimming.None };
+            var captionHeight = (int)Math.Ceiling(measure.MeasureString(selector, font, imageWidth - 2 * paddingX, format).Height) + 2 * paddingY;
+            using var output = new Bitmap(imageWidth, preview.Height + gap + captionHeight);
+            using (var graphics = Graphics.FromImage(output))
+            {
+                graphics.Clear(System.Drawing.Color.White);
+                graphics.DrawImageUnscaled(preview, 0, 0);
+                using var gapBrush = new SolidBrush(System.Drawing.Color.FromArgb(238, 238, 238));
+                graphics.FillRectangle(gapBrush, 0, preview.Height, imageWidth, gap);
+                graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                graphics.DrawString(selector, font, Brushes.Black, new RectangleF(paddingX, preview.Height + gap + paddingY, imageWidth - 2 * paddingX, captionHeight - 2 * paddingY), format);
+            }
+            var safeName = string.Concat(selector.Select(c => char.IsControl(c) || Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim().TrimEnd('.');
+            if (safeName.Length > 120) safeName = safeName[..120].TrimEnd('.', ' ');
+            if (string.IsNullOrEmpty(safeName)) safeName = "element";
+            var folder = Path.Combine(Path.GetTempPath(), "Codale", "element-previews", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, safeName + ".png");
+            output.Save(path, ImageFormat.Png);
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            var data = new DataPackage();
+            data.SetStorageItems([file]);
+            data.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
+            Clipboard.SetContent(data);
+            Clipboard.Flush();
+
+            SelectorTip.Title = "Element preview copied";
+            SelectorTip.Subtitle = selector;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            SelectorTip.Title = "Couldn't copy element preview";
+            SelectorTip.Subtitle = ex.Message;
+        }
         SelectorTip.IsOpen = true;
 
         // The tip closes itself after a few seconds; a click anywhere closes it sooner.

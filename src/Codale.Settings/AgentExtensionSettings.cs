@@ -9,15 +9,18 @@ public sealed record AgentMcpServer(string Name, string Command, string[] Args, 
 {
     public Dictionary<string, string>? Environment { get; init; }
     public Dictionary<string, string>? Headers { get; init; }
+    public Guid? OAuthConnection { get; init; }
 
-    public McpServerSpec ToSpec() => new()
+    public McpServerSpec ToSpec(string? oauthHost = null, string? dataRoot = null) => new()
     {
         Name = "codale-custom-" + Name,
-        Command = Command,
-        Args = Args,
-        Url = Url,
-        Env = Url is null ? Environment : null,
-        Headers = Url is null ? null : Headers,
+        Command = OAuthConnection is null ? Command : oauthHost ?? throw new ArgumentNullException(nameof(oauthHost)),
+        Args = OAuthConnection is { } connection ? ["--remote-mcp", connection.ToString("N")] : Args,
+        Url = OAuthConnection is null ? Url : null,
+        Env = OAuthConnection is not null
+            ? new Dictionary<string, string> { [Codale.Core.Projects.CodalePaths.DataRootVariable] = dataRoot ?? throw new ArgumentNullException(nameof(dataRoot)) }
+            : Url is null ? Environment : null,
+        Headers = OAuthConnection is null && Url is not null ? Headers : null,
         PreferDeferred = true,
         RequireApproval = true,
     };
@@ -36,6 +39,21 @@ public sealed class AgentExtensionSettings(ApplicationDatabase database)
 
     public void SaveServer(AgentMcpServer server, string? originalName = null)
     {
+        Guid? previousLogin = null;
+        database.UpdateSetting(McpKey, json =>
+        {
+            var servers = Read<AgentMcpServer>(json);
+            ValidateServer(server, originalName, servers);
+            previousLogin = servers.FirstOrDefault(s => s.Name == originalName)?.OAuthConnection;
+            return JsonSerializer.Serialize(servers.Where(s => s.Name != originalName).Append(server).OrderBy(s => s.Name, StringComparer.Ordinal));
+        });
+        if (previousLogin != server.OAuthConnection) ClearMcpLogin(previousLogin);
+    }
+
+    public void ValidateServer(AgentMcpServer server, string? originalName) => ValidateServer(server, originalName, Servers);
+
+    private static void ValidateServer(AgentMcpServer server, string? originalName, IReadOnlyList<AgentMcpServer> servers)
+    {
         if (server.Environment?.Any(e => !Regex.IsMatch(e.Key, "^[A-Za-z_][A-Za-z0-9_]*$") || e.Value is null || e.Value.Contains('\0')) == true)
             throw new InvalidDataException("Environment variable names must start with a letter or underscore and contain only letters, numbers and underscores.");
         if (server.Headers?.Any(e => !Regex.IsMatch(e.Key, "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$") || e.Value is null || e.Value.Contains('\r') || e.Value.Contains('\n')) == true ||
@@ -53,17 +71,37 @@ public sealed class AgentExtensionSettings(ApplicationDatabase database)
             throw new InvalidDataException("Enter the executable or command name.");
         }
 
+        if (server.OAuthConnection is not null &&
+            (!Uri.TryCreate(server.Url, UriKind.Absolute, out var oauth) || (oauth.Scheme != "https" && !oauth.IsLoopback) ||
+             server.Headers?.Count > 0))
+            throw new InvalidDataException("Browser sign-in requires an HTTPS endpoint and uses its own authorization headers.");
+        if (server.Name != originalName && servers.Any(s => s.Name == server.Name))
+            throw new InvalidDataException("A server with that name already exists.");
+    }
+
+    public Task ConnectServerAsync(AgentMcpServer server, CancellationToken cancellationToken) =>
+        RemoteMcpConnection.ConnectAsync(server, database, cancellationToken);
+
+    public void ClearMcpLogin(Guid? connection)
+    {
+        try
+        {
+            if (connection is { } id) RemoteMcpConnection.ClearLogin(database, id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public void RemoveServer(string name)
+    {
+        Guid? login = null;
         database.UpdateSetting(McpKey, json =>
         {
             var servers = Read<AgentMcpServer>(json);
-            if (server.Name != originalName && servers.Any(s => s.Name == server.Name))
-                throw new InvalidDataException("A server with that name already exists.");
-            return JsonSerializer.Serialize(servers.Where(s => s.Name != originalName).Append(server).OrderBy(s => s.Name, StringComparer.Ordinal));
+            login = servers.FirstOrDefault(s => s.Name == name)?.OAuthConnection;
+            return JsonSerializer.Serialize(servers.Where(s => s.Name != name));
         });
+        ClearMcpLogin(login);
     }
-
-    public void RemoveServer(string name) => database.UpdateSetting(McpKey, json =>
-        JsonSerializer.Serialize(Read<AgentMcpServer>(json).Where(s => s.Name != name)));
 
     public void SetServerEnabled(string name, bool enabled) => database.UpdateSetting(McpKey, json =>
         JsonSerializer.Serialize(Read<AgentMcpServer>(json).Select(s => s.Name == name ? s with { Enabled = enabled } : s)));

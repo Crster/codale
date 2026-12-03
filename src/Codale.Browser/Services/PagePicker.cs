@@ -3,7 +3,7 @@ namespace Codale.Browser;
 /// <summary>
 /// The element picker, run inside the page. While it is on, the element under the pointer gets a DevTools-style
 /// bounding box (margin, border, padding and content shaded) with a label naming it and giving its size; a click
-/// reports the element's CSS selector to the browser (which copies it) and Escape cancels. The overlay lives in a
+/// reports the element's CSS selector and visible bounds to the browser and Escape cancels. The overlay lives in a
 /// closed shadow root so the page's CSS cannot restyle it. The page script posts through <c>window.chrome.webview</c>.
 /// </summary>
 internal static class PagePicker
@@ -59,7 +59,7 @@ internal static class PagePicker
           const paddingBox = node('div', 'layer padding');
           const outline = node('div', 'outline');
           const label = node('div', 'label');
-          const hint = node('div', 'hint', 'Click an element to copy its ', node('b', '', 'CSS selector'), ' · ', node('b', '', 'Esc'), ' to cancel');
+          const hint = node('div', 'hint', 'Click an element to copy its ', node('b', '', 'preview'), ' · ', node('b', '', 'Esc'), ' to cancel');
           root.append(marginBox, borderBox, paddingBox, outline, label, hint);
           document.documentElement.appendChild(host);
 
@@ -168,8 +168,15 @@ internal static class PagePicker
           const click = event => {
             const element = targetOf(event);
             swallow(event);
+            const box = element?.getBoundingClientRect();
+            const selector = element && pathOf(element);
             stop();
-            if (element) post({ type: 'codale-pick', selector: pathOf(element) });
+            if (element && box) {
+              const left = Math.max(0, box.left), top = Math.max(0, box.top);
+              const right = Math.min(innerWidth, box.right), bottom = Math.min(innerHeight, box.bottom);
+              requestAnimationFrame(() => requestAnimationFrame(() => post({ type: 'codale-pick', selector,
+                x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top })));
+            }
             else post({ type: 'codale-pick-cancel' });
           };
 

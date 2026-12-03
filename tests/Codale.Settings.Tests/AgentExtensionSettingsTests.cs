@@ -5,6 +5,26 @@ namespace Codale.Settings.Tests;
 public sealed class AgentExtensionSettingsTests
 {
     [Fact]
+    public void OAuthServerUsesCodaleHostAndPassesOnlyConnectionId()
+    {
+        using var root = new TempDatabase();
+        var settings = new AgentExtensionSettings(root.Database);
+        var id = Guid.NewGuid();
+        var server = new AgentMcpServer("remote", "", [], "https://example.test/mcp", true) { OAuthConnection = id };
+        settings.SaveServer(server);
+
+        var spec = Assert.Single(settings.Servers).ToSpec("Codale.Mcp.Tasks.exe", root.Database.Folder);
+        Assert.Null(spec.Url);
+        Assert.Null(spec.Headers);
+        Assert.Equal("Codale.Mcp.Tasks.exe", spec.Command);
+        Assert.Equal(new[] { "--remote-mcp", id.ToString("N") }, spec.Args);
+        Assert.Equal(root.Database.Folder, Assert.Single(spec.Env!).Value);
+        Assert.True(spec.RequireApproval);
+        Assert.Throws<InvalidDataException>(() => settings.SaveServer(server with { Url = "http://example.test/mcp" }, server.Name));
+        Assert.Throws<InvalidDataException>(() => settings.SaveServer(server with { Headers = new() { ["Authorization"] = "Bearer token" } }, server.Name));
+    }
+
+    [Fact]
     public void ExistingServerAndCustomValuesSurviveEdits()
     {
         var root = Directory.CreateTempSubdirectory("codale-mcp-settings-").FullName;
@@ -27,6 +47,17 @@ public sealed class AgentExtensionSettingsTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class TempDatabase : IDisposable
+    {
+        public ApplicationDatabase Database { get; } = new(Directory.CreateTempSubdirectory("codale-mcp-settings-").FullName);
+
+        public void Dispose()
+        {
+            Database.Dispose();
+            Directory.Delete(Database.Folder, recursive: true);
         }
     }
 }

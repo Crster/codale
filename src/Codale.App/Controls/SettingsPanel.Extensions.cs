@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using Codale.App.Services;
 using Codale.Settings;
@@ -21,7 +22,8 @@ public sealed partial class SettingsPanel
         ExtensionServersPanel.Children.Clear();
         foreach (var server in _extensions.Servers)
         {
-            AddExtensionRow(ExtensionServersPanel, server.Name, server.Url ?? server.Command, server.Enabled,
+            var detail = server.OAuthConnection is null ? server.Url ?? server.Command : $"{server.Url} · Browser sign-in";
+            AddExtensionRow(ExtensionServersPanel, server.Name, detail, server.Enabled,
                 enabled => _extensions.SetServerEnabled(server.Name, enabled),
                 () => _extensions.RemoveServer(server.Name),
                 () => EditMcpServerAsync(server));
@@ -98,63 +100,137 @@ public sealed partial class SettingsPanel
 
     private async Task EditMcpServerAsync(AgentMcpServer? server)
     {
-        var name = new TextBox { Header = "Name", PlaceholderText = "my-server", Text = server?.Name ?? "", MaxLength = 48 };
-        var transport = new ComboBox { Header = "Transport", HorizontalAlignment = HorizontalAlignment.Stretch };
-        transport.Items.Add("Local command (stdio)");
-        transport.Items.Add("Streamable HTTP");
+        var name = new TextBox { Header = "Name", PlaceholderText = "Optional for remote servers", Text = server?.Name ?? "", MaxLength = 48 };
+        var method = new ComboBox { Header = "Connection type", HorizontalAlignment = HorizontalAlignment.Stretch };
+        method.Items.Add("Browser sign-in (OAuth)");
+        method.Items.Add("HTTP with optional headers");
+        method.Items.Add("Local command (stdio)");
         var command = new TextBox { Header = "Command", PlaceholderText = "npx", Text = server?.Command ?? "" };
         var args = new TextBox { Header = "Arguments (JSON array)", PlaceholderText = "[\"-y\", \"server-package\"]", Text = server?.Args is { Length: > 0 } values ? JsonSerializer.Serialize(values) : "" };
         var url = new TextBox { Header = "Endpoint URL", PlaceholderText = "https://example.com/mcp", Text = server?.Url ?? "" };
         var environment = new TextBox { Header = "Environment variables (JSON object)", PlaceholderText = "{\"API_KEY\": \"value\"}", Text = FormatMap(server?.Environment), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 70 };
         var headers = new TextBox { Header = "HTTP headers (JSON object)", PlaceholderText = "{\"Authorization\": \"Bearer token\"}", Text = FormatMap(server?.Headers), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 70 };
-        var enabled = new CheckBox { Content = "Enable for Codale sessions", IsChecked = server?.Enabled ?? false };
-        var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        transport.SelectionChanged += (_, _) =>
+        var enabled = new CheckBox { Content = "Enable for Codale sessions", IsChecked = server?.Enabled ?? true };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetLiveSetting(status, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var options = new StackPanel { Spacing = 12 };
+        foreach (var element in new UIElement[] { name, method, command, args, environment, headers, enabled }) options.Children.Add(element);
+        var advanced = new Expander
         {
-            var remote = transport.SelectedIndex == 1;
-            command.Visibility = args.Visibility = remote ? Visibility.Collapsed : Visibility.Visible;
-            url.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
-            environment.Visibility = remote ? Visibility.Collapsed : Visibility.Visible;
-            headers.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
+            Header = "Advanced options",
+            Content = options,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = server is not null && server.OAuthConnection is null,
         };
-        transport.SelectedIndex = server?.Url is null ? 0 : 1;
-
-        var form = new StackPanel { Spacing = 12 };
-        foreach (var element in new UIElement[] { name, transport, command, args, environment, url, headers, enabled, error }) form.Children.Add(element);
+        var form = new StackPanel { Spacing = 12, Children = { url, advanced } };
+        var content = new StackPanel { Spacing = 12, Children = { form, status } };
         var dialog = AppDialog.Apply(new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = server is null ? "Add MCP server" : "Edit MCP server",
-            Content = new ScrollViewer { Content = form, MaxHeight = 500, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
-            PrimaryButtonText = "Save",
+            Content = new ScrollViewer { Content = content, MaxHeight = 500, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         });
-        dialog.PrimaryButtonClick += (_, click) =>
+        void UpdateMethod()
         {
+            var local = method.SelectedIndex == 2;
+            command.Visibility = args.Visibility = environment.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+            url.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
+            headers.Visibility = method.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            dialog.PrimaryButtonText = method.SelectedIndex == 0
+                ? server?.OAuthConnection is null ? "Connect" : "Reconnect"
+                : "Save";
+        }
+
+        method.SelectionChanged += (_, _) => UpdateMethod();
+        method.SelectedIndex = server is null || server.OAuthConnection is not null ? 0 : server.Url is not null ? 1 : 2;
+        dialog.Opened += (_, _) => (method.SelectedIndex == 2 ? name : url).Focus(FocusState.Programmatic);
+        CancellationTokenSource? signIn = null;
+        var saved = false;
+        dialog.Closing += (_, closing) =>
+        {
+            if (signIn is null) return;
+            closing.Cancel = true;
+            signIn.Cancel();
+        };
+        dialog.PrimaryButtonClick += async (_, click) =>
+        {
+            Guid? newLogin = null;
             try
             {
-                var remote = transport.SelectedIndex == 1;
+                var oauth = method.SelectedIndex == 0;
+                var remote = method.SelectedIndex != 2;
+                var endpoint = remote ? url.Text.Trim() : null;
+                if (remote && (!Uri.TryCreate(endpoint, UriKind.Absolute, out var remoteUri) ||
+                    remoteUri.Scheme is not ("http" or "https") || remoteUri.UserInfo.Length > 0))
+                    throw new InvalidDataException("Enter an HTTP or HTTPS MCP endpoint URL.");
+                var serverName = name.Text.Trim().ToLowerInvariant();
+                if (serverName.Length == 0 && Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+                {
+                    var labels = uri.IdnHost.Split('.');
+                    var host = labels.Length > 2 && labels[0] is "mcp" or "www" ? labels[1] : labels[0];
+                    var suggestion = Regex.Replace(host.ToLowerInvariant(), "[^a-z0-9_-]", "-").Trim('-');
+                    serverName = suggestion.Length == 0 ? "remote-server" : suggestion[..Math.Min(44, suggestion.Length)];
+                    var names = _extensions.Servers.Where(s => s.Name != server?.Name).Select(s => s.Name).ToHashSet();
+                    var baseName = serverName;
+                    for (var suffix = 2; names.Contains(serverName); suffix++) serverName = $"{baseName}-{suffix}";
+                }
+
                 var arguments = remote || string.IsNullOrWhiteSpace(args.Text) ? [] : JsonSerializer.Deserialize<string[]>(args.Text);
                 if (arguments is null || arguments.Any(a => a is null)) throw new JsonException();
-                var variables = remote ? server?.Environment : ParseMap(environment.Text);
-                var httpHeaders = remote ? ParseMap(headers.Text) : server?.Headers;
-                _extensions.SaveServer(new AgentMcpServer(name.Text.Trim(), remote ? "" : command.Text.Trim(), arguments,
-                    remote ? url.Text.Trim() : null, enabled.IsChecked == true)
+                var candidate = new AgentMcpServer(serverName, remote ? "" : command.Text.Trim(), arguments, endpoint, enabled.IsChecked == true)
                 {
-                    Environment = variables,
-                    Headers = httpHeaders,
-                }, server?.Name);
+                    Environment = remote ? null : ParseMap(environment.Text),
+                    Headers = method.SelectedIndex == 1 ? ParseMap(headers.Text) : null,
+                    OAuthConnection = oauth ? Guid.NewGuid() : null,
+                };
+                _extensions.ValidateServer(candidate, server?.Name);
+                if (oauth)
+                {
+                    // Keep the dialog open and its Cancel button available during browser sign-in.
+                    click.Cancel = true;
+                    newLogin = candidate.OAuthConnection;
+                    signIn = new CancellationTokenSource();
+                    dialog.IsPrimaryButtonEnabled = url.IsEnabled = advanced.IsEnabled = false;
+                    dialog.CloseButtonText = "Cancel sign-in";
+                    status.Text = "Connecting. Complete sign-in in your browser when prompted.";
+                    status.Visibility = Visibility.Visible;
+                    await _extensions.ConnectServerAsync(candidate, signIn.Token);
+                    signIn.Token.ThrowIfCancellationRequested();
+                }
+
+                _extensions.SaveServer(candidate, server?.Name);
+                saved = true;
             }
-            catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex)
             {
-                error.Text = ex is JsonException ? "Enter arguments as a JSON array and variables and headers as JSON objects with string values." : ex.Message;
-                error.Visibility = Visibility.Visible;
                 click.Cancel = true;
+                status.Text = ex switch
+                {
+                    OperationCanceledException when signIn?.IsCancellationRequested == true => "Sign-in canceled.",
+                    OperationCanceledException => "Sign-in timed out. Try connecting again.",
+                    _ when signIn is not null => "Could not connect. Check the endpoint URL and approve access in your browser, then try again.",
+                    JsonException => "Enter arguments as a JSON array and variables and headers as JSON objects with string values.",
+                    _ => ex.Message,
+                };
+                status.Visibility = Visibility.Visible;
             }
+            finally
+            {
+                signIn?.Dispose();
+                signIn = null;
+                dialog.IsPrimaryButtonEnabled = url.IsEnabled = advanced.IsEnabled = true;
+                dialog.CloseButtonText = "Cancel";
+                if (!saved) _extensions.ClearMcpLogin(newLogin);
+            }
+
+            if (saved && newLogin is not null) dialog.Hide();
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) RefreshExtensions();
+        await dialog.ShowAsync();
+        if (saved) RefreshExtensions();
     }
 
     private static string FormatMap(Dictionary<string, string>? map) => map is { Count: > 0 }

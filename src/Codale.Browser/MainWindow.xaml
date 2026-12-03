@@ -93,7 +93,7 @@
             <!-- Page tools, to the right of the address: pick a selector, view a breakpoint, open Network or Console. -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                 <ToggleButton x:Name="PickToggle" Style="{StaticResource ToolToggle}" Content="&#xE7C9;" Click="Pick_Click"
-                              AutomationProperties.Name="Pick an element" ToolTipService.ToolTip="Pick an element and copy its CSS selector (Esc cancels)" />
+                              AutomationProperties.Name="Pick an element" ToolTipService.ToolTip="Pick an element and copy its preview (Esc cancels)" />
                 <DropDownButton x:Name="BreakpointButton" Height="36" MinWidth="40" Padding="10,0" Background="Transparent" BorderThickness="0" CornerRadius="6"
                                 AutomationProperties.Name="View breakpoint" ToolTipService.ToolTip="View breakpoint">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -110,7 +110,7 @@
                     <InfoBadge x:Name="ConsoleBadge" Style="{ThemeResource CriticalValueInfoBadgeStyle}" Visibility="Collapsed" IsHitTestVisible="False"
                                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0" />
                 </Grid>
-                <TeachingTip x:Name="SelectorTip" Title="Selector copied" Target="{x:Bind PickToggle}" IsLightDismissEnabled="True" />
+                <TeachingTip x:Name="SelectorTip" Title="Element preview copied" Target="{x:Bind PickToggle}" IsLightDismissEnabled="True" />
             </StackPanel>
         </Grid>
 

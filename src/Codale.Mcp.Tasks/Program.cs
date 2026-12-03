@@ -4,6 +4,9 @@ using Codale.Mcp;
 using Codale.Mcp.Tasks;
 using Codale.Settings;
 
+if (args is ["--remote-mcp", var connection] && Guid.TryParseExact(connection, "N", out var id))
+    return await RemoteMcpProxy.RunAsync(id);
+
 // One exe, two roles: each of Codale's workspace MCP servers (--server NAME, see CodaleServers),
 // and the CLI's PreToolUse hook (run as a command).
 var pipe = Environment.GetEnvironmentVariable("CODALE_TASKS_PIPE");

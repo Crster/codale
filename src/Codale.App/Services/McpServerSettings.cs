@@ -140,7 +140,8 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
         var enabled = EnabledServers();
         var skills = HasSkills;
         key = ExtensionKey(enabled, skills);
-        var servers = enabled.Select(s => s.ToSpec()).ToList();
+        var servers = enabled.Where(s => s.OAuthConnection is null || TasksAvailable)
+            .Select(s => s.ToSpec(s.OAuthConnection is null ? null : RunnablePath("Codale.Mcp.Tasks"), _database.Folder)).ToList();
         if (skills)
         {
             servers.Add(new McpServerSpec
