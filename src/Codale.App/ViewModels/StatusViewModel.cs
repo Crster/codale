@@ -321,14 +321,14 @@ public sealed partial class StatusViewModel : ObservableObject
     /// <summary>Summary beside the label: the window percentages, or empty under an override.</summary>
     public string UsageMeterText => IsOverrideCli ? "" : UsageSummary;
 
-    public string ContextText => ContextWindow > 0
+    public string ContextText => HasContext && HasContextWindow
         ? $"{Format(ContextTokens)} / {Format(ContextWindow)}"
-        : ContextTokens == 0 ? "0 / 1.0M" : Format(ContextTokens);
+        : Format(ContextTokens);
 
-    /// <summary>"45k / 200k · 22%" for the session panel's context bar; a dash before the session reports anything.</summary>
-    public string ContextSummary => !HasContext
-        ? "0 · 0%"
-        : HasContextWindow ? $"{ContextText} · {ContextPercentText}" : ContextText;
+    /// <summary>Token count and percentage for the session panel's context bar.</summary>
+    public string ContextSummary => HasContextWindow || !HasContext
+        ? $"{ContextText} · {ContextPercentText}"
+        : ContextText;
 
     public bool HasContextWindow => ContextWindow > 0;
 
@@ -338,7 +338,7 @@ public sealed partial class StatusViewModel : ObservableObject
     /// <summary>0-100, for the status bar meter.</summary>
     public double ContextPercent => ContextFraction * 100;
 
-    public string ContextPercentText => $"{ContextPercent:0}%";
+    public string ContextPercentText => HasContextWindow || !HasContext ? $"{ContextPercent:0}%" : "";
 
     public double ContextFraction =>
         ContextWindow > 0 ? Math.Clamp(ContextTokens / (double)ContextWindow, 0, 1) : 0;

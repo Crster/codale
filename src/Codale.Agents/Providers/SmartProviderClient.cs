@@ -52,6 +52,20 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
     private readonly string _model = model?.Trim() ?? "";
     private volatile bool _editorUsesChatFallback;
 
+    private bool IsOpenRouter => Provider == "openai"
+        && _profile is { } configured && EndpointHost(configured) == "openrouter.ai";
+
+    private string ApiKey
+    {
+        get
+        {
+            var key = _profile?.ApiKey ?? "";
+            if (!IsOpenRouter) return key;
+            key = key.TrimStart();
+            return (key.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? key["Bearer ".Length..] : key).Trim();
+        }
+    }
+
     public string Role { get; } = role;
     public string Provider { get; } = provider;
 
@@ -80,12 +94,19 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
     {
         "off" => null,
         "claude" or "codex" => CliLocator.Find(Provider) is null ? $"Install and sign in to {Provider} first." : null,
-        _ => _profile is not { IsAccount: false, ApiKey.Length: > 0 } ? "Choose an API endpoint profile with an API key." : null,
+        _ => _profile is not { IsAccount: false } || ApiKey.Length == 0 ? "Choose an API endpoint profile with an API key." : null,
     };
 
     public async Task<string[]> ModelsAsync(CancellationToken ct)
     {
         var profile = RequireProfile();
+        if (IsOpenRouter && Role is SmartFeatureSettings.Decision or SmartFeatureSettings.Completion)
+        {
+            // The public model catalog also succeeds with invalid keys.
+            using var keyCheck = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/key");
+            keyCheck.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+            using var keyInfo = await SendAsync(keyCheck, ct).ConfigureAwait(false);
+        }
         if (Role == SmartFeatureSettings.Decision)
         {
             ct.ThrowIfCancellationRequested();
@@ -327,7 +348,7 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
     private static string? EndpointHost(ByokProvider profile) =>
         Uri.TryCreate(profile.BaseUrl.Trim(), UriKind.Absolute, out var endpoint) ? endpoint.Host : null;
 
-    private static HttpRequestMessage DecisionsRequest(ByokProvider profile, string? host)
+    private HttpRequestMessage DecisionsRequest(ByokProvider profile, string? host)
     {
         var root = profile.BaseUrl.Trim().TrimEnd('/');
         if (root.Length == 0) throw new InvalidOperationException("The profile does not support this API.");
@@ -340,8 +361,8 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
             _ => root + "/decisions",
         };
         var request = new HttpRequestMessage(HttpMethod.Post, url);
-        if (host == "generativelanguage.googleapis.com") request.Headers.Add("x-goog-api-key", profile.ApiKey);
-        else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", profile.ApiKey);
+        if (host == "generativelanguage.googleapis.com") request.Headers.Add("x-goog-api-key", ApiKey);
+        else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
         return request;
     }
 
@@ -361,7 +382,7 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
         return norm <= 0 ? throw new InvalidDataException("Empty embedding vector.") : [.. vector.Select(v => (float)(v / norm))];
     }
 
-    private ByokProvider RequireProfile() => _profile is { IsAccount: false, ApiKey.Length: > 0 } p ? p
+    private ByokProvider RequireProfile() => _profile is { IsAccount: false } p && ApiKey.Length > 0 ? p
         : throw new InvalidOperationException("Choose an API endpoint profile with an API key in Smart experience settings.");
 
     private HttpRequestMessage Request(ByokProvider profile, string path)
@@ -373,10 +394,10 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
         var request = new HttpRequestMessage(HttpMethod.Post, root + "/" + path);
         if (anthropic)
         {
-            request.Headers.Add("x-api-key", profile.ApiKey);
+            request.Headers.Add("x-api-key", ApiKey);
             request.Headers.Add("anthropic-version", "2023-06-01");
         }
-        else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", profile.ApiKey);
+        else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
         return request;
     }
 
@@ -385,10 +406,34 @@ public sealed class SmartProviderClient(string role, string provider, ByokProvid
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         if (response.IsSuccessStatusCode)
             return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        if (IsOpenRouter && response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            var expired = IsExpiredOpenRouterKey(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var message = expired ? "The OpenRouter API key has expired (HTTP 401)."
+                : "OpenRouter rejected the API key (HTTP 401).";
+            var action = expired ? "Replace" : "Check or replace";
+            throw new HttpRequestException($"{message} {action} the API key for the '{_profile!.Name}' profile in Settings.", null, response.StatusCode);
+        }
         if (detectUnsupportedFim && response.StatusCode is (HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.UnprocessableEntity)
             && IsUnsupportedFim(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)))
             throw new UnsupportedFimException();
         throw new HttpRequestException($"Smart provider returned HTTP {(int)response.StatusCode}. Check the endpoint, model, and credentials.", null, response.StatusCode);
+    }
+
+    private static bool IsExpiredOpenRouterKey(string body)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+                && error.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
+                && string.Equals(message.GetString(), "API key expired.", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool IsUnsupportedFim(string body)

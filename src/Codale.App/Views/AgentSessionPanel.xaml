@@ -461,12 +461,21 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <ProgressBar VerticalAlignment="Center" Height="6" Minimum="0" Maximum="100"
-                                                 Value="{x:Bind Session.Status.ContextPercent, Mode=OneWay}"
-                                                 Foreground="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
-                                                 AutomationProperties.Name="Session context"
-                                                 ToolTipService.ToolTip="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
-                                    <Button Grid.Column="1" HorizontalAlignment="Right" Style="{StaticResource ShellTextButton}" Click="OnCompactClick"
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="Context" FontSize="12" />
+                                        <Grid Height="6" CornerRadius="3" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                              AutomationProperties.Name="Session context"
+                                              ToolTipService.ToolTip="{x:Bind Session.Status.ContextSummary, Mode=OneWay}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
+                                                <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border CornerRadius="3" Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" />
+                                        </Grid>
+                                        <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   Text="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ShellTextButton}" Click="OnCompactClick"
                                             IsEnabled="{x:Bind CanCompact, Mode=OneWay}"
                                             ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)">
                                         <StackPanel Orientation="Horizontal" Spacing="6">

@@ -196,6 +196,7 @@ public sealed class SmartProviderClientTests
             Assert.Equal(url, request.RequestUri!.AbsoluteUri);
             Assert.Equal(gemini, request.Headers.Contains("x-goog-api-key"));
             Assert.Equal(gemini ? null : "Bearer", request.Headers.Authorization?.Scheme);
+            Assert.Equal(gemini ? null : "test-key", request.Headers.Authorization?.Parameter);
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             Assert.Equal(model, body.RootElement.GetProperty("model").GetString());
             Assert.Equal(gemini ? JsonValueKind.String : JsonValueKind.Object,
@@ -208,6 +209,7 @@ public sealed class SmartProviderClientTests
                 "\"risk\":{\"type\":\"score\",\"score\":1.94,\"probabilities\":{\"0\":0.01,\"1\":0.05,\"2\":0.94}},\"other\":{\"type\":\"refusal\"}}}");
         }));
         var profile = Profile(); profile.BaseUrl = baseUrl;
+        if (!gemini) profile.ApiKey = "  Bearer test-key \r\n";
         var decider = new SmartProviderClient(Decision, "openai", profile, model, http);
         if (gemini) Assert.Equal(new[] { model }, await decider.ModelsAsync(default));
         var answers = await decider.DecideAsync(new { message = "show me how the router works" }, new Dictionary<string, SmartQuestion>
@@ -221,6 +223,73 @@ public sealed class SmartProviderClientTests
         Assert.False(answers.ContainsKey("other"));
         // A decision model never writes text.
         await Assert.ThrowsAsync<InvalidOperationException>(() => decider.CompleteAsync("routing", "s", "p", 64, default));
+    }
+
+    [Theory]
+    [InlineData(Decision, true)]
+    [InlineData(Decision, false)]
+    [InlineData(Completion, true)]
+    [InlineData(Completion, false)]
+    public async Task OpenRouter_checks_credentials_when_loading_models(string role, bool authorized)
+    {
+        const string model = "test-model";
+        var paths = new List<string>();
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("test-key", request.Headers.Authorization?.Parameter);
+            var path = request.RequestUri!.PathAndQuery;
+            paths.Add(path);
+            return Task.FromResult(path == "/api/v1/key"
+                ? authorized ? Json("{}") : new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                : Json("""{"data":[{"id":"test-model"}]}"""));
+        }));
+        var profile = Profile();
+        profile.BaseUrl = "https://openrouter.ai/api/v1";
+        var client = new SmartProviderClient(role, "openai", profile, "default", http);
+
+        if (authorized)
+        {
+            Assert.Equal([model], await client.ModelsAsync(default));
+            var catalogPath = role == Decision ? "/api/v1/models?output_modalities=decisions" : "/api/v1/models";
+            Assert.Equal(["/api/v1/key", catalogPath], paths);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.ModelsAsync(default));
+            Assert.Equal(HttpStatusCode.Unauthorized, error.StatusCode);
+            Assert.Contains("OpenRouter rejected the API key", error.Message);
+            Assert.Contains("'Test' profile", error.Message);
+            Assert.Equal(["/api/v1/key"], paths);
+        }
+    }
+
+    [Theory]
+    [InlineData(Decision)]
+    [InlineData(Completion)]
+    public async Task OpenRouter_reports_expired_keys_for_inference(string role)
+    {
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("Bearer test-key", request.Headers.Authorization?.ToString());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("""{"error":{"message":"API key expired.","code":401}}""")
+            });
+        }));
+        var profile = Profile();
+        profile.BaseUrl = "https://openrouter.ai/api/v1";
+        profile.ApiKey = " Bearer test-key ";
+        var client = new SmartProviderClient(role, "openai", profile, "test-model", http);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            if (role == Decision)
+                await client.DecideAsync("sample", new Dictionary<string, SmartQuestion> { ["intent"] = SmartDecisions.IntentQuestion() }, default);
+            else
+                await client.CompleteAsync("completion", "", """{"prefix":"return Math.Ma","suffix":"(a, b);"}""", 96, default);
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, error.StatusCode);
+        Assert.Equal("The OpenRouter API key has expired (HTTP 401). Replace the API key for the 'Test' profile in Settings.", error.Message);
     }
 
     [Fact]
