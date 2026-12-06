@@ -137,13 +137,26 @@ public sealed class FeatureLog(HistoryStore store, string featureId, string? cha
         }
     }
 
-    /// <summary>Notes the main conversation's replies; tool calls, subagents and stream plumbing are not history.</summary>
+    /// <summary>Records the main conversation's replies, tool calls and activity boundaries.</summary>
     public void Append(AgentEvent e)
     {
         switch (e)
         {
             case AssistantMessageCompleted { ParentToolUseId: null, Text.Length: > 0 } reply:
-                Append(new { type = "assistant", id = reply.MessageId, model = reply.Model, effort = reply.Effort, text = reply.Text, thinking = reply.Thinking, at = DateTimeOffset.Now });
+                Append(new
+                {
+                    type = "assistant",
+                    id = reply.MessageId,
+                    model = reply.Model,
+                    effort = reply.Effort,
+                    text = reply.Text,
+                    thinking = reply.Thinking,
+                    at = DateTimeOffset.Now,
+                });
+                break;
+
+            case ConversationCompacted compacted:
+                Append(new { type = "compacted", trigger = compacted.Trigger, before = compacted.PreTokens, after = compacted.PostTokens, at = DateTimeOffset.Now });
                 break;
 
             case ToolCallStarted { ParentToolUseId: null } started:
@@ -391,8 +404,9 @@ public sealed class FeatureLog(HistoryStore store, string featureId, string? cha
             Effort = record.Str("effort"),
             Text = record.Str("text") ?? "",
             Thinking = record.Str("thinking"),
-            HasThinking = record.Str("thinking") is { Length: > 0 },
+            HasThinking = record.Bool("hasThinking") || record.Str("thinking") is { Length: > 0 },
         },
+        "compacted" => new ConversationCompacted(record.Str("trigger"), ReadTokens(record, "before"), ReadTokens(record, "after")),
         "tool" => new ToolCallStarted
         {
             ToolUseId = record.Str("id") ?? "",
@@ -413,6 +427,9 @@ public sealed class FeatureLog(HistoryStore store, string featureId, string? cha
         },
         _ => null,
     };
+
+    private static long? ReadTokens(JsonElement record, string property) =>
+        record.Prop(property) is { ValueKind: JsonValueKind.Number } tokens && tokens.TryGetInt64(out var count) ? count : null;
 
     /// <summary>The records of a generation from a byte offset (always a record start); unreadable ones are skipped.</summary>
     private IEnumerable<JsonElement> ReadRecords(string generation, long offset)

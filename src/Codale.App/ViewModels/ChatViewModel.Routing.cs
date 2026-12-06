@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using Codale.App.Services;
 using Codale.Core.Agents;
 using Codale.Core.Features;
@@ -83,16 +84,36 @@ public sealed partial class ChatViewModel
         return (new(text, assessment.Intent, redirect is not null, assessment.Confidence >= AutoDecisions.MinimumConfidence), redirect);
     }
 
-    /// <summary>Append a question to the transcript asking where the held-back prompt goes.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPendingRedirect))]
+    public partial FeatureJumpItem? PendingRedirect { get; private set; }
+
+    public bool HasPendingRedirect => PendingRedirect is not null;
+
+    partial void OnPendingRedirectChanged(FeatureJumpItem? value) => OnApprovalsChanged();
+
+    private void CancelRedirect()
+    {
+        var question = PendingRedirect;
+        PendingRedirect = null;
+        question?.Cancel();
+    }
+
+    /// <summary>Ask where to send a held-back prompt, then append the chosen answer.</summary>
     private async void OfferRedirect(TopicRedirect redirect)
     {
-        var question = new FeatureJumpItem { TargetName = redirect.FeatureName };
-        Add(question);
+        var question = new FeatureJumpItem { TargetName = redirect.FeatureName, TextSettings = _smart.Settings };
+        PendingRedirect = question;
         AttentionNeeded?.Invoke(this, new AttentionRequest(AttentionKind.Question,
             redirect.FeatureName is { Length: > 0 } target
                 ? $"Continue this message in {target}, start a new history, or stay here?"
                 : "Start a new history for this message, or stay here?"));
-        var choice = await question.Answer;
+        FeatureJumpChoice choice;
+        try { choice = await question.Answer; }
+        catch (OperationCanceledException) { return; }
+        if (!ReferenceEquals(PendingRedirect, question)) return;
+        PendingRedirect = null;
+        Add(question);
         switch (choice)
         {
             case FeatureJumpChoice.Jump:

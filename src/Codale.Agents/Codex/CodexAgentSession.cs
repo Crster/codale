@@ -47,6 +47,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
 
     private string? _threadId;
     private string? _currentTurnId;
+    private bool _turnHadUserInputRequest;
     private volatile string? _predictionSourceTurnId;
     private readonly CancellationTokenSource _predictionLifetime = new();
     private Task _predictionRequest = Task.CompletedTask;
@@ -913,6 +914,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         if (toolName == "AskUserQuestion")
         {
             toolUseId ??= requestId;
+            if (threadId == _threadId) _turnHadUserInputRequest = true;
         }
         _pendingApprovals[approvalId] = new PendingApproval(threadId, method, toolName, input, toolUseId);
         await _events.Writer.WriteAsync(new ApprovalRequested
@@ -1343,7 +1345,13 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 return;
 
             case "reasoning":
-                return; // summaries arrive as deltas; nothing to add on completion
+                if (parent is null)
+                {
+                    await _events.Writer.WriteAsync(completed
+                        ? new AssistantThinkingCompleted()
+                        : new CliStatusChanged("thinking")).ConfigureAwait(false);
+                }
+                return;
 
             case "contextCompaction":
                 // Requested or automatic alike; the next tokenUsage update carries the new occupancy.
@@ -1506,6 +1514,8 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
     {
         var turn = parameters.Prop("turn") ?? parameters;
         var sourceTurnId = turn.Str("id") ?? parameters.Str("turnId") ?? _currentTurnId;
+        var hadUserInputRequest = _turnHadUserInputRequest;
+        _turnHadUserInputRequest = false;
         _predictionSourceTurnId = null;
         var status = turn.Str("status") ?? parameters.Str("status") ?? "completed";
         var subtype = status switch
@@ -1546,7 +1556,8 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             return;
         }
         await _events.Writer.WriteAsync(completion).ConfigureAwait(false);
-        if (_options.PromptSuggestions && status == "completed" && _threadId is { } threadId &&
+        // The prediction context has only the original prompt and final reply, so it cannot account for answers supplied mid-turn.
+        if (_options.PromptSuggestions && !hadUserInputRequest && status == "completed" && _threadId is { } threadId &&
             sourceTurnId is { Length: > 0 })
         {
             _predictionSourceTurnId = sourceTurnId;

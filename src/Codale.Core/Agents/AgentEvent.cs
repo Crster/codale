@@ -52,6 +52,9 @@ public sealed record AssistantThinkingDelta(string Text) : AgentEvent
     public string? ParentToolUseId { get; init; }
 }
 
+/// <summary>A standalone reasoning step has finished.</summary>
+public sealed record AssistantThinkingCompleted : AgentEvent;
+
 /// <summary>A complete assistant message landed (authoritative; deltas are a preview of it).</summary>
 public sealed record AssistantMessageCompleted : AgentEvent
 {

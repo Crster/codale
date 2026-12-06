@@ -13,7 +13,8 @@ public sealed partial class ChatViewModel
         RestoreBrowserViewport();
         _turnTimer.Stop();
         _preparingTask = null;
-        SetActivity(null, toolUseId: null);
+        CurrentActivity = null;
+        _pendingCompaction = null;
 
         if (_streaming is { } streaming)
         {
@@ -21,6 +22,15 @@ public sealed partial class ChatViewModel
             streaming.PublishPending();
             streaming.IsStreaming = false;
             _streaming = null;
+            if (!string.IsNullOrWhiteSpace(streaming.Text)) AppendTurnStep(streaming);
+        }
+
+        foreach (var tool in _runningTools.Keys.ToList())
+        {
+            tool.Status = outcome == TurnOutcome.Completed ? ToolCallStatus.Succeeded : ToolCallStatus.Failed;
+            tool.Duration ??= DateTimeOffset.Now - tool.Timestamp;
+            tool.AutoCollapse();
+            FinishToolActivity(tool);
         }
 
         if (_activeTurn is { } turn)
@@ -28,22 +38,13 @@ public sealed partial class ChatViewModel
             turn.Elapsed = DateTimeOffset.Now - _turnStarted;
             turn.HasClock = true;
 
-            foreach (var tool in turn.AllTools)
-            {
-                // A call whose result never came (interrupt, dead process) would read as
-                // running forever - and keep its pulse animating on the UI thread.
-                if (tool.IsWorking)
-                {
-                    tool.Status = outcome == TurnOutcome.Completed ? ToolCallStatus.Succeeded : ToolCallStatus.Failed;
-                }
-
-                tool.AutoCollapse();
-            }
-
             SettleTodos(outcome);
             LiftOutDeliverables(turn);
             turn.Finish(outcome);
             _activeTurn = null;
+            OnPropertyChanged(nameof(ShowStatusLine));
+            OnPropertyChanged(nameof(IsBusyWorking));
+            OnPropertyChanged(nameof(WorkingStatusMessage));
 
             // The turn the revision request rode on ended without proposing a plan: the
             // agent answered in prose or went off to work. A plan it proposes later,
@@ -56,6 +57,7 @@ public sealed partial class ChatViewModel
         }
 
         _turnTodo = null;
+        WorkingElapsed = "";
     }
 
     /// <summary>

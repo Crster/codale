@@ -204,36 +204,18 @@ public sealed partial class AssistantMessageItem : ChatItem
 
     public bool HasModel => Model is not (null or "" or "unknown" or "CLI" or "<synthetic>");
 
-    /// <summary>Grows as deltas arrive, then is replaced by the authoritative message.</summary>
+    /// <summary>The completed reply, or accumulated text when a turn ends early.</summary>
     [ObservableProperty]
     public partial string Text { get; set; } = "";
 
     [ObservableProperty]
     public partial bool IsStreaming { get; set; } = true;
 
-    [ObservableProperty]
-    public partial bool HasThinking { get; set; }
-
-    // Authoritative while streaming; a snapshot is published from it at a coarse cadence.
     private readonly StringBuilder _streamed = new();
-    private long _lastStreamPublish;
 
-    public void Append(string delta)
-    {
-        _streamed.Append(delta);
+    public void Append(string delta) => _streamed.Append(delta);
 
-        // Publishing every delta re-copies the whole message each time - O(n²) over a
-        // long reply - while MarkdownView debounces its rebuilds anyway. ~80ms keeps
-        // the stream visually live for a fraction of the churn.
-        var now = Environment.TickCount64;
-        if (now - _lastStreamPublish >= 80)
-        {
-            _lastStreamPublish = now;
-            Text = _streamed.ToString();
-        }
-    }
-
-    /// <summary>Flushes coalesced-but-unpublished deltas; used when a turn is cut short.</summary>
+    /// <summary>Uses the buffered reply when a turn is cut short.</summary>
     public void PublishPending()
     {
         if (_streamed.Length > 0)
@@ -357,7 +339,7 @@ public sealed partial class TurnActivityItem : ChatItem
         };
     }
 
-    /// <summary>Narration (<see cref="AssistantMessageItem"/>), tool calls, explore groups and the todo row.</summary>
+    /// <summary>Transcript entries in the order they joined the turn.</summary>
     public ObservableCollection<ChatItem> Steps { get; } = [];
 
     /// <summary>Subset of <see cref="Steps"/> realized in the UI; populated in batches when expanding large turns.</summary>
@@ -504,11 +486,6 @@ public sealed partial class TurnActivityItem : ChatItem
     public partial TimeSpan Elapsed { get; set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HeaderText))]
-    public partial string LiveMessage { get; set; } = "Working";
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HeaderText))]
     public partial string LiveStage { get; set; } = "";
 
     /// <summary>
@@ -558,7 +535,7 @@ public sealed partial class TurnActivityItem : ChatItem
 
             return Outcome switch
             {
-                TurnOutcome.Running => string.Join(" · ", new[] { LiveMessage, time, LiveStage }.Where(s => !string.IsNullOrEmpty(s))),
+                TurnOutcome.Running => "Working",
                 TurnOutcome.NotSent => "Not sent",
                 TurnOutcome.Completed when !HasSteps => time is null ? "Replied" : $"Replied in {time}",
                 TurnOutcome.Completed => time is null ? "Worked" : $"Worked for {time}",
@@ -964,7 +941,7 @@ public sealed partial class ApprovalRequestItem : ObservableObject
     /// <summary>One button per CLI-proposed shortcut, e.g. "Allow all edits this session".</summary>
     public IReadOnlyList<SuggestionOption> Suggestions { get; init; } = [];
 
-    // The question stepper: one question on screen at a time, dots for the rest.
+    // The question stepper shows one question at a time.
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CurrentQuestion))]
@@ -974,7 +951,6 @@ public sealed partial class ApprovalRequestItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsNotLast))]
     [NotifyPropertyChangedFor(nameof(ShowBack))]
     [NotifyPropertyChangedFor(nameof(CanAdvance))]
-    [NotifyPropertyChangedFor(nameof(Dots))]
     public partial int CurrentIndex { get; set; }
 
     public bool ShowBack => HasManyQuestions && !IsFirst;
@@ -1014,8 +990,6 @@ public sealed partial class ApprovalRequestItem : ObservableObject
     }
 
     /// <summary>Progress dots: one per question, the current one lit.</summary>
-    public IReadOnlyList<QuestionDot> Dots => [.. Questions.Select((_, i) => new QuestionDot(i == CurrentIndex))];
-
     /// <summary>
     /// Reads the questions array out of an AskUserQuestion payload; empty for any
     /// other tool or a shape the CLI might change under us.
@@ -1117,9 +1091,6 @@ public sealed partial class ApprovalRequestItem : ObservableObject
         }
     }
 }
-
-/// <summary>One progress dot on a multi-question card.</summary>
-public sealed record QuestionDot(bool IsCurrent);
 
 /// <summary>One question inside an AskUserQuestion card.</summary>
 public sealed partial class ApprovalQuestion : ScaledObservable
@@ -1904,7 +1875,7 @@ public enum FeatureJumpChoice
 }
 
 /// <summary>
-/// The question in the transcript when Auto routing wants to move a conversation already under way to
+/// A question shown when Auto routing wants to move a conversation already under way to
 /// another history: jump there, start a new one, or carry on here. The send waits on <see cref="Answer"/>.
 /// </summary>
 public sealed partial class FeatureJumpItem : ChatItem
@@ -1932,6 +1903,8 @@ public sealed partial class FeatureJumpItem : ChatItem
     public string JumpText => $"Jump to {TargetName}";
 
     public Task<FeatureJumpChoice> Answer => _answer.Task;
+
+    public void Cancel() => _answer.TrySetCanceled();
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsOpen))]
@@ -1961,10 +1934,9 @@ public sealed partial class FeatureJumpItem : ChatItem
 }
 
 /// <summary>
-/// The one transcript entry for a compaction: "compacting" while the summary is written, then the
-/// result. Replaces the notice, the "/compact" prompt and the turn timeline a compaction used to leave.
+/// The transcript entry for a completed compaction.
 /// </summary>
-public sealed partial class CompactItem : ChatItem
+public sealed class CompactItem : ChatItem
 {
     public override TranscriptBlock Block => TranscriptBlock.Notice;
 
@@ -1973,40 +1945,17 @@ public sealed partial class CompactItem : ChatItem
     /// <summary>Why it ran, e.g. "Idle for 1 hr", or null for a compaction the reader asked for.</summary>
     public string? Reason { get; init; }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsRunning))]
-    [NotifyPropertyChangedFor(nameof(Title))]
-    [NotifyPropertyChangedFor(nameof(Detail))]
-    public partial bool IsDone { get; set; }
+    public long? BeforeTokens { get; init; }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Detail))]
-    public partial long? BeforeTokens { get; set; }
+    public long? AfterTokens { get; init; }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Detail))]
-    public partial long? AfterTokens { get; set; }
-
-    /// <summary>How long the compaction took, for one Codale started and timed itself.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Detail))]
-    public partial TimeSpan? Elapsed { get; set; }
-
-    public bool IsRunning => !IsDone;
-
-    public string Title => IsDone ? "Conversation compacted" : "Compacting conversation";
+    /// <summary>How long the compaction took when its start was observed.</summary>
+    public TimeSpan? Elapsed { get; init; }
 
     public string Detail
     {
         get
         {
-            if (!IsDone)
-            {
-                return Reason is null
-                    ? "Summarizing earlier messages to free up context."
-                    : $"{Reason}: summarizing while the prompt cache is warm.";
-            }
-
             var tokens = (BeforeTokens, AfterTokens) switch
             {
                 ({ } before, { } after and > 0) => $"{before:N0} → {after:N0} tokens",

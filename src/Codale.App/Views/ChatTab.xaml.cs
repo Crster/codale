@@ -166,6 +166,11 @@ public sealed partial class ChatTab : UserControl
 
         // The popup is sized to the composer and has to follow it when the pane resizes.
         ComposerBorder.SizeChanged += (_, _) => PlaceSuggestions();
+        SizeChanged += (_, e) =>
+        {
+            StatusInteractionScroller.MaxHeight = Math.Min(280, e.NewSize.Height * 0.4);
+            StatusQuestionHost.MaxHeight = Math.Min(400, e.NewSize.Height * 0.48);
+        };
         DraftEditor.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (_draftBox.FocusState == FocusState.Unfocused)
@@ -724,6 +729,21 @@ public sealed partial class ChatTab : UserControl
         {
             HookPromptCardFocus(card);
         }
+    }
+
+    private void OnQuestionOptionsLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContentControl options || !_hookedCards.TryAdd(options, new object())) return;
+
+        options.RegisterPropertyChangedCallback(ContentControl.ContentProperty, (_, _) =>
+        {
+            for (var element = VisualTreeHelper.GetParent(options); element is not null; element = VisualTreeHelper.GetParent(element))
+            {
+                if (element is not ScrollViewer viewer) continue;
+                viewer.ChangeView(null, 0, null, true);
+                break;
+            }
+        });
     }
 
     private void OnPlanCardLoaded(object sender, RoutedEventArgs e)
@@ -1896,14 +1916,13 @@ public sealed partial class ChatTab : UserControl
 
     private void OnCloseComposerNotice(object sender, RoutedEventArgs e)
     {
-        ViewModel.ComposerNotice = null;
+        if (sender is FrameworkElement { Tag: NoticeItem notice }) ViewModel.DismissNotice(notice);
     }
 
     private async void OnComposerNoticeAction(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.ComposerNotice is { Action: { } action })
+        if (sender is FrameworkElement { Tag: NoticeItem { Action: { } action } notice } && ViewModel.DismissNotice(notice))
         {
-            ViewModel.ComposerNotice = null;
             try
             {
                 await action();
@@ -1917,9 +1936,8 @@ public sealed partial class ChatTab : UserControl
 
     private async void OnComposerNoticeSecondaryAction(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.ComposerNotice is { SecondaryAction: { } action })
+        if (sender is FrameworkElement { Tag: NoticeItem { SecondaryAction: { } action } notice } && ViewModel.DismissNotice(notice))
         {
-            ViewModel.ComposerNotice = null;
             try
             {
                 await action();

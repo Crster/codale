@@ -13,6 +13,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Data;
 
 namespace Codale.App.Views;
 
@@ -133,6 +134,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
             }
 
             field = value;
+            ((CollectionViewSource)Resources["GroupedBackgroundTasks"]).Source = value?.TaskGroups;
             _codexSessionId = null;
             _reader = null;
             StopWatchingHistory();

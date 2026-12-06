@@ -57,9 +57,11 @@ public sealed partial class StepTemplateSelector : DataTemplateSelector
     public DataTemplate? ExploreTemplate { get; set; }
     public DataTemplate? TodoTemplate { get; set; }
     public DataTemplate? SteerTemplate { get; set; }
+    public DataTemplate? CompactTemplate { get; set; }
 
     protected override DataTemplate? SelectTemplateCore(object item) => item switch
     {
+        CompactItem => CompactTemplate,
         UserMessageItem => SteerTemplate,
         AssistantMessageItem => NarrationTemplate,
         ToolCallItem => ToolTemplate,

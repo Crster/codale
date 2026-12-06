@@ -11,7 +11,9 @@
     mc:Ignorable="d">
 
     <UserControl.Resources>
+        <CollectionViewSource x:Key="GroupedBackgroundTasks" IsSourceGrouped="True" />
         <views:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+        <views:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
         <views:UsageToBrushConverter x:Key="UsageToBrush" />
         <views:CountToVisibilityConverter x:Key="CountToVisibility" />
         <views:CountToInverseVisibilityConverter x:Key="CountToInverseVisibility" />
@@ -430,10 +432,19 @@
                     Style="{StaticResource CompactAction}"
                     ToolTipService.ToolTip="Background tasks">
                     <StackPanel VerticalAlignment="Center" Spacing="1">
-                        <FontIcon
-                            FontSize="13"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Glyph="&#xE756;" />
+                        <Grid Width="16" Height="16" HorizontalAlignment="Center">
+                            <FontIcon
+                                FontSize="13"
+                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                Glyph="&#xE756;"
+                                Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}" />
+                            <ProgressRing
+                                Width="14" Height="14" MinWidth="0" MinHeight="0"
+                                AutomationProperties.Name="Background tasks running"
+                                Foreground="{StaticResource StatusRunningBrush}"
+                                IsActive="{x:Bind Session.HasActiveTasks, Mode=OneWay}"
+                                Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+                        </Grid>
                         <TextBlock
                             MaxWidth="38"
                             HorizontalAlignment="Center"
@@ -481,16 +492,26 @@
                                         IsItemClickEnabled="True"
                                         ItemClick="OnRunningTaskClick"
                                         ItemContainerStyle="{StaticResource PanelItem}"
-                                        ItemsSource="{x:Bind Session.SortedTasks, Mode=OneWay}"
+                                        ItemsSource="{Binding Source={StaticResource GroupedBackgroundTasks}}"
                                         SelectionMode="None"
                                         Visibility="{x:Bind RunningTasksSection.IsChecked, Mode=OneWay, Converter={StaticResource NullableBoolToVisibility}}">
+                                        <ListView.GroupStyle>
+                                            <GroupStyle>
+                                                <GroupStyle.HeaderTemplate>
+                                                    <DataTemplate x:DataType="vm:RunningTaskGroup">
+                                                        <TextBlock
+                                                            Margin="12,10,12,5"
+                                                            AutomationProperties.HeadingLevel="Level2"
+                                                            FontSize="11"
+                                                            FontWeight="SemiBold"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            Text="{x:Bind Title}" />
+                                                    </DataTemplate>
+                                                </GroupStyle.HeaderTemplate>
+                                            </GroupStyle>
+                                        </ListView.GroupStyle>
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="vm:RunningTaskItem">
-                                                <StackPanel>
-                                                <TextBlock Margin="4,10,4,5" FontSize="11" FontWeight="SemiBold"
-                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                           Text="{x:Bind CategoryHeading, Mode=OneWay}"
-                                                           Visibility="{x:Bind HasCategoryHeading, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
                                                 <Grid ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind TitleTip}">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="Auto" />
@@ -548,7 +569,6 @@
                                                         <FontIcon FontSize="9" Glyph="&#xE71A;" />
                                                     </Button>
                                                 </Grid>
-                                            </StackPanel>
                                             </DataTemplate>
                                         </ListView.ItemTemplate>
                                     </ListView>

@@ -79,4 +79,21 @@ public sealed class CodexTokenUsageTests
         Assert.Equal("compacting", Assert.Single(events.OfType<CliStatusChanged>()).Status);
         Assert.Single(events.OfType<ConversationCompacted>());
     }
+
+    [Fact]
+    public async Task Reasoning_item_reports_thinking_and_then_completion()
+    {
+        var session = new CodexAgentSession(new CodexSessionOptions { WorkingDirectory = "." });
+        session.AdoptThread("main");
+        var item = Json("""
+            {"threadId":"main","turnId":"t1","item":{"type":"reasoning","id":"r1"}}
+            """);
+
+        await session.HandleNotificationAsync("item/started", item);
+        await session.HandleNotificationAsync("item/completed", item);
+
+        Assert.Collection(Drain(session),
+            e => Assert.Equal("thinking", Assert.IsType<CliStatusChanged>(e).Status),
+            e => Assert.IsType<AssistantThinkingCompleted>(e));
+    }
 }

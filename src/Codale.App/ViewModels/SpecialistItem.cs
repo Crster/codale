@@ -113,8 +113,8 @@ public sealed partial class SpecialistItem : ChatItem
         : IsWorking ? "Answering your question" : "Answer ready";
     public string EntrySubtitle => Session.Snapshot.Skipped ? "Planning stopped. Open to review the conversation."
         : Session.Snapshot.HandedOff ? "Implementation continues in the main chat."
-        : Session.Snapshot.Planner ? HasQuestions ? "The planner has questions. Open it to answer them or skip planning."
-        : Session.Snapshot.Plan is not null ? "The plan is ready. Open it to continue or skip." : "Shaping a plan beside the chat."
+        : Session.Snapshot.Planner ? HasQuestions ? "Answer the planner’s questions to continue."
+        : Session.Snapshot.Plan is not null ? "The plan is ready for your decision." : "Shaping a plan beside the chat."
         : "Read the answer and ask follow-up questions.";
     public string EntryGlyph => Session.Snapshot.Planner ? "\uE9D5" : "\uE8BD";
     public string InputPlaceholder => Session.Snapshot.HandedOff ? "This planner is closed"

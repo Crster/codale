@@ -303,16 +303,6 @@ public sealed partial class SelectedFillConverter : IValueConverter
         throw new NotSupportedException();
 }
 
-/// <summary>A progress dot: lit for the question on screen, dim for the rest.</summary>
-public sealed partial class DotBrushConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language) =>
-        value is true ? Palette.Get("KindAskBrush") : Palette.Get("TimelineRailBrush");
-
-    public object ConvertBack(object value, Type targetType, object parameter, string language) =>
-        throw new NotSupportedException();
-}
-
 /// <summary>Collapsed for 0/false/null/"", visible otherwise - one converter for "has anything".</summary>
 public sealed partial class AnyToVisibilityConverter : IValueConverter
 {

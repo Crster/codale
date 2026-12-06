@@ -115,6 +115,22 @@ public sealed class FeatureLogTests : IDisposable
     }
 
     [Fact]
+    public void Compaction_boundaries_are_replayed_and_thinking_only_events_are_omitted()
+    {
+        var log = new FeatureLog(_directory, "f");
+        log.Append(new ToolCallStarted { ToolUseId = "t1", ToolName = "Read" });
+        log.Append(new AssistantThinkingCompleted());
+        log.Append(new AssistantMessageCompleted { MessageId = "m1", Model = "model", HasThinking = true });
+        log.Append(new ConversationCompacted("auto", 367543, 20636));
+        log.Append(new ToolCallCompleted { ToolUseId = "t1" });
+
+        Assert.Collection(log.ReadTail(10, out _),
+            e => Assert.IsType<ToolCallStarted>(e),
+            e => Assert.Equal(20636L, Assert.IsType<ConversationCompacted>(e).PostTokens),
+            e => Assert.IsType<ToolCallCompleted>(e));
+    }
+
+    [Fact]
     public void Subagent_activity_is_not_recorded()
     {
         var log = new FeatureLog(_directory, "f");

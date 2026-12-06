@@ -17,6 +17,8 @@ public sealed partial class ChatViewModel
     private SpecialistItem? _answerSpecialist;
     private string? _restoredSpecialistsFor;
     private bool HasRunningSpecialist => _specialists.Any(s => s.Session.IsRunning);
+    public SpecialistItem? PendingSpecialist => _specialists.LastOrDefault(s => s.HasQuestions || s.CanContinue);
+    public bool HasPendingSpecialist => PendingSpecialist is not null;
 
     private void AddRedirectedAttachments(IReadOnlyList<TurnAttachment> attachments)
     {
@@ -108,10 +110,20 @@ public sealed partial class ChatViewModel
             },
         };
         var wasRunning = false;
+        var seenMessages = session.Snapshot.Messages.Count;
         session.Changed += () =>
         {
             var finished = wasRunning && !session.IsRunning;
             wasRunning = session.IsRunning;
+            var messages = session.Snapshot.Messages;
+            while (seenMessages < messages.Count)
+            {
+                if (messages[seenMessages++] is { Role: "user", Answers.Count: > 0 } answer &&
+                    SpecialistAnswersItem.From(answer) is { } answers)
+                {
+                    Add(answers);
+                }
+            }
             item.Refresh();
             PersistSpecialists();
             NotifySpecialists();
@@ -130,13 +142,10 @@ public sealed partial class ChatViewModel
 
     private void NotifySpecialists()
     {
+        OnPropertyChanged(nameof(PendingSpecialist));
+        OnPropertyChanged(nameof(HasPendingSpecialist));
         OnPropertyChanged(nameof(ShowStop));
-        OnPropertyChanged(nameof(IsWaitingForYou));
-        OnPropertyChanged(nameof(IsWorkingOnItsOwn));
-        OnPropertyChanged(nameof(WaitingStatusMessage));
-        OnPropertyChanged(nameof(ShowStatusLine));
-        OnPropertyChanged(nameof(IsBusyWorking));
-        OnPropertyChanged(nameof(WorkingStatusMessage));
+        OnApprovalsChanged();
         PublishFeatureActivity(HasRunningSpecialist || IsBusy);
     }
 
@@ -291,14 +300,21 @@ public sealed partial class ChatViewModel
                 foreach (var reply in Items.OfType<AssistantMessageItem>().Where(m => childReplies.Contains(m.Text)).ToArray()) Items.Remove(reply);
                 // The link goes back where it was made: right after the prompt that started the planner or answer.
                 var prompt = Items.OfType<UserMessageItem>().LastOrDefault(m => m.Text == state.OriginalPrompt);
-                var link = new SpecialistHistoryItem(item);
-                if (prompt is not null) Items.Insert(Items.IndexOf(prompt) + 1, link);
-                else Add(link);
+                var insert = prompt is null ? Items.Count : Items.IndexOf(prompt) + 1;
+                Items.Insert(insert++, new SpecialistHistoryItem(item));
+                foreach (var message in state.Messages)
+                {
+                    if (message is { Role: "user", Answers.Count: > 0 } && SpecialistAnswersItem.From(message) is { } answers)
+                    {
+                        Items.Insert(insert++, answers);
+                    }
+                }
                 if (!state.Planner) _answerSpecialist = item;
             }
         }
         catch (Exception e) { ComposerNotice = new NoticeItem { Text = "Could not restore child sessions: " + e.Message, Severity = NoticeSeverity.Warning }; }
         Reflow();
+        NotifySpecialists();
     }
 
     private async Task StopSpecialistsAsync()

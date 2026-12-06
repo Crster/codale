@@ -227,6 +227,12 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 foreach (ChatItem item in e.NewItems) item.TextSettings = _smart.Settings;
             OnPropertyChanged(nameof(HasConversation));
         };
+        PendingToolApprovals.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(PendingQuestion));
+            OnPropertyChanged(nameof(HasPendingQuestion));
+            OnPropertyChanged(nameof(HasStatusInteractions));
+        };
 
         _turnTimer = _dispatcher.CreateTimer();
         _turnTimer.Interval = TimeSpan.FromMilliseconds(1000);
@@ -238,42 +244,33 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 WorkingElapsed = ToolKinds.FormatElapsed(turn.Elapsed);
             }
 
-            // A new line of nonsense every 10 seconds (10 one-second ticks) keeps the wait feeling alive.
-            if (++_workingTicks % 10 == 0)
+            if (_activeTurn is { } live && _preparingTask is { } preparingTask)
             {
-                WorkingMessage = WorkingPhrases.Next(WorkingMessage);
-            }
-            if (_activeTurn is { } live)
-            {
-                live.LiveMessage = WorkingMessage;
-                if (_preparingTask is { } preparingTask)
-                {
-                    var activity = _smart.Instance.Activities(ProjectPath)
-                        .FirstOrDefault(a => a.Context.ChatId == _chatId && a.StartedAt >= _turnStarted.ToUniversalTime()
-                            && a.Context.Task == preparingTask && a.State is "queued" or "exploring" or "finalizing");
-                    if (activity is not null)
-                        live.LiveStage = activity.Tools?.LastOrDefault() is { Tool: "run_shell", State: "running" } ? "Running shell"
-                            : activity.Context.Task == "routing" ? "Routing"
-                            : activity.State == "exploring" ? "Exploring context"
-                            : activity.State == "finalizing" ? "Finalizing" : "Waiting for smart model";
-                }
+                var activity = _smart.Instance.Activities(ProjectPath)
+                    .FirstOrDefault(a => a.Context.ChatId == _chatId && a.StartedAt >= _turnStarted.ToUniversalTime()
+                        && a.Context.Task == preparingTask && a.State is "queued" or "exploring" or "finalizing");
+                if (activity is not null)
+                    live.LiveStage = activity.Tools?.LastOrDefault() is { Tool: "run_shell", State: "running" } ? "Running shell"
+                        : activity.State == "exploring" ? "Exploring context"
+                        : preparingTask == "routing" ? "Routing request"
+                        : activity.State == "finalizing" ? "Preparing context" : "Waiting for the model";
             }
         };
 
         Attachments.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasAttachments));
     }
 
-    /// <summary>The transcript entry for the compaction under way, finished by <see cref="ConversationCompacted"/>.</summary>
-    private CompactItem? _compactItem;
+    private (DateTimeOffset StartedAt, long? BeforeTokens, bool Manual)? _pendingCompaction;
 
-    /// <summary>A compaction that never finished leaves no "compacting" entry behind.</summary>
-    private void DropCompactItem()
+    private void AppendTurnStep(ChatItem item)
     {
-        if (_compactItem is { } item)
+        if (_activeTurn is { } turn)
         {
-            _compactItem = null;
-            Items.Remove(item);
-            Reflow();
+            turn.Steps.Add(item);
+        }
+        else
+        {
+            Add(item);
         }
     }
 
@@ -305,31 +302,51 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     public bool HasConversation =>
         IsBusy || ResumeSessionId is not null || Items.Any(i => i is UserMessageItem or TurnActivityItem);
 
-    private int _workingTicks;
-
-    /// <summary>The playful line in the bottom status while a turn runs; it changes every few seconds.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(WorkingStatusMessage))]
-    public partial string WorkingMessage { get; set; } = "";
-
     /// <summary>How long the running turn has taken so far, e.g. "1m 04s".</summary>
     [ObservableProperty]
     public partial string WorkingElapsed { get; set; } = "";
 
     /// <summary>The turn is blocked on the reader: a question or a permission is open.</summary>
-    public bool IsWaitingForYou => _approvals.Count > 0 || _specialists.Any(s => s.HasQuestions || s.CanApprove);
+    public bool IsWaitingForYou => _approvals.Count > 0 || PendingRedirect is not null || PendingSpecialist is not null;
 
     public bool IsWorkingOnItsOwn => !IsWaitingForYou;
 
     // Separate runs keep the two status colors while sharing the timer/detail baseline.
-    public string WorkingStatusMessage => IsWorkingOnItsOwn ? HasRunningSpecialist ? "Thinking…" : WorkingMessage : "";
+    public string WorkingStatusMessage => IsWaitingForYou ? ""
+        : _activeTurn is { LiveStage.Length: > 0 } turn ? turn.LiveStage
+        : CurrentActivity ?? (_runningTools.Count > 0 ? _runningTools.MaxBy(entry => entry.Key.Timestamp).Value
+            : HasRunningSpecialist ? "Thinking"
+            : IsPreparingTurn ? "Preparing the session"
+            : ActiveTask is { } task && !string.IsNullOrWhiteSpace(task) ? Shorten(task, 90)
+            : "Waiting for the model");
 
     public string WaitingStatusMessage => IsWaitingForYou ? "Action required" : "";
+
+    public ObservableCollection<ToolCallItem> PendingToolApprovals { get; } = [];
+    public ToolCallItem? PendingQuestion => PendingToolApprovals.FirstOrDefault(call => call.QuestionCardVisible);
+    public bool HasPendingQuestion => PendingQuestion is not null;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPhoneUseOffer))]
+    [NotifyPropertyChangedFor(nameof(HasStatusInteractions))]
+    public partial NoticeItem? PhoneUseOffer { get; private set; }
+
+    public bool HasPhoneUseOffer => PhoneUseOffer is not null;
+    public bool HasStatusInteractions => !HasPendingQuestion && (IsWaitingForYou || HasPhoneUseOffer || HasComposerNotice);
+
+    public bool DismissNotice(NoticeItem notice)
+    {
+        if (ReferenceEquals(ComposerNotice, notice)) ComposerNotice = null;
+        else if (ReferenceEquals(PhoneUseOffer, notice)) PhoneUseOffer = null;
+        else return false;
+        return true;
+    }
 
     private void OnApprovalsChanged()
     {
         OnPropertyChanged(nameof(IsWaitingForYou));
         OnPropertyChanged(nameof(IsWorkingOnItsOwn));
+        OnPropertyChanged(nameof(HasStatusInteractions));
         OnPropertyChanged(nameof(ShowStatusLine));
         OnPropertyChanged(nameof(WorkingStatusMessage));
         OnPropertyChanged(nameof(WaitingStatusMessage));
@@ -344,6 +361,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>Session-panel tasks grouped by running subagent, running shell, and finished, newest first.</summary>
     public ObservableCollection<RunningTaskItem> SortedTasks { get; } = [];
+
+    public RangeObservableCollection<RunningTaskGroup> TaskGroups { get; } = [];
 
     private static readonly TimeSpan TaskCaptureDelay = TimeSpan.FromSeconds(10);
     private DispatcherQueueTimer? _taskCaptureTimer;
@@ -376,29 +395,21 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             }
         }
 
-        string? previousCategory = null;
-        foreach (var task in SortedTasks)
+        var groups = wanted.GroupBy(task => !task.IsRunning ? "Finished" : task.Kind == RunningTaskKind.Subagent ? "Subagent" : "Shell")
+            .Select(group => new RunningTaskGroup(group.Key, group)).ToArray();
+        if (groups.Length != TaskGroups.Count || groups.Zip(TaskGroups).Any(pair =>
+            pair.First.Title != pair.Second.Title || !pair.First.SequenceEqual(pair.Second)))
         {
-            var category = !task.IsRunning ? "Finished" : task.Kind == RunningTaskKind.Subagent ? "Subagent" : "Shell";
-            task.CategoryHeading = category == previousCategory ? "" : category;
-            previousCategory = category;
+            TaskGroups.ReplaceAll(groups);
         }
 
         SyncActiveTasks();
     }
 
-    /// <summary>The todos still open, for the tray above the composer.</summary>
-    public RangeObservableCollection<TodoItem> OpenTodos { get; } = [];
-
-    public bool HasOpenTodos => OpenTodos.Count > 0;
-
     /// <summary>The background tasks still running, for the tray above the composer (same capture delay as the panel).</summary>
     public ObservableCollection<RunningTaskItem> ActiveTasks { get; } = [];
 
     public bool HasActiveTasks => ActiveTasks.Count > 0;
-
-    /// <summary>True while the tray above the composer has anything to show.</summary>
-    public bool HasComposerTray => HasOpenTodos || HasActiveTasks;
 
     private void SyncActiveTasks()
     {
@@ -433,7 +444,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         if (had != ActiveTasks.Count > 0)
         {
             OnPropertyChanged(nameof(HasActiveTasks));
-            OnPropertyChanged(nameof(HasComposerTray));
         }
     }
 
@@ -1297,7 +1307,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Progress line for the status bar, e.g. "2/5 tasks".</summary>
     public string TaskSummary => TasksTotal == 0 ? "no tasks" : $"{TasksDone}/{TasksTotal} tasks";
 
-    /// <summary>What the agent says it is working on right now, for the status bar tooltip.</summary>
+    /// <summary>The checklist item the agent marked in progress.</summary>
     public string? ActiveTask => Todos.FirstOrDefault(t => t.Status == TodoStatus.InProgress)?.Content;
 
     /// <summary>
@@ -1305,21 +1315,34 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     /// "Loading tools" - for the bottom status line. Null between steps.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(StatusDetail))]
-    public partial string? CurrentActivity { get; set; }
+    [NotifyPropertyChangedFor(nameof(WorkingStatusMessage))]
+    private partial string? CurrentActivity { get; set; }
 
-    /// <summary>The call <see cref="CurrentActivity"/> describes, so its result can clear it.</summary>
-    private string? _activityToolId;
+    private readonly Dictionary<ToolCallItem, string> _runningTools = [];
 
-    /// <summary>The status line's detail: the step in flight, else the task the agent says it is on.</summary>
-    public string? StatusDetail => _preparingTask is not null ? null
-        : _activeTurn is { LiveStage.Length: > 0 } turn ? turn.LiveStage
-        : CurrentActivity is { Length: > 0 } activity ? activity : ActiveTask;
-
-    private void SetActivity(string? activity, string? toolUseId)
+    private void StartToolActivity(ToolCallItem call)
     {
-        CurrentActivity = activity is { Length: > 90 } ? activity[..90] + "…" : activity;
-        _activityToolId = toolUseId;
+        var label = IsBrowserHandoff(call.ToolName) ? "Waiting for your input in Codale Browser"
+            : ToolKinds.IsPlumbing(call.ToolName) ? "Loading tools"
+            : $"{call.Verb} {call.Target}";
+        _runningTools[call] = Shorten(label, 90);
+        CurrentActivity = null;
+        OnPropertyChanged(nameof(WorkingStatusMessage));
+    }
+
+    private void FinishToolActivity(ToolCallItem call)
+    {
+        if (!_runningTools.Remove(call)) return;
+
+        var approvalId = call.Approval?.RequestId;
+        if (approvalId is not null)
+        {
+            PendingToolApprovals.Remove(call);
+            call.Approval = null;
+        }
+        if (!_hiddenCalls.Contains(call.ToolUseId)) AddToolStep(call);
+        if (approvalId is not null) WithdrawApproval(approvalId);
+        OnPropertyChanged(nameof(WorkingStatusMessage));
     }
 
     /// <summary>Raised after every completed turn, so git and the diff can be refreshed.</summary>
@@ -1352,6 +1375,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasComposerNotice))]
+    [NotifyPropertyChangedFor(nameof(HasStatusInteractions))]
     public partial NoticeItem? ComposerNotice { get; set; }
 
     public bool HasComposerNotice => ComposerNotice is not null;
@@ -1384,6 +1408,9 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanChangeMode))]
     [NotifyPropertyChangedFor(nameof(CanPickModel))]
+    [NotifyPropertyChangedFor(nameof(ShowStatusLine))]
+    [NotifyPropertyChangedFor(nameof(IsBusyWorking))]
+    [NotifyPropertyChangedFor(nameof(WorkingStatusMessage))]
     public partial bool IsPreparingTurn { get; private set; }
 
     /// <summary>
@@ -1397,10 +1424,10 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     public bool CanPickModel => CanChangeMode;
 
     /// <summary>Running a turn without waiting on anyone: the tab's blue dot. Waiting shows amber instead.</summary>
-    public bool IsBusyWorking => (IsBusy || HasRunningSpecialist) && !IsWaitingForYou;
+    public bool IsBusyWorking => ShowStatusLine && !IsWaitingForYou;
 
     /// <summary>The status line above the composer: while a turn runs or waits on the reader.</summary>
-    public bool ShowStatusLine => IsBusy || HasRunningSpecialist || IsWaitingForYou;
+    public bool ShowStatusLine => IsBusy || IsPreparingTurn || _activeTurn is not null || HasRunningSpecialist || IsWaitingForYou;
 
     [ObservableProperty]
     public partial bool IsConnected { get; set; }
@@ -2552,7 +2579,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
         TrySessionStorage(() => RecordFeatureEvent(e), "Could not save this session event to history.");
 
-        var browserHandoff = IsBrowserHandoff(e);
+        var browserHandoff = e is ToolCallStarted handoff && IsBrowserHandoff(handoff.ToolName);
         if (browserHandoff)
         {
             AttentionNeeded?.Invoke(this, new AttentionRequest(AttentionKind.BrowserHandoff,
@@ -2594,14 +2621,16 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 break;
 
             case AssistantTextDelta delta:
-                Streaming().Append(delta.Text);
-                SetActivity("Writing", toolUseId: null);
+                (_streaming ??= new AssistantMessageItem()).Append(delta.Text);
+                CurrentActivity = "Writing response";
                 break;
 
-            case AssistantThinkingDelta thought:
-                // Nothing lands in the transcript while the model thinks; the status
-                // line is the one place that shows the turn is alive.
-                SetActivity("Thinking", toolUseId: null);
+            case AssistantThinkingDelta:
+                CurrentActivity = "Thinking";
+                break;
+
+            case AssistantThinkingCompleted:
+                if (CurrentActivity == "Thinking") CurrentActivity = null;
                 break;
 
             case AssistantMessageCompleted done:
@@ -2629,7 +2658,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 }
 
                 CompleteStreaming(done);
-                FoldTurnSteps();
+                if (CurrentActivity is "Thinking" or "Writing response") CurrentActivity = null;
                 break;
 
             case ToolCallStarted nested when OwnerOf(nested.ParentToolUseId) is not null:
@@ -2638,36 +2667,22 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 break;
 
             case ToolCallStarted started:
-                // The agent reports its task list and artifacts through Codale's own
-                // todos_set / artifact_add tools (codale-panel), whose schema is ours.
-                if (TodoParser.IsTodosTool(started.ToolName))
-                {
-                    ApplyTodos(started.Input);
-                }
-                else if (TodoParser.IsArtifactTool(started.ToolName))
+                if (TodoParser.IsArtifactTool(started.ToolName))
                 {
                     RecordAgentArtifact(started.Input);
                 }
 
-                var item = CreateToolCall(started.ToolUseId, started.ToolName, started.Input);
+                var item = _toolCalls.GetValueOrDefault(started.ToolUseId)
+                    ?? CreateToolCall(started.ToolUseId, started.ToolName, started.Input);
                 _toolCalls[started.ToolUseId] = item;
                 TrackTaskStart(started, item);
 
                 // Task-list bookkeeping is one quiet row per turn - the panel has the
                 // list itself - and the CLI's own plumbing (loading deferred tools) is
                 // no step of the work at all: those calls are tracked, never shown.
-                if (ToolKinds.IsTodo(started.ToolName))
+                if (IsQuietCall(started.ToolName) && !PendingToolApprovals.Contains(item))
                 {
                     _hiddenCalls.Add(started.ToolUseId);
-                    UpdateTodoStep();
-                }
-                else if (ToolKinds.IsPlumbing(started.ToolName))
-                {
-                    _hiddenCalls.Add(started.ToolUseId);
-                }
-                else
-                {
-                    AddToolStep(item);
                 }
 
                 if (item.IsPlan)
@@ -2675,16 +2690,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                     RecordPlanArtifact(item);
                 }
 
-                // Hidden calls still count as activity: the status line names them, so
-                // a turn busy with plumbing never looks like it is doing nothing.
-                SetActivity(
-                    browserHandoff ? "Waiting for your input in Codale Browser"
-                    : ToolKinds.IsPlumbing(started.ToolName) ? "Loading tools"
-                    : ToolKinds.IsTodo(started.ToolName) ? "Updating tasks"
-                    : $"{item.Verb} {item.Target}".Trim(),
-                    started.ToolUseId);
-
-
+                StartToolActivity(item);
                 break;
 
             case ToolCallCompleted nestedDone when _subagentCalls.ContainsKey(nestedDone.ToolUseId):
@@ -2692,12 +2698,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 break;
 
             case ToolCallCompleted completed:
-
-                if (_activityToolId == completed.ToolUseId)
-                {
-                    SetActivity(null, toolUseId: null);
-                }
-
                 TrackTaskCompleted(completed);
 
                 if (_toolCalls.TryGetValue(completed.ToolUseId, out var call))
@@ -2754,6 +2754,13 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
                     // The step is done: fold it to its one-line row.
                     call.AutoCollapse();
+
+                    if (ToolKinds.IsTodo(call.ToolName) && !completed.IsError)
+                    {
+                        ApplyTodos(call.Input);
+                    }
+
+                    FinishToolActivity(call);
 
                     // The result and the built diff outlive the need for the raw input.
                     call.ReleaseInput();
@@ -2833,7 +2840,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 Status.EndCacheTurn();
                 IsBusy = false;
                 _allowRestOfTurn = false;
-                SetActivity(null, toolUseId: null);
 
                 Status.Apply(turn);
 
@@ -2894,7 +2900,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 _autoModeUnavailable = false;
                 EndTurn(outcome);
 
-                DropCompactItem();
                 TrySessionStorage(RestoreAfterPlanTurn, "Could not restore the session options.");
                 if (!IsCodexSession && !Status.IsOverrideCli && _session is { } session)
                     RefreshSubscriptionUsage(session);
@@ -2917,6 +2922,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 IsBusy = false;
                 IsConnected = false;
                 AbandonPendingApprovals();
+                CancelRedirect();
                 EndAllTasks();
 
                 // A session dying mid-turn never sends TurnCompleted; the clock has to
@@ -2956,14 +2962,18 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             case CliStatusChanged cliStatus when IsBusy:
                 switch (cliStatus.Status)
                 {
+                    case "thinking":
+                        CurrentActivity = "Thinking";
+                        break;
                     case "requesting":
-                        SetActivity("Waiting for the model", toolUseId: null);
+                        CurrentActivity = null;
                         break;
                     case "compacting":
-                        SetActivity("Compacting the conversation", toolUseId: null);
+                        CurrentActivity = "Compacting conversation";
+                        _pendingCompaction ??= (DateTimeOffset.Now, null, false);
                         break;
                     case "retrying":
-                        SetActivity("Retrying", toolUseId: null);
+                        CurrentActivity = "Retrying request";
                         break;
                 }
 
@@ -3010,6 +3020,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 _hiddenCalls.Clear();
                 ClearTasks();
                 AbandonPendingApprovals();
+                CancelRedirect();
+                PhoneUseOffer = null;
                 _streaming = null;
                 ShowTodos([]);
                 Artifacts.Clear();
@@ -3018,31 +3030,26 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
             case ConversationCompacted compacted:
                 ResetSentContext();
-                // The boundary carries the window's new occupancy, and the turn it sits in
-                // ends with no assistant message: the stale pre-compact reading below would
-                // otherwise be re-applied at turn end and the meter would never drop.
+                // A turn can end before another assistant message refreshes the meter.
+                // Clear the pre-compact reading so it cannot be re-applied at turn end.
                 _lastMessageUsage = null;
                 if (compacted.PostTokens is { } post and > 0)
                 {
                     Status.Apply(new UsageSnapshot { InputTokens = (int)Math.Min(post, int.MaxValue) });
                 }
 
-                var compactItem = _compactItem;
-                _compactItem = null;
-                if (compactItem is null)
+                var compaction = _pendingCompaction;
+                _pendingCompaction = null;
+                var compactItem = new CompactItem
                 {
-                    compactItem = new CompactItem { Reason = compacted.Trigger == "auto" ? "Compacted automatically" : null };
-                    Add(compactItem);
-                }
-                else
-                {
-                    // Started by Codale, so its row has been up since the compaction began.
-                    compactItem.Elapsed = DateTimeOffset.Now - compactItem.Timestamp;
-                }
-
-                compactItem.BeforeTokens = compacted.PreTokens ?? compactItem.BeforeTokens;
-                compactItem.AfterTokens = compacted.PostTokens;
-                compactItem.IsDone = true;
+                    Reason = compacted.Trigger == "auto" ? "Compacted automatically" : null,
+                    Elapsed = compaction is { } startedAt ? DateTimeOffset.Now - startedAt.StartedAt : null,
+                    BeforeTokens = compacted.PreTokens ?? compaction?.BeforeTokens,
+                    AfterTokens = compacted.PostTokens,
+                };
+                if (compaction is { Manual: true }) Add(compactItem);
+                else AppendTurnStep(compactItem);
+                if (CurrentActivity == "Compacting conversation") CurrentActivity = null;
                 break;
 
             case UnknownEvent unknown:
@@ -3057,18 +3064,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 }
 
                 break;
-        }
-    }
-
-    /// <summary>
-    /// Folds the turn's finished tool cards to their summary lines - the agent has
-    /// replied in prose or the turn has landed, so the steps before it are history.
-    /// </summary>
-    private void FoldTurnSteps()
-    {
-        foreach (var step in _activeTurn?.AllTools ?? [])
-        {
-            step.AutoCollapse();
         }
     }
 
@@ -3192,16 +3187,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     {
         // Only a list this turn set: one carried over from history or an earlier turn is
         // not this turn's work, and settling it gave a task-less turn a "Tasks n/n done" row.
-        if (outcome == TurnOutcome.Stopped && OpenTodos.Count > 0)
-        {
-            // A stopped turn has no one working the list: close the composer panel but keep
-            // Todos (and the statuses) for the session panel and persistence.
-            OpenTodos.Clear();
-            OnPropertyChanged(nameof(HasOpenTodos));
-            OnPropertyChanged(nameof(HasComposerTray));
-            return;
-        }
-
         if (_turnTodo is null || outcome != TurnOutcome.Completed || TasksTotal == 0 || TasksDone == TasksTotal)
         {
             return;
@@ -3688,7 +3673,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         }
 
         _phoneOffered = true;
-        Add(new NoticeItem
+        PhoneUseOffer = new NoticeItem
         {
             Text = "This looks like an Android project. Allow Phone Use so the agent can install, launch and inspect the app on a device or emulator?",
             ActionText = "Allow Phone Use",
@@ -3698,7 +3683,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 Add(new NoticeItem { Text = "Phone Use is allowed. It starts with the next session; installing, clearing data and shell commands on the device still ask first." });
                 return Task.CompletedTask;
             },
-        });
+        };
     }
 
     /// <summary>Why a high-risk MCP tool asks, and what approving it does, so the reader can judge the risk.</summary>
@@ -3753,7 +3738,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             {
                 if (plan.Verdict == ApprovalVerdict.Deny && _toolCalls.TryGetValue(approval.ToolUseId ?? "", out var blocked))
                 {
-                    blocked.Status = ToolCallStatus.Denied;
+                    MarkDenied(blocked.ToolUseId);
                 }
 
                 if (_session is { } deciding)
@@ -3802,7 +3787,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         {
             if (_toolCalls.TryGetValue(approval.ToolUseId ?? "", out var refused))
             {
-                refused.Status = ToolCallStatus.Denied;
+                MarkDenied(refused.ToolUseId);
             }
 
 
@@ -3829,39 +3814,29 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        if (!_toolCalls.TryGetValue(approval.ToolUseId ?? "", out var pending))
+        var toolUseId = approval.ToolUseId ?? approval.RequestId;
+        if (!_toolCalls.TryGetValue(toolUseId, out var pending))
         {
-            // An approval with no transcript row yet: give it a row of its own, so
-            // the question is visible and answerable regardless.
-            pending = CreateToolCall(approval.ToolUseId ?? approval.RequestId, approval.ToolName, approval.Input);
-
-            if (approval.ToolUseId is { Length: > 0 } id)
+            pending = CreateToolCall(toolUseId, approval.ToolName, approval.Input);
+            _toolCalls[toolUseId] = pending;
+            StartToolActivity(pending);
+            if (pending.Kind == ToolKind.Ask)
             {
-                _toolCalls[id] = pending;
+                TrySessionStorage(() => RecordFeatureEvent(new ToolCallStarted
+                {
+                    ToolUseId = toolUseId,
+                    ToolName = pending.ToolName,
+                    Input = pending.Input,
+                }), "Could not save this question to history.");
             }
-
-            AddToolStep(pending);
         }
-        else if (_hiddenCalls.Remove(pending.ToolUseId))
-        {
-            // A call normally kept out of the timeline now needs an answer: it has to
-            // be on screen for that.
-            AddToolStep(pending);
-        }
+        _hiddenCalls.Remove(toolUseId);
 
         pending.Status = ToolCallStatus.AwaitingApproval;
         pending.Diff ??= ToolDiffs.FromInput(approval.ToolName, approval.Input);
 
-        // The question has to be on screen to be answered, so the step reopens - and
-        // its explore group and the turn's timeline with it - even if the reader had
-        // folded any of them.
         pending.ReopenForApproval();
-        if (_activeTurn is { } turn)
-        {
-            turn.IsExpanded = true;
-        }
 
-        // The question lives on the transcript row; the click answers here.
         var answered = new TaskCompletionSource<ApprovalDecision>();
         _approvals[approval.RequestId] = answered;
         OnApprovalsChanged();
@@ -3884,6 +3859,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 .Select(s => new SuggestionOption { RequestId = approval.RequestId, Suggestion = s })],
         };
         pending.Approval = approvalItem;
+        pending.TextSettings = _smart.Settings;
+        if (!PendingToolApprovals.Contains(pending)) PendingToolApprovals.Add(pending);
 
         // Show the deterministic assessment immediately. Optional local inference only
         // improves a visible confirmation; it never changes automatic approval decisions.
@@ -3911,21 +3888,32 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
         _approvals.Remove(approval.RequestId);
         OnApprovalsChanged();
+        PendingToolApprovals.Remove(pending);
         pending.Approval = null;
 
         // The CLI withdrew the question (the turn was interrupted): the tool never ran, and the CLI
         // is no longer waiting for an answer, so none is sent.
         if (_withdrawnApprovals.Remove(approval.RequestId))
         {
-            pending.Status = ToolCallStatus.Failed;
-            pending.Duration ??= DateTimeOffset.Now - pending.Timestamp;
-            pending.AutoCollapse();
+            if (_runningTools.ContainsKey(pending))
+            {
+                pending.Status = ToolCallStatus.Failed;
+                pending.Duration ??= DateTimeOffset.Now - pending.Timestamp;
+                pending.AutoCollapse();
+                FinishToolActivity(pending);
+            }
             return;
         }
         NoteRevisionRequest(pending, decision);
-        pending.Status = decision.Behavior == ApprovalBehavior.Allow
-            ? ToolCallStatus.Running
-            : ToolCallStatus.Denied;
+        if (decision.Behavior != ApprovalBehavior.Allow)
+        {
+            MarkDenied(toolUseId);
+        }
+        else if (_runningTools.ContainsKey(pending))
+        {
+            pending.Status = ToolCallStatus.Running;
+            StartToolActivity(pending);
+        }
 
         if (decision.AcceptedSuggestion is { Mode: { Length: > 0 } mode })
         {
@@ -3942,6 +3930,21 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             await approvalSession.RespondToApprovalAsync(approval.RequestId, decision.SwitchToMode is { Length: > 0 } switchTo
                 ? decision with { SwitchToMode = CliMode(switchTo) }
                 : decision);
+        }
+
+        // A request without a tool ID finishes when the response is delivered.
+        if (decision.Behavior == ApprovalBehavior.Allow && string.IsNullOrEmpty(approval.ToolUseId) && _runningTools.ContainsKey(pending))
+        {
+            pending.Status = ToolCallStatus.Succeeded;
+            pending.Duration = DateTimeOffset.Now - pending.Timestamp;
+            pending.Output = AskTranscript(pending, null);
+            pending.AutoCollapse();
+            FinishToolActivity(pending);
+            if (pending.Kind == ToolKind.Ask)
+            {
+                TrySessionStorage(() => RecordFeatureEvent(new ToolCallCompleted { ToolUseId = toolUseId }),
+                    "Could not save this answer to history.");
+            }
         }
 
         if (decision.SwitchToMode is { Length: > 0 } chosen && approvalModeVersion == _modeSelectionVersion &&
@@ -4014,7 +4017,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The currently pending approval awaiting user response, if any.</summary>
     public ApprovalRequestItem? ActiveApproval =>
-        _toolCalls.Values
+        PendingQuestion?.Approval ?? _toolCalls.Values
             .Select(c => c.Approval)
             .LastOrDefault(a => a is not null && _approvals.ContainsKey(a.RequestId));
 
@@ -4208,12 +4211,13 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     private void AbandonPendingApprovals()
     {
         _allowRestOfTurn = false;
-        foreach (var answered in _approvals.Values)
+        foreach (var requestId in _approvals.Keys.ToList())
         {
-            answered.TrySetResult(ApprovalDecision.Deny("The session ended before this was answered."));
+            WithdrawApproval(requestId);
         }
 
         _approvals.Clear();
+        PendingToolApprovals.Clear();
         OnApprovalsChanged();
     }
 
@@ -4250,6 +4254,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        if (PendingRedirect is not null) return;
+
         if (HasRunningSpecialist)
         {
             var activeSpecialist = _specialists.LastOrDefault(s => s.Session.IsRunning);
@@ -4283,13 +4289,9 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             Add(shown);
             TrimTranscript();
             _preShown = (shown, composerAttachments);
-            // Reserve the routing row before the activity block. That block grows in
-            // place as tools run, so appending the result later puts it after the work.
-            var routingStatus = new NoticeItem { Text = "Auto Mode · Routing…" };
-            Add(routingStatus);
             BeginTurn();
             _preparingTask = "routing";
-            _activeTurn!.LiveStage = "Routing";
+            _activeTurn!.LiveStage = "Routing request";
             try
             {
                 await RouteAndSendAsync();
@@ -4332,10 +4334,15 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 finally
                 {
                     routingClock.Stop();
-                    // Routed on: the row goes. Stopped or held back: the row is finished in place, and it stays.
-                    if (!stopped.IsCancellationRequested && redirect is null) RemovePreparationNotice(routingStatus);
-                    else CompletePreparationNotice(routingStatus,
-                        $"Auto Mode · {routingClock.Elapsed.TotalSeconds:0.00}s · {(stopped.IsCancellationRequested ? "Stopped" : "Suggested another session")} · {_autoAssessment?.Source ?? "Local"}");
+                    if (stopped.IsCancellationRequested || redirect is not null)
+                    {
+                        Add(new NoticeItem
+                        {
+                            Text = $"Auto Mode · {routingClock.Elapsed.TotalSeconds:0.00}s · {(stopped.IsCancellationRequested ? "Stopped" : "Suggested another session")} · {_autoAssessment?.Source ?? "Local"}",
+                        });
+                    }
+                    _preparingTask = null;
+                    if (_activeTurn is { } routedTurn) routedTurn.LiveStage = "";
                     _briefing = null;
                 }
                 if (stopped.IsCancellationRequested) return;
@@ -4503,12 +4510,12 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
         if (_activeTurn is null) BeginTurn();
         if (!compact) MarkNewTopic(text, sent);
-        _preparingTask = compact ? "context" : null;
-        _activeTurn!.LiveStage = compact ? "Compacting" : "";
-        if (compact && _compactItem is null)
+        _preparingTask = null;
+        _activeTurn!.LiveStage = "";
+        if (compact)
         {
-            _compactItem = new CompactItem { BeforeTokens = Status.ContextTokens };
-            Items.Insert(Items.IndexOf(_activeTurn), _compactItem);
+            _pendingCompaction = (DateTimeOffset.Now, Status.ContextTokens, true);
+            CurrentActivity = "Compacting conversation";
         }
 
         Reflow();
@@ -4531,7 +4538,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             var abandoned = _activeTurn;
             EndTurn(TurnOutcome.NotSent);
             if (abandoned is not null) Items.Remove(abandoned);
-            if (compact) DropCompactItem();
             Items.Remove(sent);
             Reflow();
             IsBusy = false;
@@ -4587,7 +4593,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             IsBusy = false;
             RestoreAfterPlanTurn();
             EndTurn(TurnOutcome.NotSent);
-            if (compact) DropCompactItem();
             ShowCliNotice(new NoticeItem { Text = $"Send failed: {ex.Message}", Severity = NoticeSeverity.Error });
         }
     }
@@ -4611,15 +4616,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         Attachments.Clear();
         ComposerNotice = null;
         var sent = new UserMessageItem { Text = text, Attachments = attachments, IsSteer = true };
-
-        // Shown at once, inside the timeline. The narration in progress closes here so
-        // the agent's next words open a fresh step below the steer, not above it.
-        if (_streaming is { } open)
-        {
-            open.PublishPending();
-            open.IsStreaming = false;
-            _streaming = null;
-        }
 
         turn.Steps.Add(sent);
 
@@ -4667,6 +4663,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         {
             AssistantTextDelta delta => delta.ParentToolUseId is null,
             AssistantThinkingDelta thought => thought.ParentToolUseId is null,
+            CliStatusChanged { Status: "thinking" } => true,
             ToolCallStarted started => started.ParentToolUseId is null,
             AssistantMessageCompleted done => done.ParentToolUseId is null,
             _ => false,
@@ -4707,7 +4704,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         {
             if (e.PropertyName == nameof(TurnActivityItem.LiveStage))
             {
-                OnPropertyChanged(nameof(StatusDetail));
+                OnPropertyChanged(nameof(WorkingStatusMessage));
             }
         };
 
@@ -4720,10 +4717,10 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
         Add(_activeTurn);
 
-        _workingTicks = 0;
         WorkingElapsed = "";
-        WorkingMessage = WorkingPhrases.Next(WorkingMessage);
-        _activeTurn.LiveMessage = WorkingMessage;
+        OnPropertyChanged(nameof(ShowStatusLine));
+        OnPropertyChanged(nameof(IsBusyWorking));
+        OnPropertyChanged(nameof(WorkingStatusMessage));
         _turnTimer.Start();
     }
 
@@ -5184,14 +5181,11 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     private void ShowTodos(IReadOnlyList<TodoItem> todos)
     {
         Todos.ReplaceAll(todos);
-        OpenTodos.ReplaceAll([.. todos.Where(t => !t.IsDone)]);
 
         TasksDone = todos.Count(t => t.IsDone);
         TasksTotal = todos.Count;
-        OnPropertyChanged(nameof(HasOpenTodos));
-        OnPropertyChanged(nameof(HasComposerTray));
         OnPropertyChanged(nameof(ActiveTask));
-        OnPropertyChanged(nameof(StatusDetail));
+        OnPropertyChanged(nameof(WorkingStatusMessage));
 
         TrySessionStorage(() => TodosChanged?.Invoke(this, todos), "Could not save the session's task list.");
     }
@@ -5214,6 +5208,9 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         StopTaskHost();
         ClearTasks();
         AbandonPendingApprovals();
+        CancelRedirect();
+        PhoneUseOffer = null;
+        _phoneOffered = false;
         _streaming = null;
         Title = null;
         ShowTodos([]);
@@ -5226,36 +5223,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         Status.ResetFallbackUsage();
         ResumeSessionId = null;
         ClearFeature();
-    }
-
-    /// <summary>The prose being streamed: a narration step in the running turn, or a bare message outside one.</summary>
-    private AssistantMessageItem Streaming()
-    {
-        if (_streaming is null)
-        {
-            _streaming = new AssistantMessageItem();
-
-            if (_activeTurn is { } turn)
-            {
-                turn.Steps.Add(_streaming);
-            }
-            else
-            {
-                Add(_streaming);
-            }
-        }
-
-        return _streaming;
-    }
-
-    /// <summary>Takes an item out of wherever it sits: the running turn's timeline or the transcript.</summary>
-    private void RemoveItem(ChatItem item)
-    {
-        if (_activeTurn?.Steps.Remove(item) != true)
-        {
-            Items.Remove(item);
-            Reflow();
-        }
     }
 
     /// <summary>
@@ -5294,22 +5261,15 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             Status.ObserveCache(usage);
         }
 
-        // A message that was only a tool call has no text worth a bubble.
-        if (_streaming is null && string.IsNullOrWhiteSpace(done.Text))
-        {
-            return;
-        }
-
-        var item = _streaming ?? Streaming();
+        var item = _streaming ?? new AssistantMessageItem();
         item.Model = done.Model;
         item.Effort = done.Effort;
         item.Complete(done.Text);
-        item.HasThinking = done.HasThinking;
         _streaming = null;
 
-        if (string.IsNullOrWhiteSpace(item.Text) && !item.HasThinking)
+        if (!string.IsNullOrWhiteSpace(item.Text))
         {
-            RemoveItem(item);
+            AppendTurnStep(item);
         }
     }
 
@@ -5325,36 +5285,14 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             {
                 SetPlanStatus(call.ToolUseId, SessionArtifactStatus.Revised);
             }
+
+            FinishToolActivity(call);
         }
     }
 
     private void Add(ChatItem item)
     {
         Items.Add(item);
-        Reflow();
-    }
-
-    /// <summary>
-    /// Finishes a preparation row without changing its position or original time. The row is
-    /// removed and reinserted rather than replaced in place: the transcript keeps drawing the
-    /// old row for a replaced item, which left "Routing…" on screen after the routing ended.
-    /// </summary>
-    private NoticeItem CompletePreparationNotice(NoticeItem pending, string text)
-    {
-        var index = Items.IndexOf(pending);
-        if (index < 0) return pending;
-
-        var completed = new NoticeItem { Text = text, Timestamp = pending.Timestamp };
-        Items.RemoveAt(index);
-        Items.Insert(index, completed);
-        Reflow();
-        return completed;
-    }
-
-    /// <summary>Takes a preparation row out of the transcript, wherever it has moved to.</summary>
-    private void RemovePreparationNotice(NoticeItem pending)
-    {
-        if (!Items.Remove(pending)) return;
         Reflow();
     }
 
@@ -5410,8 +5348,16 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 var summary = activity?.HeaderText
                     ?? (calls.FirstOrDefault()?.Duration is { } duration
                         ? $"Worked for {ToolKinds.FormatElapsed(duration)}" : "Worked");
+                var tail = activity?.Steps.Reverse()
+                    .TakeWhile(step => step is not ToolCallItem and not ExploreGroupStep)
+                    .Where(step => step is AssistantMessageItem or CompactItem or UserMessageItem)
+                    .ToList() ?? [];
                 Items.RemoveAt(i);
                 removed = true;
+                foreach (var step in tail)
+                {
+                    Items.Insert(i, step);
+                }
                 if (calls.Count > 0)
                 {
                     Items.Insert(i, new HiddenActivityItem
@@ -5570,6 +5516,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
         // Nobody is left to answer an open question once the session goes.
         AbandonPendingApprovals();
+        CancelRedirect();
 
         // The pump drops the dying session's SessionEnded, so a turn in flight has to be
         // closed here, or the busy pulses and the stop button animate forever.

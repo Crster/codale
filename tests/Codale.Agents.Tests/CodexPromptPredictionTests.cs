@@ -62,6 +62,33 @@ public sealed class CodexPromptPredictionTests
         Assert.False(session.Events.TryRead(out _));
     }
 
+    [Fact]
+    public async Task Turn_with_question_skips_prediction_and_the_next_turn_can_predict()
+    {
+        var frames = new List<JsonElement>();
+        await using var session = Create(true, frames);
+        await session.HandleServerRequestAsync(Json(7), "item/tool/requestUserInput", Json(new
+        {
+            @params = new { threadId = "main", questions = new[] { new { id = "unit", question = "Default unit?" } } },
+        }));
+        var approval = Assert.IsType<ApprovalRequested>(await session.Events.ReadAsync());
+        await session.RespondToApprovalAsync(approval.RequestId, new ApprovalDecision
+        {
+            Behavior = ApprovalBehavior.Allow,
+            UpdatedInput = Json(new { answers = new { unit = "Fahrenheit" } }),
+        });
+        Assert.IsType<ToolCallCompleted>(await session.Events.ReadAsync());
+
+        await Complete(session);
+        Assert.IsType<TurnCompleted>(await session.Events.ReadAsync());
+        Assert.True(Assert.Single(frames).TryGetProperty("result", out _));
+        await Predict(session, "A suggestion based on the unanswered question");
+        Assert.False(session.Events.TryRead(out _));
+
+        await Complete(session, turn: "turn-2");
+        Assert.Equal("thread/prediction/request", frames[^1].GetProperty("method").GetString());
+    }
+
     [Theory]
     [InlineData(false, "completed")]
     [InlineData(true, "failed")]

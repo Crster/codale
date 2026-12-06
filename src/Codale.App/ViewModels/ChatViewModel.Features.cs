@@ -299,6 +299,11 @@ public sealed partial class ChatViewModel
         }
         if (e is ToolCallCompleted done)
         {
+            if (!done.IsError && _toolCalls.TryGetValue(done.ToolUseId, out var question) && question.Kind == ToolKind.Ask &&
+                AskTranscript(question, done.ResultText) is { } answers)
+            {
+                e = done with { ResultText = answers };
+            }
             if (_pendingShellReads.Remove(done.ToolUseId, out var shell) && !done.IsError)
                 foreach (var path in ShellReadFiles.Find(ProjectPath, shell.Command, shell.Cwd, done.ResultText))
                 {

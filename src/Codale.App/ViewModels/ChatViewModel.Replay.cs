@@ -17,6 +17,53 @@ public sealed partial class ChatViewModel
     private static UserMessageItem SteerItem(UserMessageRecorded steer) =>
         new() { Text = steer.Text, Timestamp = steer.Timestamp ?? DateTimeOffset.Now, IsSteer = true };
 
+    private static int LastToolActivity(IReadOnlyList<AgentEvent> events, HashSet<string> visibleToolIds)
+    {
+        var pending = new HashSet<string>();
+        var last = -1;
+        for (var i = 0; i < events.Count; i++)
+        {
+            switch (events[i])
+            {
+                case ToolCallStarted started when visibleToolIds.Contains(started.ToolUseId):
+                    pending.Add(started.ToolUseId);
+                    last = i;
+                    break;
+                case ToolCallCompleted done when pending.Remove(done.ToolUseId):
+                    last = i;
+                    break;
+            }
+        }
+        return pending.Count > 0 ? events.Count - 1 : last;
+    }
+
+    private static ChatItem? ReplayMessage(AgentEvent e)
+    {
+        var timestamp = e.Timestamp ?? DateTimeOffset.Now;
+        switch (e)
+        {
+            case AssistantMessageCompleted reply when !string.IsNullOrWhiteSpace(reply.Text):
+                var item = new AssistantMessageItem
+                {
+                    Timestamp = timestamp,
+                    Model = reply.Model,
+                    Effort = reply.Effort,
+                };
+                item.Complete(reply.Text);
+                return item;
+            case ConversationCompacted compacted:
+                return new CompactItem
+                {
+                    Timestamp = timestamp,
+                    Reason = compacted.Trigger == "auto" ? "Compacted automatically" : null,
+                    BeforeTokens = compacted.PreTokens,
+                    AfterTokens = compacted.PostTokens,
+                };
+            default:
+                return null;
+        }
+    }
+
     /// <summary>
     /// The rows a history replays as. Every prompt and answer is there; a turn that used tools gets one
     /// <see cref="HiddenActivityItem"/> in place of its block, and the narration between its tool calls stays with
@@ -40,7 +87,7 @@ public sealed partial class ChatViewModel
             }
 
             var tools = turn.OfType<ToolCallStarted>().Where(t => !IsQuietCall(t.ToolName)).ToList();
-            var lastTool = tools.Count == 0 ? -1 : turn.IndexOf(tools[^1]);
+            var lastTool = LastToolActivity(turn, tools.Select(t => t.ToolUseId).ToHashSet());
             if (tools.Count > 0)
             {
                 // TurnAround starts after the prompt; use the same clock before expanding.
@@ -57,24 +104,16 @@ public sealed partial class ChatViewModel
                 });
             }
 
-            // Steers before the last tool call sit in the folded activity; later ones stay
-            // in plain view, in order with the replies around them.
+            // Messages after the last tool finishes stay in plain view.
             for (var i = lastTool + 1; i < turn.Count; i++)
             {
                 if (i > 0 && turn[i] is UserMessageRecorded { IsSteer: true } steer)
                 {
                     rows.Add(SteerItem(steer));
                 }
-                else if (turn[i] is AssistantMessageCompleted { Text.Length: > 0 } reply)
+                else if (ReplayMessage(turn[i]) is { } message)
                 {
-                    var item = new AssistantMessageItem
-                    {
-                        Timestamp = reply.Timestamp ?? DateTimeOffset.Now,
-                        Model = reply.Model,
-                        Effort = reply.Effort,
-                    };
-                    item.Complete(reply.Text);
-                    rows.Add(item);
+                    rows.Add(message);
                 }
             }
 
@@ -111,7 +150,8 @@ public sealed partial class ChatViewModel
     /// <summary>The activity block of one turn, built from what its history recorded: its steps, outputs, diffs and time.</summary>
     private TurnActivityItem BuildActivity(IReadOnlyList<AgentEvent> turn, TurnOutcome outcome)
     {
-        var lastTool = turn.ToList().FindLastIndex(e => e is ToolCallStarted t && !IsQuietCall(t.ToolName));
+        var lastTool = LastToolActivity(turn, turn.OfType<ToolCallStarted>()
+            .Where(t => !IsQuietCall(t.ToolName)).Select(t => t.ToolUseId).ToHashSet());
         var first = turn.Select(e => e.Timestamp).FirstOrDefault(t => t is not null);
         var last = turn.Select(e => e.Timestamp).LastOrDefault(t => t is not null);
         var activity = new TurnActivityItem
@@ -127,28 +167,16 @@ public sealed partial class ChatViewModel
         {
             switch (turn[i])
             {
-                case AssistantMessageCompleted { Text.Length: > 0 } narration when i < lastTool:
-                    var note = new AssistantMessageItem
-                    {
-                        Timestamp = narration.Timestamp ?? DateTimeOffset.Now,
-                        Model = narration.Model,
-                        Effort = narration.Effort,
-                    };
-                    note.Complete(narration.Text);
-                    activity.Steps.Add(note);
-                    break;
-
-                case UserMessageRecorded { IsSteer: true } steer when i > 0 && i < lastTool:
+                case UserMessageRecorded { IsSteer: true } steer when i > 0 && i <= lastTool:
                     activity.Steps.Add(SteerItem(steer));
                     break;
 
                 case ToolCallStarted started when !IsQuietCall(started.ToolName):
                     var call = CreateToolCall(started.ToolUseId, started.ToolName, started.Input, started.Timestamp);
                     calls[started.ToolUseId] = call;
-                    AddStep(activity, call);
                     break;
 
-                case ToolCallCompleted completed when calls.TryGetValue(completed.ToolUseId, out var done):
+                case ToolCallCompleted completed when calls.Remove(completed.ToolUseId, out var done):
                     done.Status = completed.IsError ? ToolCallStatus.Failed : ToolCallStatus.Succeeded;
                     done.Duration = completed.Timestamp - done.Timestamp is { } took && took > TimeSpan.Zero ? took : null;
                     done.Output = done.IsPlan ? null : CapOutput(completed.ResultText);
@@ -162,14 +190,22 @@ public sealed partial class ChatViewModel
 
                     done.AutoCollapse();
                     done.ReleaseInput();
+                    AddStep(activity, done);
+                    break;
+
+                case var e when i <= lastTool && ReplayMessage(e) is { } message:
+                    activity.Steps.Add(message);
                     break;
             }
         }
 
         // A call the history never saw finish was cut off with the session.
-        foreach (var unfinished in calls.Values.Where(c => c.Status == ToolCallStatus.Running))
+        foreach (var unfinished in calls.Values.OrderBy(c => c.Timestamp))
         {
             unfinished.Status = ToolCallStatus.Failed;
+            unfinished.AutoCollapse();
+            unfinished.ReleaseInput();
+            AddStep(activity, unfinished);
         }
 
         activity.Finish(outcome);
@@ -196,7 +232,8 @@ public sealed partial class ChatViewModel
         };
 
         activity.IsExpanded = false;
-        Items[at] = summary;
+        Items.RemoveAt(at);
+        Items.Insert(at, summary);
         // Clear even the old container's references while XAML releases the replaced row.
         activity.Steps.Clear();
         activity.Pills = [];
@@ -237,7 +274,9 @@ public sealed partial class ChatViewModel
 
         var activity = BuildActivity(turn, placeholder.Outcome);
         activity.IsExpanded = false;
-        Items[at] = activity;
+        // Let the repeater create the expanded row with its own template.
+        Items.RemoveAt(at);
+        Items.Insert(at, activity);
         Reflow();
         activity.IsExpanded = true;
     }

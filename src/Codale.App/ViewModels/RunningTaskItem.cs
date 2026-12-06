@@ -22,6 +22,11 @@ public enum RunningTaskStatus
     Ended,
 }
 
+public sealed class RunningTaskGroup(string title, IEnumerable<RunningTaskItem> tasks) : List<RunningTaskItem>(tasks)
+{
+    public string Title { get; } = title;
+}
+
 /// <summary>
 /// One long-running thing the agent started: a background shell (dev server, watcher)
 /// or a subagent. Listed in the session panel; selecting it opens the peek pane.
@@ -103,13 +108,6 @@ public sealed partial class RunningTaskItem : ObservableObject
     public string ToolUseId { get; init; } = "";
 
     public RunningTaskKind Kind { get; init; }
-
-    /// <summary>Heading shown before the first task in a session-panel category.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasCategoryHeading))]
-    public partial string CategoryHeading { get; set; } = "";
-
-    public bool HasCategoryHeading => CategoryHeading.Length > 0;
 
     /// <summary>An MCP terminal owned by the workspace, independent of the provider process.</summary>
     public bool IsWorkspaceTerminal { get; init; }
