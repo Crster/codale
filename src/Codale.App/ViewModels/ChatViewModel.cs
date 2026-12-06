@@ -332,7 +332,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     public partial NoticeItem? PhoneUseOffer { get; private set; }
 
     public bool HasPhoneUseOffer => PhoneUseOffer is not null;
-    public bool HasStatusInteractions => !HasPendingQuestion && (IsWaitingForYou || HasPhoneUseOffer || HasComposerNotice);
+    public bool HasStatusInteractions => !HasPendingQuestion &&
+        (_approvals.Count > 0 || HasPendingRedirect || HasPhoneUseOffer || HasComposerNotice);
 
     public bool DismissNotice(NoticeItem notice)
     {

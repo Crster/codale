@@ -5,7 +5,6 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:agents="using:Codale.Agents"
     xmlns:vm="using:Codale.App.ViewModels"
     xmlns:views="using:Codale.App.Views"
     xmlns:git="using:Codale.Git"
@@ -1461,21 +1460,6 @@
             </Border>
         </DataTemplate>
 
-        <DataTemplate x:Key="SpecialistAnswersTemplate" x:DataType="vm:SpecialistAnswersItem">
-            <Border Margin="{x:Bind RowMargin, Mode=OneWay}" Padding="12,8" Style="{StaticResource HistoryQuestionCard}">
-                <ItemsControl ItemsSource="{x:Bind Pairs}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="agents:SpecialistAnswer">
-                            <StackPanel Margin="0,4" Spacing="2">
-                                <TextBlock Text="{x:Bind Question}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind Answer}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                            </StackPanel>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </Border>
-        </DataTemplate>
-
         <DataTemplate x:Key="NoticeTemplate" x:DataType="vm:NoticeItem">
             <Grid
                 Margin="{x:Bind RowMargin, Mode=OneWay}"
@@ -1828,7 +1812,6 @@
             x:Key="ChatTemplateSelector"
             SpecialistTemplate="{StaticResource SpecialistTemplate}"
             ActivityTemplate="{StaticResource ActivityTemplate}"
-            AnswersTemplate="{StaticResource SpecialistAnswersTemplate}"
             AssistantTemplate="{StaticResource AssistantTemplate}"
             BriefingTemplate="{StaticResource BriefingTemplate}"
             CompactTemplate="{StaticResource CompactTemplate}"
@@ -2172,6 +2155,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="22" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <ProgressRing
@@ -2220,6 +2204,12 @@
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Text="{x:Bind ViewModel.WorkingElapsed, Mode=OneWay}" />
                     </TextBlock>
+                    <Button
+                        Grid.Column="2"
+                        Command="{x:Bind ViewModel.PendingSpecialist.OpenDetailsCommand, Mode=OneWay}"
+                        Content="Open side panel"
+                        Style="{StaticResource LinkButton}"
+                        Visibility="{x:Bind ViewModel.HasPendingSpecialist, Mode=OneWay}" />
                 </Grid>
             </Border>
             <ContentControl
@@ -2262,38 +2252,6 @@
                         ContentTemplate="{StaticResource FeatureJumpTemplate}"
                         IsTabStop="False"
                         Visibility="{x:Bind ViewModel.HasPendingRedirect, Mode=OneWay}" />
-                    <ContentControl
-                        HorizontalContentAlignment="Stretch"
-                        Content="{x:Bind ViewModel.PendingSpecialist, Mode=OneWay}"
-                        IsTabStop="False"
-                        Visibility="{x:Bind ViewModel.HasPendingSpecialist, Mode=OneWay}">
-                        <ContentControl.ContentTemplate>
-                            <DataTemplate x:DataType="vm:SpecialistItem">
-                                <Border Style="{StaticResource HistoryQuestionCard}">
-                                    <StackPanel Spacing="8">
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock
-                                                VerticalAlignment="Center"
-                                                FontWeight="SemiBold"
-                                                Text="{x:Bind Status, Mode=OneWay}"
-                                                TextWrapping="Wrap" />
-                                            <Button
-                                                Grid.Column="1"
-                                                Command="{x:Bind OpenDetailsCommand}"
-                                                Content="Open"
-                                                Style="{StaticResource LinkButton}"
-                                                ToolTipService.ToolTip="Show the planner beside the chat" />
-                                        </Grid>
-                                        <views:SpecialistActions />
-                                    </StackPanel>
-                                </Border>
-                            </DataTemplate>
-                        </ContentControl.ContentTemplate>
-                    </ContentControl>
                     <Border
                         Style="{StaticResource HistoryQuestionCard}"
                         Visibility="{x:Bind ViewModel.HasPhoneUseOffer, Mode=OneWay}">

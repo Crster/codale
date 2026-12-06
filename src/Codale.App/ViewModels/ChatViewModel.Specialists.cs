@@ -110,20 +110,10 @@ public sealed partial class ChatViewModel
             },
         };
         var wasRunning = false;
-        var seenMessages = session.Snapshot.Messages.Count;
         session.Changed += () =>
         {
             var finished = wasRunning && !session.IsRunning;
             wasRunning = session.IsRunning;
-            var messages = session.Snapshot.Messages;
-            while (seenMessages < messages.Count)
-            {
-                if (messages[seenMessages++] is { Role: "user", Answers.Count: > 0 } answer &&
-                    SpecialistAnswersItem.From(answer) is { } answers)
-                {
-                    Add(answers);
-                }
-            }
             item.Refresh();
             PersistSpecialists();
             NotifySpecialists();
@@ -301,14 +291,7 @@ public sealed partial class ChatViewModel
                 // The link goes back where it was made: right after the prompt that started the planner or answer.
                 var prompt = Items.OfType<UserMessageItem>().LastOrDefault(m => m.Text == state.OriginalPrompt);
                 var insert = prompt is null ? Items.Count : Items.IndexOf(prompt) + 1;
-                Items.Insert(insert++, new SpecialistHistoryItem(item));
-                foreach (var message in state.Messages)
-                {
-                    if (message is { Role: "user", Answers.Count: > 0 } && SpecialistAnswersItem.From(message) is { } answers)
-                    {
-                        Items.Insert(insert++, answers);
-                    }
-                }
+                Items.Insert(insert, new SpecialistHistoryItem(item));
                 if (!state.Planner) _answerSpecialist = item;
             }
         }
