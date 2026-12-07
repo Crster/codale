@@ -177,18 +177,39 @@ public sealed class TerminalSession : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts <paramref name="command"/> (the default shell when null). With <paramref name="environment"/>
-    /// the process gets exactly those variables - how a command block carries the previous block's.
+    /// Starts <paramref name="command"/> (the default shell when null). A notebook block passes its
+    /// previous block's environment. New shells inherit the app's environment.
     /// </summary>
     public void Start(string workingDirectory, string? command = null, short columns = 120, short rows = 30,
         IReadOnlyDictionary<string, string>? environment = null)
     {
         command ??= ResolveDefaultShell();
 
-        _pty.Start(command, workingDirectory, columns, rows, environment);
+        _pty.Start(command, workingDirectory, columns, rows, WithTerminalCapabilities(environment));
         _reader = Task.Run(ReadLoopAsync);
         _writer = Task.Run(WriteLoopAsync);
         _watcher = Task.Run(WatchForExitAsync);
+    }
+
+    private static Dictionary<string, string> WithTerminalCapabilities(IReadOnlyDictionary<string, string>? environment)
+    {
+        var childEnvironment = environment is null
+            ? Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+                .ToDictionary(entry => (string)entry.Key, entry => (string)entry.Value!, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(environment, StringComparer.OrdinalIgnoreCase);
+
+        // Advertise the capabilities of the new terminal, even when the parent has no terminal.
+        if (!childEnvironment.TryGetValue("TERM", out var term) || string.IsNullOrEmpty(term) || term == "dumb")
+        {
+            childEnvironment["TERM"] = "xterm-256color";
+        }
+
+        if (!childEnvironment.TryGetValue("COLORTERM", out var colorTerm) || string.IsNullOrEmpty(colorTerm))
+        {
+            childEnvironment["COLORTERM"] = "truecolor";
+        }
+
+        return childEnvironment;
     }
 
     /// <summary>

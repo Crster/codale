@@ -73,6 +73,9 @@ public sealed class TerminalEmulator(int cols = 80, int rows = 25)
 
     // ------------------------------------------------------------------ public surface
 
+    public static TerminalColor DefaultForeground { get; } = TerminalColor.FromRgb(0xCC, 0xCC, 0xCC);
+    public static TerminalColor DefaultBackground { get; } = TerminalColor.FromRgb(0x0C, 0x0C, 0x0C);
+
     public int Cols => _buffer.Cols;
     public int Rows => _buffer.Rows;
     public int CursorRow => _buffer.CursorRow;
@@ -186,7 +189,7 @@ public sealed class TerminalEmulator(int cols = 80, int rows = 25)
     /// <summary>The buffer changed; the renderer should repaint.</summary>
     public event Action? Invalidated;
 
-    /// <summary>A reply the emulator must send back to the shell (DSR, DA). Route it to the PTY input.</summary>
+    /// <summary>A reply to an application query. Route it to the PTY input.</summary>
     public event Action<string>? Response;
 
     /// <summary>The application set its title (OSC 0/2).</summary>
@@ -580,9 +583,17 @@ public sealed class TerminalEmulator(int cols = 80, int rows = 25)
             case 2:
                 TitleChanged?.Invoke(new string(_oscBuffer, index, _oscLength - index));
                 break;
-        }
+            case 10:
+            case 11:
+                // Codex uses these defaults to shade its composer and choose warning colors.
+                if (index == 3 && _oscBuffer[2] == ';' && _oscLength == 4 && _oscBuffer[3] == '?')
+                {
+                    var color = code == 10 ? DefaultForeground : DefaultBackground;
+                    Response?.Invoke($"\x1b]{code};rgb:{color.R:x2}{color.R:x2}/{color.G:x2}{color.G:x2}/{color.B:x2}{color.B:x2}\x1b\\");
+                }
 
-        // Palette/dynamic-colour queries (OSC 4/10/11) go unanswered so the app keeps our theme.
+                break;
+        }
     }
 
     // ------------------------------------------------------------------ CSI dispatch

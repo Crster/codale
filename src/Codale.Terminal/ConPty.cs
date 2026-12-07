@@ -312,14 +312,17 @@ internal sealed partial class ConPty : IDisposable
         public int DwThreadId;
     }
 
-    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("conpty.dll", EntryPoint = "ConptyCreatePseudoConsole")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static partial int CreatePseudoConsole(
         COORD size, SafeFileHandle hInput, SafeFileHandle hOutput, uint flags, out IntPtr handle);
 
-    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("conpty.dll", EntryPoint = "ConptyClosePseudoConsole")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static partial void ClosePseudoConsole(IntPtr handle);
 
-    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("conpty.dll", EntryPoint = "ConptyResizePseudoConsole")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static partial int ResizePseudoConsole(IntPtr handle, COORD size);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]

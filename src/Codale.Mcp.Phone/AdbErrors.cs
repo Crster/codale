@@ -49,7 +49,7 @@ internal static class AdbErrors
             return null;
         }
 
-        string Fix(string code) => code switch
+        static string Fix(string code) => code switch
         {
             "INSTALL_FAILED_USER_RESTRICTED" => "The phone blocked the install. " + XiaomiInstallFix,
             "INSTALL_FAILED_ABORTED" => "The install was cancelled on the phone (the confirmation prompt was declined or timed out). Run phone_install again and accept the prompt on the phone; on Xiaomi also check Developer options > \"Install via USB\".",

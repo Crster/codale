@@ -49,8 +49,8 @@ public sealed partial class TerminalView : UserControl
     private const double PadBottom = 4;
 
     // The Campbell palette (Windows Terminal default).
-    private static readonly Windows.UI.Color BackgroundColor = FromHex("#0C0C0C");
-    private static readonly Windows.UI.Color ForegroundColor = FromHex("#CCCCCC");
+    private static readonly Windows.UI.Color BackgroundColor = ResolveColor(TerminalEmulator.DefaultBackground, isForeground: false);
+    private static readonly Windows.UI.Color ForegroundColor = ResolveColor(TerminalEmulator.DefaultForeground, isForeground: true);
     private static readonly Windows.UI.Color SelectionColor = FromHex("#264F78");
     private static readonly Windows.UI.Color CursorColor = FromHex("#CCCCCC");
     private static readonly Windows.UI.Color[] Palette =
@@ -81,8 +81,7 @@ public sealed partial class TerminalView : UserControl
 
     /// <summary>
     /// False once <see cref="Attach"/> handed this view an emulator someone else feeds (a command
-    /// block's): that owner answers the emulator's DSR/DA replies itself, so the view must not
-    /// forward them as well.
+    /// block's): that owner handles application queries and the bell.
     /// </summary>
     private bool _ownsEmulator = true;
 
@@ -256,6 +255,7 @@ public sealed partial class TerminalView : UserControl
         emulator.TitleChanged += OnEmulatorTitleChanged;
         emulator.Invalidated += OnEmulatorInvalidated;
         emulator.Response += OnEmulatorResponse;
+        emulator.Bell += OnEmulatorBell;
     }
 
     private void UnhookEmulator(TerminalEmulator emulator)
@@ -263,12 +263,21 @@ public sealed partial class TerminalView : UserControl
         emulator.TitleChanged -= OnEmulatorTitleChanged;
         emulator.Invalidated -= OnEmulatorInvalidated;
         emulator.Response -= OnEmulatorResponse;
+        emulator.Bell -= OnEmulatorBell;
     }
 
     private void OnEmulatorTitleChanged(string title) => TitleChanged?.Invoke(this, title);
 
+    private void OnEmulatorBell()
+    {
+        if (_ownsEmulator)
+        {
+            TerminalBell.Play();
+        }
+    }
+
     /// <summary>
-    /// DSR/DA replies go straight back to the shell; they are not user input, so they must not
+    /// Query replies go straight back to the shell; they are not user input, so they must not
     /// clear the selection the way WriteToShellAsync does. An attached emulator's owner sends them.
     /// </summary>
     private void OnEmulatorResponse(string reply)

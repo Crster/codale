@@ -158,6 +158,27 @@ public sealed class ConPtySmokeTests
     }
 
     [Fact]
+    public async Task ConPty_preserves_palette_queries_colors_and_bell()
+    {
+        using var collector = new OutputCollector("cmd.exe /c echo \x1b]10;?\x1b\\\x1b]11;?\x1b\\\a\x1b[33;48;2;41;41;41mprobe\x1b[0m");
+        await collector.Exited.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var emulator = new TerminalEmulator();
+        var rings = 0;
+        var replies = new List<string>();
+        emulator.Bell += () => rings++;
+        emulator.Response += replies.Add;
+        emulator.Feed(collector.Text);
+
+        Assert.Equal(1, rings);
+        Assert.Contains(replies, reply => reply.StartsWith("\x1b]10;rgb:", StringComparison.Ordinal));
+        Assert.Contains(replies, reply => reply.StartsWith("\x1b]11;rgb:", StringComparison.Ordinal));
+        var cell = Assert.Single(emulator.GetScreenRow(0), cell => cell.Code == 'p');
+        Assert.Equal(TerminalColor.Indexed(3), cell.Style.Fg);
+        Assert.Equal(TerminalColor.FromRgb(41, 41, 41), cell.Style.Bg);
+    }
+
+    [Fact]
     public async Task Coloured_output_arrives_as_vt_sequences()
     {
         // ConPTY renders the VT itself; the emitted text carries whatever escape

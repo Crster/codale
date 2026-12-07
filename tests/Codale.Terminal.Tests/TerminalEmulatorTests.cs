@@ -22,6 +22,35 @@ public class TerminalEmulatorTests
     private static TerminalCell Cell(TerminalEmulator emulator, int row, int col) => emulator.GetScreenRow(row)[col];
 
     [Fact]
+    public void Default_color_queries_report_the_dark_terminal_palette()
+    {
+        var emulator = NewEmulator();
+        var replies = new List<string>();
+        emulator.Response += replies.Add;
+
+        emulator.Feed("\x1b]10;?\a\x1b]11;?");
+        emulator.Feed("\x1b\\");
+
+        Assert.Equal(
+            ["\x1b]10;rgb:cccc/cccc/cccc\x1b\\", "\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\"],
+            replies);
+        Assert.Equal("", LineText(emulator, 0));
+    }
+
+    [Fact]
+    public void Only_the_standalone_bell_rings()
+    {
+        var emulator = NewEmulator();
+        var rings = 0;
+        emulator.Bell += () => rings++;
+
+        emulator.Feed("\x1b]2;title\a\x1b]11;?\a\a");
+
+        Assert.Equal(1, rings);
+        Assert.Equal(0, emulator.CursorCol);
+    }
+
+    [Fact]
     public void LastContentLine_tracks_characters_and_cursor()
     {
         var emulator = NewEmulator(cols: 20, rows: 5);

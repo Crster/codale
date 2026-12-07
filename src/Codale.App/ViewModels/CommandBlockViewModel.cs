@@ -1,3 +1,4 @@
+using Codale.App.Services;
 using Codale.Core.Tasks;
 using Codale.Terminal;
 
@@ -63,8 +64,9 @@ public sealed partial class CommandBlockViewModel : ObservableObject, IDisposabl
         _rows = (short)settings.TerminalBlockLines;
         Emulator = new TerminalEmulator(_columns, _rows) { ScrollbackLimit = settings.TerminalScrollback };
 
-        // DSR/DA replies go back to the process whether or not a view is showing the block.
+        // Query replies and the bell work whether or not a view is showing the block.
         Emulator.Response += reply => _ = _session.WriteAsync(reply);
+        Emulator.Bell += TerminalBell.Play;
         Emulator.Invalidated += OnEmulatorInvalidated;
     }
 

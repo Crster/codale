@@ -25,8 +25,9 @@ public class ConPtyEmulatorHarness(ITestOutputHelper output)
             emulator.Feed(text);
         };
         session.Exited += (_, _) => done.TrySetResult();
+        emulator.Response += reply => _ = session.WriteAsync(reply);
 
-        session.Start(".", TerminalSession.ResolveDefaultShell());
+        session.Start(".", TerminalSession.ResolveDefaultShell(), (short)emulator.Cols, (short)emulator.Rows);
         await session.WriteAsync("exit\r");
 
         // The shell gets a moment to flush its banner and exit.

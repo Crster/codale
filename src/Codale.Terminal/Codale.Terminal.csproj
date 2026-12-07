@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Codale.Core\Codale.Core.csproj" />
+    <PackageReference Include="Microsoft.Windows.Console.ConPTY" GeneratePathProperty="true" ExcludeAssets="all" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -9,6 +10,18 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <ConptyRid Condition="'$(RuntimeIdentifier)' == 'win-x64' Or '$(RuntimeIdentifier)' == 'win-arm64'">$(RuntimeIdentifier)</ConptyRid>
+    <ConptyRid Condition="'$(ConptyRid)' == '' And ('$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64')">win-$(Platform.ToLowerInvariant())</ConptyRid>
+    <ConptyRid Condition="'$(ConptyRid)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</ConptyRid>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(PkgMicrosoft_Windows_Console_ConPTY)' != ''">
+    <!-- The redistributable forwards VT queries to the terminal. Its DLL selects the
+         OpenConsole host for the machine's native architecture, including under emulation. -->
+    <None Include="$(PkgMicrosoft_Windows_Console_ConPTY)/runtimes/$(ConptyRid)/native/conpty.dll"
+          Link="conpty.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_Windows_Console_ConPTY)/build/native/runtimes/**/OpenConsole.exe"
+          Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
 </Project>
