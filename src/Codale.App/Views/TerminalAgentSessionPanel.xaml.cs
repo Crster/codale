@@ -71,6 +71,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
                 task.RefreshElapsed();
             }
         };
+        CliUpdate.PropertyChanged += (_, _) => Raise(nameof(CliTip));
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -126,7 +127,8 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
 
             Raise(nameof(Session));
             Raise(nameof(CliName));
-            Raise(nameof(CliInitials));
+            Raise(nameof(CliTip));
+            LoadCliIcon();
             RefreshVitals();
             _ = CliUpdate.RefreshAsync(Cli);
             _ = RefreshHistoryAsync();
@@ -141,7 +143,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
             field = value;
             EnsureReader();
             Raise(nameof(CliName));
-            Raise(nameof(CliInitials));
+            Raise(nameof(CliTip));
         }
     }
 
@@ -160,11 +162,77 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
 
     public string CliName => Session?.TerminalCli?.DisplayName ?? "Agent";
 
-    /// <summary>The rail's CLI badge: the first letter of each word of the CLI's name ("Claude" → "C").</summary>
-    public string CliInitials => string.Concat(CliName
-        .Split(' ', StringSplitOptions.RemoveEmptyEntries)
-        .Take(2)
-        .Select(word => char.ToUpperInvariant(word[0])));
+    /// <summary>The CLI icon's tooltip: its name and version, or the update offer when one is waiting.</summary>
+    public string CliTip => CliUpdate.UpdateAvailable ? CliUpdate.UpdateTip
+        : CliUpdate.IsVersionKnown ? $"{CliName} {CliUpdate.VersionText}"
+        : CliName;
+
+    private string? _cliIconPath;
+
+    /// <summary>
+    /// Shows the CLI executable's own icon on the rail. An npm shim, or a binary built without an icon
+    /// resource, keeps the terminal glyph rather than Windows' generic application icon.
+    /// </summary>
+    private async void LoadCliIcon()
+    {
+        var path = Session?.TerminalCli?.ResolvedPath;
+        if (path == _cliIconPath)
+        {
+            return;
+        }
+
+        _cliIconPath = path;
+        CliIconImage.Source = null;
+        CliIconImage.Visibility = Visibility.Collapsed;
+        CliIconFallback.Visibility = Visibility.Visible;
+        if (path is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!await Task.Run(() => HasIconResource(path)))
+            {
+                return;
+            }
+
+            var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+            using var thumbnail = await file.GetThumbnailAsync(Windows.Storage.FileProperties.ThumbnailMode.SingleItem, 48);
+            if (thumbnail is null || _cliIconPath != path)
+            {
+                return;
+            }
+
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bitmap.SetSourceAsync(thumbnail);
+            if (_cliIconPath != path)
+            {
+                return;
+            }
+
+            CliIconImage.Source = bitmap;
+            CliIconImage.Visibility = Visibility.Visible;
+            CliIconFallback.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static bool HasIconResource(string path)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // nIconIndex -1 with no output arrays returns how many icons the file holds.
+        return ExtractIconEx(path, -1, IntPtr.Zero, IntPtr.Zero, 0) > 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint ExtractIconEx(string file, int iconIndex, IntPtr large, IntPtr small, uint icons);
 
     /// <summary>How many past conversations the History flyout lists.</summary>
     public int HistoryCount { get; private set; }
@@ -544,7 +612,6 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
                 return;
             }
 
-            CliFlyout.Hide();
             UpdateCliRequested?.Invoke(this, command);
 
             for (var i = 0; i < 36 && CliUpdate.UpdateAvailable && CliUpdate.Cli == cli; i++)

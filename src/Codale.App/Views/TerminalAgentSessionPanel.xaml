@@ -39,30 +39,27 @@
             VerticalScrollBarVisibility="Hidden">
             <StackPanel Padding="0,10" Spacing="4">
 
-                <!--  The CLI: its name, version, a way to update it, and the vitals in words  -->
+                <!--  The CLI: its own app icon (a terminal glyph when the executable has none). Its tooltip
+                      names it and its version; when an update is waiting, a click runs it.  -->
                 <Button
                     AutomationProperties.Name="{x:Bind CliName, Mode=OneWay}"
+                    Click="OnUpdateCliClick"
                     Style="{StaticResource RailButton}"
-                    ToolTipService.ToolTip="{x:Bind CliName, Mode=OneWay}">
+                    ToolTipService.ToolTip="{x:Bind CliTip, Mode=OneWay}">
                     <Grid Width="30" Height="30">
-                        <Border
-                            Width="28"
-                            Height="28"
-                            BorderBrush="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            BorderThickness="1.5"
-                            CornerRadius="14">
-                            <TextBlock
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                FontSize="11"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                LineHeight="14"
-                                LineStackingStrategy="BlockLineHeight"
-                                Text="{x:Bind CliInitials, Mode=OneWay}"
-                                TextAlignment="Center" />
-                        </Border>
-                        <!--  A CLI update is waiting; the flyout has the button  -->
+                        <Image
+                            x:Name="CliIconImage"
+                            Width="24"
+                            Height="24"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Visibility="Collapsed" />
+                        <FontIcon
+                            x:Name="CliIconFallback"
+                            FontSize="18"
+                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                            Glyph="&#xE756;" />
+                        <!--  A CLI update is waiting; clicking the icon runs it  -->
                         <Ellipse
                             Width="9"
                             Height="9"
@@ -73,47 +70,6 @@
                             StrokeThickness="1.5"
                             Visibility="{x:Bind CliUpdate.UpdateAvailable, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
                     </Grid>
-                    <Button.Flyout>
-                        <Flyout
-                            x:Name="CliFlyout"
-                            AreOpenCloseAnimationsEnabled="False"
-                            Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
-                            Opening="OnDetailFlyoutOpening"
-                            Placement="LeftEdgeAlignedTop">
-                            <StackPanel
-                                Width="284"
-                                Margin="8,0,8,4"
-                                Spacing="12">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel VerticalAlignment="Center" Spacing="1">
-                                        <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="{x:Bind CliName, Mode=OneWay}" />
-                                        <TextBlock
-                                            Style="{StaticResource RailFlyoutNote}"
-                                            Text="{x:Bind CliUpdate.VersionText, Mode=OneWay}"
-                                            Visibility="{x:Bind CliUpdate.IsVersionKnown, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
-                                    </StackPanel>
-                                    <Button
-                                        Grid.Column="1"
-                                        AutomationProperties.Name="Update CLI"
-                                        Click="OnUpdateCliClick"
-                                        Style="{StaticResource RailAccentButton}"
-                                        ToolTipService.ToolTip="{x:Bind CliUpdate.UpdateTip, Mode=OneWay}"
-                                        Visibility="{x:Bind CliUpdate.UpdateAvailable, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-                                        <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <FontIcon FontSize="11" Glyph="&#xE896;" />
-                                            <TextBlock Text="Update" />
-                                        </StackPanel>
-                                    </Button>
-                                </Grid>
-
-                            </StackPanel>
-                        </Flyout>
-                    </Button.Flyout>
                 </Button>
 
                 <!--  Usage: one ring for the account's quota (or the context, when no quota is known); the flyout has every window  -->
