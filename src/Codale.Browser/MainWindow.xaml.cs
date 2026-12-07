@@ -115,6 +115,8 @@ public sealed partial class MainWindow : Window
 
     private Color ColorFor(string agentKey)
     {
+        // An agent's extra tabs ("session#2") share the session's colour.
+        if (agentKey.IndexOf('#') is > 0 and var hash) agentKey = agentKey[..hash];
         if (_agentColors.TryGetValue(agentKey, out var known)) return known;
         var inUse = _tabs.Where(t => t.AgentColor is not null).Select(t => t.AgentColor!.Value).ToHashSet();
         var color = AgentPalette.FirstOrDefault(c => !inUse.Contains(c));
@@ -369,7 +371,35 @@ public sealed partial class MainWindow : Window
 
                     done.TrySetResult(tab.TargetId is null
                         ? new { error = "The tab is still starting; try again." }
-                        : new { targetId = tab.TargetId, port = DebuggingPort, project = tab.Project?.Key });
+                        : new { targetId = tab.TargetId, port = DebuggingPort, project = tab.Project?.Key, color = HexOf(tab.AgentColor) });
+                    break;
+
+                case "list":
+                    // The session's own tabs: its first one (key = session) and any it opened ("session#n").
+                    var own = _tabs.Where(t => t.Project?.Key == project?.Key && t.AgentKey is { } key &&
+                        (key == session || key.StartsWith(session + "#", StringComparison.Ordinal))).ToList();
+                    done.TrySetResult(new
+                    {
+                        tabs = own.Select(t => new { key = t.AgentKey, url = t.Url, title = t.Title, targetId = t.TargetId, active = ReferenceEquals(t, _active) }).ToArray(),
+                    });
+                    break;
+
+                case "close":
+                    if (tab is not null) CloseTab(tab, reopen: false);
+                    done.TrySetResult(new { ok = tab is not null });
+                    break;
+
+                case "pdf":
+                    // Page.printToPDF only works headless; WebView2 prints the page itself. The agent's server confines the path to the project.
+                    if (tab?.View.CoreWebView2 is not { } printing)
+                        throw new InvalidOperationException("The browser tab is no longer open.");
+                    var path = request.GetProperty("path").GetString() ?? throw new InvalidOperationException("Missing path.");
+                    var settings = printing.Environment.CreatePrintSettings();
+                    settings.ShouldPrintBackgrounds = true;
+                    if (request.TryGetProperty("landscape", out var landscape) && landscape.ValueKind == JsonValueKind.True)
+                        settings.Orientation = CoreWebView2PrintOrientation.Landscape;
+                    var printed = await printing.PrintToPdfAsync(path, settings);
+                    done.TrySetResult(printed ? new { ok = true } : new { error = "The page could not be printed to PDF." });
                     break;
 
                 case "focus":
@@ -607,6 +637,8 @@ public sealed partial class MainWindow : Window
         if (tab.IsAgent || tab.IsPrivate) tab.View.CoreWebView2?.Navigate(e.Uri);
         else RunSafe(() => OpenUserTabAsync(e.Uri, focusAddress: false, tab.Project));
     }
+
+    private static string? HexOf(Color? color) => color is { } c ? $"#{c.R:X2}{c.G:X2}{c.B:X2}" : null;
 
     private static string? OriginOf(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"

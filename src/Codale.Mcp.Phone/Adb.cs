@@ -89,6 +89,101 @@ internal sealed class Adb
         return (code, output);
     }
 
+    /// <summary>Runs adb and returns the exit code with stdout and stderr, never throwing on a non-zero exit.</summary>
+    public async Task<(int Code, string Output, string Error)> RawAsync(IEnumerable<string> args, CancellationToken ct, TimeSpan? timeout = null)
+    {
+        var (code, output, error, _) = await ExecAsync(AdbPath, args, ct, timeout);
+        return (code, output, error);
+    }
+
+    /// <summary>
+    /// Sends an <c>input ...</c> command (tap, swipe, keyevent, text) and checks that the phone accepted
+    /// it: Xiaomi and Oppo refuse injected input with a SecurityException while adb may still exit 0.
+    /// </summary>
+    public async Task InputAsync(string serial, string command, CancellationToken ct)
+    {
+        var (code, output, error) = await RawAsync(ForDevice(serial, "shell", command), ct);
+        var all = output + "\n" + error;
+        if (AdbErrors.Input(all) is { } fix)
+        {
+            throw new McpToolException(fix);
+        }
+
+        if (code != 0)
+        {
+            throw new McpToolException($"The phone did not accept the input ({code}): {(error.Length > 0 ? error : output).Trim()}");
+        }
+    }
+
+    private readonly Dictionary<string, (int Width, int Height)> _sizes = [];
+
+    /// <summary>Forgets cached screen sizes (after a reconnect, or when the device list changes).</summary>
+    public void ForgetScreens()
+    {
+        lock (_sizes) _sizes.Clear();
+    }
+
+    /// <summary>
+    /// The display size in device pixels from <c>wm size</c> (the override when one is set), in the
+    /// natural (portrait) orientation. Cached per device.
+    /// </summary>
+    public async Task<(int Width, int Height)> ScreenSizeAsync(string serial, CancellationToken ct)
+    {
+        lock (_sizes)
+        {
+            if (_sizes.TryGetValue(serial, out var known)) return known;
+        }
+
+        var (_, output) = await TryShellAsync(serial, "wm size", ct, TimeSpan.FromSeconds(10));
+        var size = ParseWmSize(output) ?? throw new McpToolException("Could not read the phone's screen size (wm size). Is the device ready (phone_devices)?");
+        lock (_sizes) _sizes[serial] = size;
+        return size;
+    }
+
+    /// <summary>"Physical size: 1080x2400" and an optional "Override size: 720x1600"; the override wins.</summary>
+    public static (int Width, int Height)? ParseWmSize(string output)
+    {
+        (int, int)? physical = null, overridden = null;
+        foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries))
+        {
+            var at = line.IndexOf(':');
+            if (at < 0) continue;
+            var parts = line[(at + 1)..].Trim().Split('x');
+            if (parts.Length != 2 || !int.TryParse(parts[0], out var w) || !int.TryParse(parts[1], out var h) || w <= 0 || h <= 0) continue;
+            if (line.StartsWith("Override", StringComparison.OrdinalIgnoreCase)) overridden = (w, h);
+            else physical = (w, h);
+        }
+
+        return overridden ?? physical;
+    }
+
+    /// <summary>
+    /// Device pixels per screenshot pixel. From the screen size, not the last picture, so screenshot
+    /// pixels and phone_ui_tree centers share one space. The longest edge decides, so rotation does not change it.
+    /// </summary>
+    public async Task<double> ScaleAsync(string serial, CancellationToken ct)
+    {
+        var (w, h) = await ScreenSizeAsync(serial, ct);
+        return ScreenImage.ScaleFor(w, h);
+    }
+
+    /// <summary>A full-size screenshot as PNG, retried once when the bytes come back broken.</summary>
+    public async Task<byte[]> ScreencapAsync(string serial, CancellationToken ct)
+    {
+        await EnsureAwakeAsync(serial, ct);
+        for (var attempt = 0; ; attempt++)
+        {
+            var png = TrimToPng(await RunBinaryAsync(ForDevice(serial, "exec-out", "screencap", "-p"), ct));
+            if (ScreenImage.IsValid(png)) return png;
+            if (attempt >= 1)
+            {
+                throw new McpToolException("The phone returned a broken or empty screenshot twice. The screen may be locked, off, or showing a secure window (banking apps and password fields block screenshots).");
+            }
+
+            await Task.Delay(400, ct);
+        }
+    }
+
     /// <summary>
     /// Starts the emulator for an AVD and returns without waiting for it to exit. Its output must stay
     /// redirected (it would otherwise share this server's stdout, the protocol channel) and be drained,
@@ -194,8 +289,16 @@ internal sealed class Adb
     }
 
     /// <summary>Online devices from <c>adb devices -l</c>: serial and the descriptive tail.</summary>
-    public async Task<IReadOnlyList<(string Serial, string State, string Detail)>> DevicesAsync(CancellationToken ct) =>
-        DropDuplicateWireless(ParseDevices(await RunAsync(["devices", "-l"], ct)));
+    public async Task<IReadOnlyList<(string Serial, string State, string Detail)>> DevicesAsync(CancellationToken ct)
+    {
+        var devices = DropDuplicateWireless(ParseDevices(await RunAsync(["devices", "-l"], ct)));
+        lock (_sizes)
+        {
+            foreach (var gone in _sizes.Keys.Where(k => !devices.Any(d => d.Serial == k && d.State == "device")).ToList()) _sizes.Remove(gone);
+        }
+
+        return devices;
+    }
 
     /// <summary>
     /// A wirelessly paired phone is listed twice: by IP:port and by its mDNS name (<c>adb-ID._adb-tls-connect._tcp</c>).

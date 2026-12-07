@@ -88,6 +88,13 @@ public sealed class TaskPipeServer : IDisposable
     /// </summary>
     public Action<string, JsonElement>? PanelPublished { get; set; }
 
+    /// <summary>
+    /// Answers the computer-use server: "begin" (Codale steps out of the way for this turn), "status" and
+    /// "stop" (the user pressed Stop on the activity pill). The reply carries the chat's turn number,
+    /// whether it is running, and whether Codale just minimized. Null answers "not available".
+    /// </summary>
+    public Func<string, Task<JsonObject>>? ComputerRequested { get; set; }
+
     public void Start() => _ = Task.Run(async () =>
     {
         try
@@ -216,6 +223,22 @@ public sealed class TaskPipeServer : IDisposable
                     }
 
                     return new JsonObject { ["ok"] = true };
+
+                case "computer":
+                    var action = request["action"]?.GetValue<string>();
+                    if (action is not ("begin" or "status" or "stop"))
+                    {
+                        throw new TaskServiceException("action must be begin, status or stop.");
+                    }
+
+                    if (ComputerRequested is not { } computer)
+                    {
+                        throw new TaskServiceException("This chat does not take computer-use requests.");
+                    }
+
+                    var reply = await computer(action).ConfigureAwait(false);
+                    reply["ok"] = true;
+                    return reply;
 
                 default:
                     throw new TaskServiceException("Unknown operation.");

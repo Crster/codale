@@ -20,19 +20,21 @@ internal static class BrowserTools
     /// "..") the upload is refused, so a page or prompt cannot make the model attach arbitrary
     /// local files (keys, browser profiles) to a form.
     /// </summary>
-    private static string ConfineToProject(string path)
+    private static string ConfineToProject(string path) => ConfineToProject(path, "browser_upload", "uploaded");
+
+    private static string ConfineToProject(string path, string tool, string verb)
     {
         var projectDir = Environment.GetEnvironmentVariable("CODALE_PROJECT_DIR");
         if (string.IsNullOrWhiteSpace(projectDir))
         {
-            throw new McpToolException("browser_upload is unavailable: the project directory (CODALE_PROJECT_DIR) is not set.");
+            throw new McpToolException($"{tool} is unavailable: the project directory (CODALE_PROJECT_DIR) is not set.");
         }
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDir));
         var full = Path.GetFullPath(path, root);
         var relative = Path.GetRelativePath(root, full);
         return Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            ? throw new McpToolException($"Only files inside the project directory can be uploaded: {path}")
+            ? throw new McpToolException($"Only files inside the project directory can be {verb}: {path}")
             : full;
     }
 
@@ -70,13 +72,35 @@ internal static class BrowserTools
                     return Result($"Page: {await p.TitleAsync()} ({await p.UrlAsync()}){loginNote}\n{outline}");
                 })),
 
-            Tool("browser_screenshot", "Capture a PNG of what the page looks like: the visible viewport by default, the whole scrollable page with fullPage, or a single element with target. Use it to check layout, styling and visual state; use browser_snapshot instead to read text or find elements.",
-                Schema([("fullPage", "boolean", "Capture the full scrollable page instead of just the viewport."), Target]),
+            Tool("browser_screenshot", "Capture a JPEG of what the page looks like (longest side at most 1280 px): the visible viewport by default, the whole scrollable page with fullPage, or a single element with target. " +
+                "Use it to check layout, styling and visual state; use browser_snapshot instead to read text or find elements. Viewport screenshots set the coordinates browser_click_at, browser_hover_at, browser_scroll_at and browser_zoom use; for small details call browser_zoom rather than guessing.",
+                Schema([("fullPage", "boolean", "Capture the full scrollable page (fitted to 1280 px wide, cut after 8000 px tall) instead of just the viewport."), Target]),
                 (a, _) => b.WithPageAsync(async p =>
                 {
-                    var png = await p.ScreenshotAsync(a.Bool("fullPage") ?? false, HasTarget(a) ? Tgt(a) : null);
-                    return (IReadOnlyList<McpContent>)[McpContent.FromImage(png)];
+                    var fullPage = a.Bool("fullPage") ?? false;
+                    var shot = await p.CaptureAsync(fullPage, HasTarget(a) ? Tgt(a) : null);
+                    var what = HasTarget(a) ? "the element" : fullPage ? "the full page" : "the viewport";
+                    var note = HasTarget(a) || fullPage
+                        ? " Position tools (browser_click_at etc.) use viewport screenshots, not this one."
+                        : " Coordinates for browser_click_at, browser_hover_at, browser_scroll_at and browser_zoom are pixels in this image.";
+                    if (shot.Cut) note += " The page is taller than fits in one picture: only the top part is shown; scroll and take viewport screenshots for the rest.";
+                    return (IReadOnlyList<McpContent>)[McpContent.FromText($"Screenshot of {what}: {shot.Width}x{shot.Height}px.{note}"), shot.ToContent()];
                 })),
+
+            Tool("browser_zoom", "A close-up picture of one area of the page at full detail, to read small text or check fine visual details. The box is in pixels of the latest viewport browser_screenshot; click positions still refer to that screenshot, not to the close-up.",
+                Schema([("x", "number", "Left edge of the area, in screenshot pixels."), ("y", "number", "Top edge, in screenshot pixels."), ("width", "number", "Width of the area, in screenshot pixels."), ("height", "number", "Height of the area, in screenshot pixels.")], "x", "y", "width", "height"),
+                (a, _) => b.WithPageAsync(async p =>
+                {
+                    var (x, y) = p.FromScreenshot(a.RequiredInt("x"), a.RequiredInt("y"));
+                    var (w, h) = p.FromScreenshot(a.RequiredInt("width"), a.RequiredInt("height"));
+                    var scroll = await p.EvaluateAsync("({ x: scrollX, y: scrollY })");
+                    var shot = await p.CaptureAsync(region: (x + scroll.GetProperty("x").GetDouble(), y + scroll.GetProperty("y").GetDouble(), Math.Max(2, w), Math.Max(2, h)), maxEdge: ScreenImage.MaxZoomEdge);
+                    return (IReadOnlyList<McpContent>)[McpContent.FromText($"Close-up of {a.RequiredInt("x")},{a.RequiredInt("y")} {a.RequiredInt("width")}x{a.RequiredInt("height")} (screenshot pixels), shown at {shot.Width}x{shot.Height}px."), shot.ToContent()];
+                })),
+
+            Tool("browser_zoom_page", "Zoom the page content in or out around a point, like a pinch or Ctrl+wheel, e.g. to test a zoomed layout or enlarge a canvas; reset returns to 100%. Take a new screenshot afterwards. For a close-up picture without changing the page, use browser_zoom.",
+                Schema([("scale", "number", "Zoom factor: 2 doubles the size, 0.5 halves it. Ignored with reset."), ("x", "number", "Optional point to zoom around, in screenshot pixels (default: the centre)."), ("y", "number", "Optional point to zoom around, in screenshot pixels."), ("reset", "boolean", "Return to 100%.")]),
+                (a, _) => b.WithPageAsync(async p => Result(await ZoomPageAsync(p, a)))),
 
             Tool("browser_click", "Click an element on the page, found by its ref from browser_snapshot or a CSS selector. Waits for it to be visible and enabled. Returns the URL afterwards, so a navigation shows up.",
                 Schema([Target, Element, ("doubleClick", "boolean", "Double-click instead of a single click."), ("button", "string", "Mouse button: left (default), right or middle.")]),
@@ -120,6 +144,56 @@ internal static class BrowserTools
                     await p.HoverAsync(Tgt(a));
                     return Result("Hovered.");
                 })),
+
+            Tool("browser_click_at", "Click at a position in pixels of the latest viewport browser_screenshot: for canvas, maps, charts or controls the snapshot has no ref for. Prefer browser_click with a ref when there is one.",
+                Schema([("x", "number", "Horizontal position in screenshot pixels."), ("y", "number", "Vertical position in screenshot pixels."), ("button", "string", "left (default), right or middle."), ("doubleClick", "boolean", "Double-click instead.")], "x", "y"),
+                (a, _) => b.WithPageAsync(async p =>
+                {
+                    var (x, y) = p.FromScreenshot(a.RequiredInt("x"), a.RequiredInt("y"));
+                    var button = (a.String("button") ?? "left").ToLowerInvariant() switch { "right" => "right", "middle" => "middle", _ => "left" };
+                    await p.ClickAtAsync(x, y, button, a.Bool("doubleClick") == true);
+                    await Task.Delay(200);
+                    return Result($"Clicked at {a.RequiredInt("x")},{a.RequiredInt("y")}. Now at {await p.UrlAsync()}");
+                })),
+
+            Tool("browser_hover_at", "Move the pointer to a position in pixels of the latest viewport browser_screenshot without clicking, to open hover menus and tooltips.",
+                Schema([("x", "number", "Horizontal position in screenshot pixels."), ("y", "number", "Vertical position in screenshot pixels.")], "x", "y"),
+                (a, _) => b.WithPageAsync(async p =>
+                {
+                    var (x, y) = p.FromScreenshot(a.RequiredInt("x"), a.RequiredInt("y"));
+                    await p.HoverAtAsync(x, y);
+                    return Result("Hovered.");
+                })),
+
+            Tool("browser_scroll_at", "Turn the mouse wheel at a position in pixels of the latest viewport browser_screenshot. Unlike browser_scroll this also scrolls lists, tables, chat panes and other boxes that scroll inside the page.",
+                Schema([("x", "number", "Horizontal position in screenshot pixels, over the box to scroll."), ("y", "number", "Vertical position in screenshot pixels."), ("down", "number", "Pixels to scroll down; negative scrolls up (default 400)."), ("right", "number", "Pixels to scroll right; negative scrolls left.")], "x", "y"),
+                (a, _) => b.WithPageAsync(async p =>
+                {
+                    var (x, y) = p.FromScreenshot(a.RequiredInt("x"), a.RequiredInt("y"));
+                    await p.WheelAtAsync(x, y, a.Int("right") ?? 0, a.Int("down") ?? (a.Int("right") is null ? 400 : 0));
+                    return Result("Scrolled. Take a new screenshot to see the result.");
+                })),
+
+            Tool("browser_type_keys", "Type text key by key into the element that has focus (click it first), firing a key event for every character as a user would. Use it for fields that react to each keystroke (autocomplete, editors, games) where browser_type's replace-the-value does not trigger them.",
+                Schema([("text", "string", "The text to type; a newline presses Enter."), ("delayMs", "number", "Pause between keys in milliseconds (default 0, max 500).")], "text"),
+                (a, _) => b.WithPageAsync(async p =>
+                {
+                    await p.TypeKeysAsync(a.RequiredString("text"), Math.Clamp(a.Int("delayMs") ?? 0, 0, 500));
+                    return Result("Typed.");
+                })),
+
+            Tool("browser_tabs", "Work with your own tabs in Codale Browser: list them, open a new one (optionally at a URL), switch which one your browser tools act on, or close one. Links that would open a new window are followed in your current tab automatically, and the click reports where it landed.",
+                Schema([("action", "string", "list | open | switch | close"), ("tab", "number", "Tab number from list (switch, close; close defaults to the current tab)."), ("url", "string", "For open: the address to load in the new tab.")], "action"),
+                (a, _) => Text(b.TabsAsync(a.RequiredKeyword("action"), a.Int("tab"), a.String("url")))),
+
+            Tool("browser_save_pdf", "Save the current page as a PDF file inside the project folder (with backgrounds), e.g. to check a print layout or produce a document from a page.",
+                Schema([("path", "string", "Where to save it, relative to the project root (or absolute within it), e.g. out/page.pdf."), ("landscape", "boolean", "Landscape instead of portrait.")], "path"),
+                (a, _) =>
+                {
+                    var path = ConfineToProject(a.RequiredString("path"), "browser_save_pdf", "written");
+                    if (!path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) path += ".pdf";
+                    return Text(b.SavePdfAsync(path, a.Bool("landscape") ?? false));
+                }),
 
             // Deliberately unrestricted: running script in the page is this tool's purpose. It acts with the
             // page's own privileges and any logins held by the browser, never with the host's.
@@ -280,7 +354,18 @@ internal static class BrowserTools
                         "down" => $"window.scrollBy(0, {pixels} || window.innerHeight * 0.9)",
                         _ => throw new McpToolException("to must be top, bottom, up or down."),
                     };
+                    var before = (await p.EvaluateAsync("window.scrollY")).GetDouble();
                     var y = (await p.EvaluateAsync($"({script}, window.scrollY)")).GetDouble();
+                    if (Math.Abs(y - before) < 1 && to is "up" or "down")
+                    {
+                        // The page itself does not scroll (an app shell with an inner scrolling box): turn the wheel over the middle instead.
+                        var size = await p.EvaluateAsync("({ w: innerWidth, h: innerHeight })");
+                        double w = size.GetProperty("w").GetDouble(), h = size.GetProperty("h").GetDouble();
+                        var distance = pixels != 0 ? pixels : h * 0.9;
+                        await p.WheelAtAsync(w / 2, h / 2, 0, to == "up" ? -distance : distance);
+                        return Result("The page itself does not scroll, so the mouse wheel was turned over the middle of the view (inner scrolling box). Take a screenshot to check; use browser_scroll_at to aim at a specific box.");
+                    }
+
                     return Result($"Scrolled; page offset is now {y:0}px.");
                 })),
 
@@ -391,6 +476,52 @@ internal static class BrowserTools
                     return Result("Detached from Codale Browser.");
                 }),
         ];
+    }
+
+    /// <summary>
+    /// Zooms the content: a real pinch first (CDP synthesizePinchGesture), and when the window has pinch zoom
+    /// turned off, CSS zoom on the document, keeping the chosen point roughly in place.
+    /// </summary>
+    private static async Task<string> ZoomPageAsync(CdpPage p, McpArgs a)
+    {
+        var view = await p.EvaluateAsync("({ w: innerWidth, h: innerHeight, s: visualViewport ? visualViewport.scale : 1, z: parseFloat(document.documentElement.style.zoom || '1') || 1 })");
+        double vw = view.GetProperty("w").GetDouble(), vh = view.GetProperty("h").GetDouble();
+        double pinch = view.GetProperty("s").GetDouble(), cssZoom = view.GetProperty("z").GetDouble();
+        if (a.Bool("reset") == true)
+        {
+            if (pinch != 1) { try { await p.Cdp.SendAsync("Emulation.resetPageScaleFactor"); } catch (CdpException) { } }
+            await p.EvaluateAsync("document.documentElement.style.zoom = ''");
+            return "Zoom reset to 100%. Take a new screenshot.";
+        }
+
+        var factor = a.Raw.ValueKind == JsonValueKind.Object && a.Raw.TryGetProperty("scale", out var sc) && sc.ValueKind == JsonValueKind.Number ? sc.GetDouble() : 0;
+        if (factor <= 0.1 || factor > 10) throw new McpToolException("scale must be between 0.1 and 10, e.g. 2 to zoom in or 0.5 to zoom out.");
+        var (x, y) = a.Int("x") is { } && a.Int("y") is { } ? p.FromScreenshot(a.RequiredInt("x"), a.RequiredInt("y")) : (vw / 2, vh / 2);
+
+        try
+        {
+            await p.PointAsync(x, y, click: false);
+            await p.Cdp.SendAsync("Input.synthesizePinchGesture", new { x, y, scaleFactor = factor, relativeSpeed = 800 }, TimeSpan.FromSeconds(15));
+            await Task.Delay(200);
+            var after = (await p.EvaluateAsync("visualViewport ? visualViewport.scale : 1")).GetDouble();
+            if (Math.Abs(after - pinch) > 0.01) return $"Pinch-zoomed to {after:0.##}x around {a.Int("x") ?? (int)vw / 2},{a.Int("y") ?? (int)vh / 2}. Take a new screenshot.";
+        }
+        catch (CdpException)
+        {
+            // No pinch in this window; CSS zoom below.
+        }
+
+        var target = Math.Clamp(cssZoom * factor, 0.1, 10);
+        await p.EvaluateAsync($$"""
+            (() => {
+              const f = {{(target / cssZoom).ToString(System.Globalization.CultureInfo.InvariantCulture)}};
+              const px = scrollX + {{x.ToString(System.Globalization.CultureInfo.InvariantCulture)}}, py = scrollY + {{y.ToString(System.Globalization.CultureInfo.InvariantCulture)}};
+              document.documentElement.style.zoom = '{{target.ToString(System.Globalization.CultureInfo.InvariantCulture)}}';
+              scrollTo(px * f - {{x.ToString(System.Globalization.CultureInfo.InvariantCulture)}}, py * f - {{y.ToString(System.Globalization.CultureInfo.InvariantCulture)}});
+              return true;
+            })()
+            """);
+        return $"Zoomed the page content to {target:0.##}x (CSS zoom; this window has pinch zoom turned off). browser_zoom_page reset=true undoes it. Take a new screenshot.";
     }
 
     private static IReadOnlyList<McpContent> Result(string text) => [McpContent.FromText(text)];

@@ -131,9 +131,35 @@ public sealed class BrowserSession : IAsyncDisposable
     /// Sends one request to Codale Browser's control pipe and returns the answer, or null when no
     /// Codale Browser is answering there (another Chromium on the port, or one still starting up).
     /// </summary>
-    private Task<JsonElement?> ControlAsync(string op, TimeSpan timeout) => DebuggingPort == AttachPort
-        ? BrowserHost.RequestAsync(new { op, session = SessionKey, label = SessionLabel, project = _project, projectName = _projectName }, timeout)
-        : Task.FromResult<JsonElement?>(null);
+    private Task<JsonElement?> ControlAsync(string op, TimeSpan timeout, string? session = null, IReadOnlyDictionary<string, object?>? extra = null)
+    {
+        if (DebuggingPort != AttachPort) return Task.FromResult<JsonElement?>(null);
+        var key = session ?? TabKey;
+        var request = new Dictionary<string, object?>
+        {
+            ["op"] = op,
+            ["session"] = key,
+            ["label"] = key == SessionKey ? SessionLabel : $"{SessionLabel} · tab {TabNumber(key)}",
+            ["project"] = _project,
+            ["projectName"] = _projectName,
+        };
+        foreach (var (name, value) in extra ?? new Dictionary<string, object?>()) request[name] = value;
+        return BrowserHost.RequestAsync(request, timeout);
+    }
+
+    /// <summary>The tab the agent works in now: its first tab (the session key) or one it opened (<c>key#n</c>).</summary>
+    private string? _tabKeyOverride;
+
+    private string TabKey => _tabKeyOverride ?? SessionKey;
+
+    /// <summary>The session colour Codale Browser gave this agent's tabs, for its virtual mouse.</summary>
+    private string _cursorColor = "#7c5cff";
+
+    /// <summary>A tab key's number as the agent sees it: 1 for the session's first tab.</summary>
+    private int TabNumber(string key) =>
+        key.Length > SessionKey.Length + 1 && key.StartsWith(SessionKey + "#", StringComparison.Ordinal) && int.TryParse(key[(SessionKey.Length + 1)..], out var n) ? n : 1;
+
+    private string TabKeyFor(int number) => number <= 1 ? SessionKey : $"{SessionKey}#{number}";
 
     /// <summary>This session's own tab in Codale Browser (created on first use), or null when no tab service answers.</summary>
     private async Task<string?> RequestTabAsync(TimeSpan timeout)
@@ -149,6 +175,8 @@ public sealed class BrowserSession : IAsyncDisposable
             {
                 if (_project is not null && (!answer.Value.TryGetProperty("project", out var project) || project.GetString() != _project))
                     throw new McpToolException("Close and reopen Codale Browser to enable project sign-ins.");
+
+                if (answer.Value.TryGetProperty("color", out var color) && color.GetString() is { Length: 7 } hex && hex[0] == '#') _cursorColor = hex;
 
                 return targetId;
             }
@@ -251,7 +279,7 @@ public sealed class BrowserSession : IAsyncDisposable
         }
 
         _cdp = cdp;
-        _page = new CdpPage(cdp);
+        _page = new CdpPage(cdp) { CursorColor = _cursorColor };
         await ApplyEmulationAsync(_page, reload: false);
         return _page;
     }
@@ -551,9 +579,9 @@ public sealed class BrowserSession : IAsyncDisposable
             {
                 await ApplyDeviceAsync(page, preset, null);
                 await Task.Delay(400);
-                var bytes = await page.ScreenshotAsync(fullPage, jpeg: true);
-                results.Add(McpContent.FromText($"{preset} - {await page.UrlAsync()}"));
-                results.Add(McpContent.FromImage(bytes, "image/jpeg"));
+                var shot = await page.CaptureAsync(fullPage);
+                results.Add(McpContent.FromText($"{preset} - {await page.UrlAsync()}{(shot.Cut ? " (cut at the first 8000 px)" : "")}"));
+                results.Add(shot.ToContent());
             }
         }
         finally
@@ -654,6 +682,108 @@ public sealed class BrowserSession : IAsyncDisposable
             default:
                 throw new McpToolException("action must be save, clear or info.");
         }
+    });
+
+    // ---- Tabs and PDF ---------------------------------------------------------------------
+
+    /// <summary>Lists, opens, switches to or closes the agent's own tabs in Codale Browser.</summary>
+    public async Task<string> TabsAsync(string action, int? number, string? url)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            async Task<List<(int Number, string Url, string Title)>> ListAsync()
+            {
+                var answer = await ControlAsync("list", TimeSpan.FromSeconds(5), SessionKey)
+                    ?? throw new McpToolException("Tabs need Codale Browser (it is not answering). Use browser_navigate to open it.");
+                if (answer.TryGetProperty("error", out var error)) throw new McpToolException("Codale Browser could not list tabs: " + error.GetString());
+                return [.. answer.GetProperty("tabs").EnumerateArray()
+                    .Select(t => (TabNumber(t.GetProperty("key").GetString() ?? ""), t.GetProperty("url").GetString() ?? "", t.GetProperty("title").GetString() ?? ""))
+                    .OrderBy(t => t.Item1)];
+            }
+
+            async Task<string> UseAsync(int n)
+            {
+                _tabKeyOverride = n <= 1 ? null : TabKeyFor(n);
+                await DropConnectionAsync();
+                var page = await EnsurePageAsync();
+                return $"Now working in tab {n}: {await page.UrlAsync()}";
+            }
+
+            switch (action)
+            {
+                case "list":
+                    var tabs = await ListAsync();
+                    if (tabs.Count == 0) return "No tabs yet; browser_navigate opens your first one.";
+                    var current = TabNumber(TabKey);
+                    return string.Join('\n', tabs.Select(t => $"{(t.Number == current ? "*" : " ")} tab {t.Number}: {t.Title} ({t.Url})")) +
+                        "\n(* = the tab your browser tools act on)";
+
+                case "open":
+                    var next = Math.Max(2, (await ListAsync()).Select(t => t.Number).DefaultIfEmpty(1).Max() + 1);
+                    var opened = await UseAsync(next);
+                    if (url is { Length: > 0 })
+                    {
+                        await _page!.NavigateAsync(RequireWebUrl(url));
+                        return $"Opened tab {next} at {await _page.UrlAsync()}. Your browser tools now act on it.";
+                    }
+
+                    return opened.Replace("Now working in", "Opened", StringComparison.Ordinal) + ". Your browser tools now act on it.";
+
+                case "switch":
+                    var target = number ?? throw new McpToolException("Give the tab number (see browser_tabs list).");
+                    if (target > 1 && !(await ListAsync()).Any(t => t.Number == target)) throw new McpToolException($"There is no tab {target}; see browser_tabs list.");
+                    return await UseAsync(target);
+
+                case "close":
+                    var close = number ?? TabNumber(TabKey);
+                    var key = TabKeyFor(close);
+                    var closed = await ControlAsync("close", TimeSpan.FromSeconds(5), key);
+                    if (closed is null) throw new McpToolException("Codale Browser is not answering.");
+                    if (key == TabKey)
+                    {
+                        _tabKeyOverride = null;
+                        await DropConnectionAsync();
+                    }
+
+                    return closed.Value.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+                        ? $"Closed tab {close}." + (key == SessionKey ? "" : " Your browser tools act on tab 1 again.")
+                        : $"There was no tab {close} to close.";
+
+                default:
+                    throw new McpToolException("action must be list, open, switch or close.");
+            }
+        }
+        catch (CdpException ex)
+        {
+            throw new McpToolException(ex.Message);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Saves the page as a PDF at <paramref name="path"/> (already confined to the project).</summary>
+    public Task<string> SavePdfAsync(string path, bool landscape) => WithPageAsync(async page =>
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            var pdf = await page.Cdp.SendAsync("Page.printToPDF", new { landscape, printBackground = true }, TimeSpan.FromSeconds(60));
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String(pdf.GetProperty("data").GetString() ?? ""));
+        }
+        catch (CdpException)
+        {
+            // A windowed Chromium cannot print over the protocol; Codale Browser prints the tab itself.
+            var answer = await ControlAsync("pdf", TimeSpan.FromSeconds(90), extra: new Dictionary<string, object?> { ["path"] = path, ["landscape"] = landscape })
+                ?? throw new McpToolException("This browser cannot save PDFs (Codale Browser is not answering).");
+            if (answer.TryGetProperty("error", out var error)) throw new McpToolException("Could not save the PDF: " + error.GetString());
+        }
+
+        return File.Exists(path)
+            ? $"Saved {path} ({new FileInfo(path).Length / 1024} KB)."
+            : throw new McpToolException("The PDF was not written.");
     });
 
     public void SetDialogPolicy(bool accept, string? promptText)

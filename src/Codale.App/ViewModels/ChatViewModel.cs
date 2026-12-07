@@ -517,6 +517,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         {
             _taskPipe = new TaskPipeServer(new LocalTaskService(Terminals))
             {
+                // The computer-use server asks Codale to step aside and passes on the pill's Stop button.
+                ComputerRequested = HandleComputerRequestAsync,
                 // An agent CLI in a terminal reports its task list and artifacts here (see ServersForTerminalCli).
                 PanelPublished = (kind, input) => _dispatcher.TryEnqueue(() =>
                     {
@@ -547,7 +549,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
             return [];
         }
 
-        IReadOnlyList<McpServerSpec> servers = WithBrowserControl([.. _mcpSettings.Servers(), .. _mcpSettings.ExtensionServers(out _)]);
+        IReadOnlyList<McpServerSpec> servers = WithComputerControl(WithBrowserControl([.. _mcpSettings.Servers(), .. _mcpSettings.ExtensionServers(out _)]));
         var workingDirectory = ProjectPath;
         if (_mcpSettings.TasksAvailable &&
             EnsureTaskHost() is { } host &&
@@ -2220,7 +2222,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 shellGuard = _mcpSettings.TasksGuardCommand();
             }
 
-            mcpServers = WithBrowserControl(mcpServers);
+            mcpServers = WithComputerControl(WithBrowserControl(mcpServers));
             _sessionMcpServers = mcpServers;
             _sessionToolModes = _mcpSettings?.ModesKey();
 
@@ -3697,6 +3699,9 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         "phone_shell" => ("Runs a shell command on the phone.", "Risk: high. The command can change device settings or delete files."),
         "computer_type" => ("Types text on your desktop into the focused window.", "Risk: medium. The text goes wherever focus is, such as a terminal or form."),
         "computer_key" => ("Presses keys or shortcuts on your desktop.", "Risk: medium. Shortcuts can close windows, submit forms or trigger commands."),
+        "computer_open" => ("Opens an app, file or web address on your PC.", "Risk: medium. Starts a program or opens a document or site with its default app."),
+        "computer_close_window" => ("Closes a window on your desktop.", "Risk: medium. Unsaved work in that window may be lost if the app does not ask to save."),
+        "computer_clipboard" => ("Reads or replaces the text on your clipboard.", "Risk: medium. The clipboard may hold passwords or other private text you copied."),
         "browser_upload" => ("Uploads a project file through the browser.", "Risk: medium. The file is sent to the website open in the page."),
         "browser_evaluate" => ("Runs JavaScript inside the current web page.", "Risk: medium. The script can read or change page data and act as your logged-in session."),
         _ => null,

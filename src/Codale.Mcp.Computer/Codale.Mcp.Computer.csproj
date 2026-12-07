@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Codale.Mcp.Common\Codale.Mcp.Common.csproj" />
-    <PackageReference Include="System.Drawing.Common" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -13,6 +12,17 @@
     <RootNamespace>Codale.Mcp.Computer</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WinForms: the activity pill and the clipboard. WPF: System.Windows.Automation (UI Automation client). -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The tools name System.Drawing / System.Windows.Forms types explicitly; keep the global usings out of the way. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <!-- WPF leaves System.IO out of the implicit usings. -->
+    <Using Include="System.IO" />
+  </ItemGroup>
 
 </Project>

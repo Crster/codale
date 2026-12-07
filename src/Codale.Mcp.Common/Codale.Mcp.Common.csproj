@@ -7,4 +7,9 @@
     <RootNamespace>Codale.Mcp</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- ScreenImage: resize and JPEG-encode screenshots (Windows only, like the servers that use it). -->
+    <PackageReference Include="System.Drawing.Common" />
+  </ItemGroup>
+
 </Project>

@@ -86,21 +86,24 @@ public static class McpConfigText
             parts.Add(
                 $"The {McpServerSpec.PrefixOf(browserName)}* tools drive Codale's own Chromium with persistent logins. " +
                 "Verify web changes by navigating, snapshotting, exercising the flow and checking console messages. " +
-                "Use refs from the latest snapshot and browser_handoff for sign-in, CAPTCHA or 2FA.");
+                "Use refs from the latest snapshot and browser_handoff for sign-in, CAPTCHA or 2FA. " +
+                "Screenshots are shrunk to 1280 px: use browser_zoom for detail; *_at tools take screenshot pixels.");
         }
 
         if (servers.Any(s => s.Name == computerName))
         {
             parts.Add(
                 $"The {McpServerSpec.PrefixOf(computerName)}* tools control the real Windows desktop. " +
-                "Take a screenshot before each click and use its coordinates. The user approves actions.");
+                "Take a screenshot before each click and use its coordinates (pixels of that screenshot); computer_zoom shows detail. " +
+                "Prefer computer_find / computer_click_element for named controls. Codale minimizes itself while you act. Risky actions ask the user.");
         }
 
         if (servers.Any(s => s.Name == phoneName))
         {
             parts.Add(
                 $"Use {McpServerSpec.PrefixOf(phoneName)}* for Android devices and emulators. Never run raw adb commands. " +
-                "Call phone_devices first. Take a screenshot or read the UI tree before each tap or swipe. " +
+                "Call phone_devices first and relay any setup fix it reports. Prefer phone_tap_text and phone_scroll; otherwise take a screenshot or read the UI tree before each tap " +
+                "(coordinates are screenshot pixels, the same as UI tree centers); phone_zoom shows detail. " +
                 "Build with the shell, then verify by installing, launching and checking phone_logcat for crashes.");
         }
 

@@ -157,8 +157,22 @@ public sealed class BrowserViewportTests
         await call("browser_emulate", new { colorScheme = "dark" });
         Assert.Equal("true", (await call("browser_evaluate", new { script = "matchMedia('(prefers-color-scheme: dark)').matches" }))[0].Text);
 
-        var shot = (await call("browser_screenshot", null))[0];
+        // A size line first (the coordinate space for the *_at tools), then the JPEG, never wider than 1280 px.
+        var reply = await call("browser_screenshot", null);
+        Assert.Contains("px", reply[0].Text, StringComparison.Ordinal);
+        var shot = reply[1];
         Assert.Equal("image", shot.Type);
+        Assert.Equal("image/jpeg", shot.MimeType);
+        var bytes = Convert.FromBase64String(shot.Data!);
+        Assert.True(ScreenImage.IsValid(bytes));
+        Assert.True(ScreenImage.TryGetSize(bytes, out var width, out var height) && Math.Max(width, height) <= ScreenImage.MaxEdge);
+
+        // Position tools use that picture's pixels, and the virtual mouse never shows up in it.
+        await call("browser_click_at", new { x = 5, y = 5 });
+        Assert.Equal("true", (await call("browser_evaluate", new { script = "!!window.__codaleCursor" }))[0].Text);
+        var again = await call("browser_screenshot", null);
+        Assert.Equal("image", again[1].Type);
+        Assert.Equal("true", (await call("browser_evaluate", new { script = "getComputedStyle(window.__codaleCursor.host).display !== 'none'" }))[0].Text);
 
         var stale = await Assert.ThrowsAsync<McpToolException>(() => call("browser_click", new { target = "e999" }));
         Assert.Contains("browser_snapshot", stale.Message, StringComparison.Ordinal);

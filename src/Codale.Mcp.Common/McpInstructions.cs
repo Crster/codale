@@ -43,24 +43,31 @@ public static class McpInstructions
 
     public const string Browser =
         "You can drive Codale Browser, a real Chromium (WebView2) window the user can watch, with the browser-use tools (browser_navigate, browser_snapshot, browser_screenshot, browser_click, " +
-        "browser_type, browser_fill_form, browser_console_messages, browser_handoff, browser_responsive_check). " +
+        "browser_type, browser_fill_form, browser_console_messages, browser_handoff, browser_responsive_check, browser_tabs). " +
         "MANDATORY: When verifying web pages, UI, or local servers, use these browser tools rather than shell workarounds. After you change " +
         "something a browser can show, open it with browser_navigate, read it with browser_snapshot, look at it with browser_screenshot, " +
         "exercise the changed flow, and check browser_console_messages for errors, before you report the work as done. The browser keeps logins between runs. " +
         "When a page needs a sign-in, captcha or 2FA, do not give up or ask for credentials: call browser_handoff and the user completes it in the Codale Browser window. " +
-        "To check responsive layouts use browser_set_viewport or browser_responsive_check; browser_emulate switches dark mode. Element refs (e12) come from the latest browser_snapshot.";
+        "To check responsive layouts use browser_set_viewport or browser_responsive_check; browser_emulate switches dark mode. Element refs (e12) come from the latest browser_snapshot. " +
+        "Screenshots are at most 1280 px on the longest side: for small details use browser_zoom on an area rather than guessing; browser_click_at, browser_hover_at and browser_scroll_at " +
+        "take pixels of the latest screenshot, and browser_scroll_at also scrolls boxes that scroll inside the page. browser_save_pdf saves the page as a PDF inside the project.";
 
     public const string Computer =
-        "These tools control the user's Windows desktop (computer_screenshot, computer_click, computer_type, computer_key, computer_move_cursor), " +
+        "These tools control the user's Windows desktop (computer_screenshot, computer_zoom, computer_click, computer_move, computer_drag, computer_scroll, computer_type, computer_key, " +
+        "computer_list_windows, computer_focus_window, computer_find, computer_click_element, computer_window, computer_open, computer_close_window, computer_clipboard), " +
         "for what a browser cannot reach: native apps, installers, system dialogs, the running build of a desktop app. They act on the real screen, " +
-        "so take a computer_screenshot before every click (coordinates refer to the latest screenshot); the user approves each action.";
+        "so take a computer_screenshot before every click (coordinates are pixels of the latest screenshot, at most 1280 px wide); use computer_zoom on an area for small text. " +
+        "Prefer computer_find and computer_click_element to press named buttons without guessing pixels. Codale minimizes itself while you work and returns when your turn ends; " +
+        "a pill shows the user what you are doing and lets them stop you. Windows running as administrator cannot be controlled. Opening apps, closing windows, typing, keys and the clipboard ask the user.";
 
     public const string Phone =
-        "These tools control an Android phone or emulator over adb (phone_devices, phone_screenshot, phone_ui_tree, phone_tap, phone_swipe, " +
-        "phone_type, phone_key, phone_install, phone_launch_app, phone_logcat, phone_port_forward), for building and testing mobile apps. " +
+        "These tools control an Android phone or emulator over adb (phone_devices, phone_screenshot, phone_zoom, phone_ui_tree, phone_tap, phone_tap_text, phone_swipe, phone_scroll, " +
+        "phone_wait_for, phone_type, phone_key, phone_open_url, phone_rotate, phone_install, phone_launch_app, phone_logcat, phone_port_forward), for building and testing mobile apps. " +
         "MANDATORY: NEVER execute raw 'adb' commands via terminal or shell tools. Always use the phone-use tools instead. " +
-        "Call phone_devices first. Take a phone_screenshot or phone_ui_tree before every tap or swipe (coordinates are device pixels on the latest view). " +
-        "Build mobile apps with the shell (e.g. gradlew installDebug, flutter run via run_in_terminal), install with phone_install, start the app with " +
+        "Call phone_devices first: its setup line says whether the phone accepts input and how to fix it (Xiaomi needs 'USB debugging (Security settings)'). " +
+        "Prefer phone_tap_text and phone_scroll; otherwise take a phone_screenshot or phone_ui_tree before every tap or swipe (coordinates are pixels of the latest screenshot, the same space as ui_tree centers). " +
+        "Use phone_zoom for small text. Build mobile apps with the shell (e.g. gradlew installDebug, flutter run via run_in_terminal), install with phone_install, start the app with " +
         "phone_launch_app and check phone_logcat for crashes before you report the work as done. Use phone_port_forward (reverse) so the " +
-        "phone can reach a dev server on this computer. Installing, uninstalling, clearing data, file transfer, shell commands and starting an emulator ask the user first.";
+        "phone can reach a dev server on this computer. When a tool returns a fix for the phone's settings, tell the user exactly that fix. " +
+        "Installing, uninstalling, clearing data, file transfer, shell commands and starting an emulator ask the user first.";
 }

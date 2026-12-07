@@ -339,7 +339,11 @@ public sealed partial class ChatViewModel
 
     private void IndexWrittenFile(string path) => _pendingIndexPaths.Add(path);
 
-    partial void OnIsBusyChanged(bool value) => HoldIndexForTurn(value);
+    partial void OnIsBusyChanged(bool value)
+    {
+        HoldIndexForTurn(value);
+        OnComputerTurn(value);
+    }
 
     /// <summary>
     /// A running turn holds the project index still: the agent's writes are taken in once, when it ends,

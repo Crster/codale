@@ -264,8 +264,10 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
                 Command = RunnablePath("Codale.Mcp.Computer"),
                 AutoApprove = true,
 
-                // Looking, moving the pointer and clicking run unasked; typing and key presses can enter commands or data, so those ask.
-                AskTools = ["computer_type", "computer_key"],
+                // Looking, moving the pointer and clicking run unasked; typing and key presses can enter commands or data,
+                // and opening programs, closing windows and the clipboard reach beyond the screen, so those ask.
+                // The chat adds its pipe (WithComputerControl) so Codale can step aside and the pill's Stop works.
+                AskTools = ["computer_type", "computer_key", "computer_open", "computer_close_window", "computer_clipboard"],
                 Env = new Dictionary<string, string> { [CodalePaths.DataRootVariable] = CodaleDataRoot() },
             });
         }

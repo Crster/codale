@@ -212,9 +212,33 @@ public sealed class CdpPage(CdpConnection cdp)
             buttons = type == "mousePressed" ? button switch { "left" => 1, "right" => 2, "middle" => 4, _ => 0 } : 0,
         });
 
+    /// <summary>The colour of the agent's virtual mouse (the session's tab colour).</summary>
+    public string CursorColor { get; set; } = "#7c5cff";
+
+    /// <summary>Glides the virtual mouse to a viewport point (ripple on a click) and waits for it to arrive. Never fails the action.</summary>
+    public async Task PointAsync(double x, double y, bool click)
+    {
+        try
+        {
+            await Cdp.SendAsync("Runtime.evaluate", new { expression = VirtualCursor.Move(x, y, CursorColor, click), returnByValue = true });
+            await Task.Delay(VirtualCursor.GlideMs);
+        }
+        catch (CdpException)
+        {
+            // A page mid-navigation: the action matters, the cursor does not.
+        }
+    }
+
     public async Task ClickAsync(string target, string button = "left", bool doubleClick = false)
     {
         var (x, y) = await CentreAsync(target);
+        await ClickAtAsync(x, y, button, doubleClick);
+    }
+
+    /// <summary>Clicks a viewport point (CSS pixels).</summary>
+    public async Task ClickAtAsync(double x, double y, string button = "left", bool doubleClick = false)
+    {
+        await PointAsync(x, y, click: true);
         await Mouse("mouseMoved", x, y);
         for (var count = 1; count <= (doubleClick ? 2 : 1); count++)
         {
@@ -226,7 +250,43 @@ public sealed class CdpPage(CdpConnection cdp)
     public async Task HoverAsync(string target)
     {
         var (x, y) = await CentreAsync(target, enabled: false);
+        await HoverAtAsync(x, y);
+    }
+
+    /// <summary>Moves the pointer to a viewport point (CSS pixels).</summary>
+    public async Task HoverAtAsync(double x, double y)
+    {
+        await PointAsync(x, y, click: false);
         await Mouse("mouseMoved", x, y);
+    }
+
+    /// <summary>Turns the mouse wheel at a viewport point, so whatever scrolls under it (page or inner box) moves.</summary>
+    public async Task WheelAtAsync(double x, double y, double deltaX, double deltaY)
+    {
+        await PointAsync(x, y, click: false);
+        await Mouse("mouseMoved", x, y);
+        await Cdp.SendAsync("Input.dispatchMouseEvent", new { type = "mouseWheel", x, y, deltaX, deltaY });
+        await Task.Delay(250); // smooth scrolling settles
+    }
+
+    /// <summary>Types text key by key into whatever has focus, as a user would (key events for every character).</summary>
+    public async Task TypeKeysAsync(string text, int delayMs)
+    {
+        foreach (var ch in text.Replace("\r\n", "\n", StringComparison.Ordinal))
+        {
+            if (ch is '\n' or '\r')
+            {
+                await PressAsync("Enter");
+            }
+            else
+            {
+                var s = ch.ToString();
+                await Cdp.SendAsync("Input.dispatchKeyEvent", new { type = "keyDown", key = s, text = s, unmodifiedText = s });
+                await Cdp.SendAsync("Input.dispatchKeyEvent", new { type = "keyUp", key = s });
+            }
+
+            if (delayMs > 0) await Task.Delay(delayMs);
+        }
     }
 
     /// <summary>
@@ -235,7 +295,8 @@ public sealed class CdpPage(CdpConnection cdp)
     /// </summary>
     public async Task FillAsync(string target, string text)
     {
-        await CentreAsync(target);
+        var (fx, fy) = await CentreAsync(target);
+        await PointAsync(fx, fy, click: true);
         var state = (await OnElementAsync(target, """
             el.focus();
             if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) { try { el.select(); } catch { } return 'field'; }
@@ -292,6 +353,7 @@ public sealed class CdpPage(CdpConnection cdp)
         await EnsureRefExistsAsync(to);
         var start = await CentreAsync(from);
         var end = await CentreAsync(to, enabled: false);
+        await PointAsync(start.X, start.Y, click: false);
 
         // HTML5 drag and drop does not follow synthetic mouse input on its own: intercept the drag
         // Chromium starts and replay it at the drop point. Pointer-driven lists just see the moves.
@@ -315,6 +377,7 @@ public sealed class CdpPage(CdpConnection cdp)
             }
 
             await Mouse("mouseReleased", end.X, end.Y, "left", 1);
+            await PointAsync(end.X, end.Y, click: false);
         }
         finally
         {
@@ -433,30 +496,115 @@ public sealed class CdpPage(CdpConnection cdp)
         await Cdp.SendAsync("DOM.setFileInputFiles", new { files, objectId = objectId.GetString() });
     }
 
-    /// <summary>A screenshot of the viewport, the whole page, or one element.</summary>
-    public async Task<byte[]> ScreenshotAsync(bool fullPage = false, string? target = null, bool jpeg = false)
+    /// <summary>A screenshot and how it maps to the page: <see cref="CssPerPixel"/> CSS pixels per image pixel.</summary>
+    public sealed record Shot(byte[] Bytes, int Width, int Height, double CssPerPixel, bool Cut)
     {
-        object? clip = null;
-        if (target is { Length: > 0 })
+        public McpContent ToContent() => McpContent.FromImage(Bytes, ScreenImage.JpegMime);
+    }
+
+    /// <summary>The last viewport screenshot's CSS pixels per image pixel; null before the first one.</summary>
+    public double? ViewportCssPerPixel { get; private set; }
+
+    /// <summary>Full-page pictures stop at this height: taller ones are refused by the model.</summary>
+    private const int MaxFullPageHeight = 8000;
+
+    /// <summary>
+    /// A JPEG of the viewport, the whole page, one element, or a region (document CSS pixels), shrunk inside
+    /// Chromium (clip.scale) to fit <paramref name="maxEdge"/>; a full page fits its width and is cut at
+    /// <see cref="MaxFullPageHeight"/>. The virtual mouse is hidden while it is taken.
+    /// </summary>
+    public async Task<Shot> CaptureAsync(bool fullPage = false, string? target = null, (double X, double Y, double W, double H)? region = null, int maxEdge = ScreenImage.MaxEdge)
+    {
+        var metrics = await Cdp.SendAsync("Page.getLayoutMetrics");
+        var vv = metrics.TryGetProperty("cssVisualViewport", out var css) ? css : metrics.GetProperty("visualViewport");
+        double pageX = vv.GetProperty("pageX").GetDouble(), pageY = vv.GetProperty("pageY").GetDouble();
+        double vw = vv.GetProperty("clientWidth").GetDouble(), vh = vv.GetProperty("clientHeight").GetDouble();
+        var dpr = await EvaluateAsync("devicePixelRatio") is { ValueKind: JsonValueKind.Number } d && d.GetDouble() > 0 ? d.GetDouble() : 1;
+
+        double x = pageX, y = pageY, w = vw, h = vh;
+        var viewport = false;
+        if (region is { } r)
+        {
+            (x, y, w, h) = r;
+        }
+        else if (target is { Length: > 0 })
         {
             await CentreAsync(target, enabled: false);
             var box = await OnElementAsync(target, "const r = el.getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height };");
-            clip = new { x = box.GetProperty("x").GetDouble(), y = box.GetProperty("y").GetDouble(), width = box.GetProperty("width").GetDouble(), height = box.GetProperty("height").GetDouble(), scale = 1 };
+            (x, y, w, h) = (box.GetProperty("x").GetDouble(), box.GetProperty("y").GetDouble(), box.GetProperty("width").GetDouble(), box.GetProperty("height").GetDouble());
         }
         else if (fullPage)
         {
-            var metrics = await Cdp.SendAsync("Page.getLayoutMetrics");
-            var size = metrics.TryGetProperty("cssContentSize", out var css) ? css : metrics.GetProperty("contentSize");
-            clip = new { x = 0, y = 0, width = Math.Ceiling(size.GetProperty("width").GetDouble()), height = Math.Ceiling(size.GetProperty("height").GetDouble()), scale = 1 };
+            var size = metrics.TryGetProperty("cssContentSize", out var content) ? content : metrics.GetProperty("contentSize");
+            (x, y, w, h) = (0, 0, Math.Ceiling(size.GetProperty("width").GetDouble()), Math.Ceiling(size.GetProperty("height").GetDouble()));
+        }
+        else
+        {
+            viewport = true;
         }
 
-        var shot = await Cdp.SendAsync("Page.captureScreenshot", new
+        if (w < 1 || h < 1) throw new McpToolException("Nothing to capture: the area is empty.");
+
+        var scale = Math.Min(1, maxEdge / ((fullPage && target is null && region is null ? w : Math.Max(w, h)) * dpr));
+        var cut = false;
+        if (h * dpr * scale > MaxFullPageHeight)
         {
-            format = jpeg ? "jpeg" : "png",
-            quality = jpeg ? 75 : (int?)null,
-            clip,
-            captureBeyondViewport = clip is not null,
-        }, TimeSpan.FromSeconds(60));
-        return Convert.FromBase64String(shot.GetProperty("data").GetString() ?? "");
+            h = Math.Floor(MaxFullPageHeight / (dpr * scale));
+            cut = true;
+        }
+
+        var hidden = false;
+        try
+        {
+            hidden = await EvaluateAsync(VirtualCursor.HideForCapture) is { ValueKind: JsonValueKind.True };
+        }
+        catch (McpToolException)
+        {
+        }
+
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                var shot = await Cdp.SendAsync("Page.captureScreenshot", new
+                {
+                    format = "jpeg",
+                    quality = (int)ScreenImage.JpegQuality,
+                    clip = new { x, y, width = w, height = h, scale },
+                    captureBeyondViewport = !viewport,
+                }, TimeSpan.FromSeconds(60));
+                var bytes = Convert.FromBase64String(shot.GetProperty("data").GetString() ?? "");
+                if (ScreenImage.IsValid(bytes) && ScreenImage.TryGetSize(bytes, out var iw, out var ih))
+                {
+                    // Chromium's own scaling can land a few pixels off; a picture still too big is shrunk here.
+                    if ((iw > maxEdge * 1.02 || (!fullPage && ih > maxEdge * 1.02)) && OperatingSystem.IsWindows())
+                    {
+                        var shrunk = ScreenImage.Shrink(bytes, ScreenImage.ScaleFor(iw, fullPage ? 1 : ih, maxEdge));
+                        (bytes, iw, ih) = (shrunk.Bytes, shrunk.Width, shrunk.Height);
+                    }
+
+                    var result = new Shot(bytes, iw, ih, w / iw, cut);
+                    if (viewport) ViewportCssPerPixel = result.CssPerPixel;
+                    return result;
+                }
+
+                if (attempt >= 1) throw new McpToolException("The browser returned a broken screenshot twice. Try again, or reload the page.");
+                await Task.Delay(300);
+            }
+        }
+        finally
+        {
+            if (hidden)
+            {
+                try { await EvaluateAsync(VirtualCursor.ShowAfterCapture); } catch (McpToolException) { }
+            }
+        }
+    }
+
+    /// <summary>A point given in pixels of the last viewport screenshot, as viewport CSS pixels.</summary>
+    public (double X, double Y) FromScreenshot(int x, int y)
+    {
+        var factor = ViewportCssPerPixel ?? throw new McpToolException("Take a browser_screenshot (of the viewport, not fullPage) first; positions are measured on it.");
+        return (x * factor, y * factor);
     }
 }

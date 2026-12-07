@@ -48,6 +48,66 @@ internal static class Native
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point { public int X, Y; }
+
+    public const uint GaRoot = 2;
+    public const int SwMinimize = 6, SwMaximize = 3, SwRestore = 9;
+    public const uint WmClose = 0x0010;
+    public const uint SwpNoSize = 0x0001, SwpNoMove = 0x0002, SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010;
+    public const uint WdaExcludeFromCapture = 0x11;
+
+    [DllImport("user32.dll")] public static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] public static extern nint GetAncestor(nint hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool PostMessage(nint hwnd, uint msg, nint wParam, nint lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(nint hwnd);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(nint hwnd, uint affinity);
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenElevation = 20;
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern nint OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(nint handle);
+    [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(nint process, uint access, out nint token);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(nint token, int cls, out int info, int length, out int returned);
+
+    /// <summary>
+    /// Whether the process runs elevated (as administrator); null when it cannot be told. A process this
+    /// one may not even query is treated as elevated: that is what blocks the query in practice.
+    /// </summary>
+    public static bool? IsElevated(uint pid)
+    {
+        var process = pid == (uint)Environment.ProcessId ? GetCurrentProcess() : OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (process == 0) return Marshal.GetLastWin32Error() == 5 ? true : null; // ERROR_ACCESS_DENIED
+        try
+        {
+            if (!OpenProcessToken(process, TokenQuery, out var token)) return Marshal.GetLastWin32Error() == 5 ? true : null;
+            try
+            {
+                return GetTokenInformation(token, TokenElevation, out var elevated, sizeof(int), out _) ? elevated != 0 : null;
+            }
+            finally
+            {
+                CloseHandle(token);
+            }
+        }
+        finally
+        {
+            if (pid != (uint)Environment.ProcessId) CloseHandle(process);
+        }
+    }
+
+    /// <summary>The top-level window under a screen point.</summary>
+    public static nint TopWindowAt(int x, int y)
+    {
+        var hwnd = WindowFromPoint(new Point { X = x, Y = y });
+        return hwnd == 0 ? 0 : GetAncestor(hwnd, GaRoot);
+    }
+
     public static string WindowTitle(nint hwnd)
     {
         var len = GetWindowTextLength(hwnd);
