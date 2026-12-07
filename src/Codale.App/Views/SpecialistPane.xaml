@@ -108,9 +108,7 @@
             </StackPanel>
         </ScrollViewer>
 
-        <ScrollViewer Grid.Row="2" MaxHeight="340" Margin="12,0,12,16"
-                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-            <views:SpecialistActions />
-        </ScrollViewer>
+        <!--  Sized to the pane in code; the questions scroll inside, the buttons stay pinned.  -->
+        <views:SpecialistActions x:Name="Actions" Grid.Row="2" MaxHeight="560" Margin="12,0,12,16" />
     </Grid>
 </UserControl>

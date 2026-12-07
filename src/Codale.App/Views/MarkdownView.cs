@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 
+using Windows.Foundation;
 using Windows.Storage.Streams;
 using Windows.UI;
 
@@ -28,6 +29,11 @@ namespace Codale.App.Views;
 public sealed class MarkdownView : StackPanel
 {
     private static readonly FontFamily CodeFont = new("Cascadia Mono, Consolas");
+
+    /// <summary>Document style: Windows 11's reading face for body text, its display cut for headings.</summary>
+    private static readonly FontFamily DocumentFont = new("Segoe UI Variable Text, Segoe UI");
+
+    private static readonly FontFamily DocumentHeadingFont = new("Segoe UI Variable Display, Segoe UI");
 
     /// <summary>Largest accepted data: URI payload, base64 characters; a screenshot fits,
     /// a paste that would wedge the stream does not.</summary>
@@ -74,7 +80,7 @@ public sealed class MarkdownView : StackPanel
         };
     }
 
-    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
+    protected override Size MeasureOverride(Size availableSize)
     {
         // A recycled row must have its real height on its first measure. Waiting for
         // Loaded first measures an empty row, then moves the viewport when text appears.
@@ -130,6 +136,26 @@ public sealed class MarkdownView : StackPanel
         get => (string?)GetValue(BasePathProperty);
         set => SetValue(BasePathProperty, value);
     }
+
+    public static readonly DependencyProperty DocumentStyleProperty = DependencyProperty.Register(
+        nameof(DocumentStyle),
+        typeof(bool),
+        typeof(MarkdownView),
+        new PropertyMetadata(false, OnMarkdownChanged));
+
+    /// <summary>
+    /// Renders as a document rather than a chat reply: a reading font, neutral headings with
+    /// rules under the top two levels, paragraph spacing and roomier code blocks. Chat keeps
+    /// the compact, colour-coded look; the editor's Preview turns this on.
+    /// </summary>
+    public bool DocumentStyle
+    {
+        get => (bool)GetValue(DocumentStyleProperty);
+        set => SetValue(DocumentStyleProperty, value);
+    }
+
+    /// <summary>Space between document blocks, scaled with the text.</summary>
+    private double BlockGap(double size) => DocumentStyle ? Math.Round(size * 0.9) : 2;
 
     /// <summary>
     /// The host shows its own menu on right-click (e.g. the plan tab's annotations), so
@@ -244,12 +270,21 @@ public sealed class MarkdownView : StackPanel
                     break;
 
                 case MarkdownBlock.Paragraph paragraph:
-                    AddWithImages(into, paragraph.Content, content => Prose(content, size, (0, 0, 0, 2)));
+                    AddWithImages(into, paragraph.Content, content => Prose(content, size, (0, 0, 0, (int)BlockGap(size))));
                     break;
 
                 case MarkdownBlock.ListItem item:
-                    into.Add(ListRow(item, size));
-                    break;
+                    {
+                        var row = ListRow(item, size);
+                        if (DocumentStyle && (index + 1 >= blocks.Count || blocks[index + 1] is not MarkdownBlock.ListItem))
+                        {
+                            var m = row.Margin;
+                            row.Margin = new Thickness(m.Left, m.Top, m.Right, BlockGap(size));
+                        }
+
+                        into.Add(row);
+                        break;
+                    }
 
                 case MarkdownBlock.CodeBlock code:
                     into.Add(CodeFence(code, size));
@@ -267,7 +302,7 @@ public sealed class MarkdownView : StackPanel
                     into.Add(new Rectangle
                     {
                         Height = 1,
-                        Margin = new Thickness(2, 3, 2, 3),
+                        Margin = DocumentStyle ? new Thickness(0, size * 0.6, 0, size * 1.4) : new Thickness(2, 3, 2, 3),
                         Fill = ThemeBrush("DividerStrokeColorDefaultBrush", 0x50, 0x55, 0x60),
                     });
                     break;
@@ -408,8 +443,13 @@ public sealed class MarkdownView : StackPanel
         return new ToolTip { Content = panel };
     }
 
-    private TextBlock Heading(MarkdownBlock.Heading heading, double size, bool topBlock)
+    private FrameworkElement Heading(MarkdownBlock.Heading heading, double size, bool topBlock)
     {
+        if (DocumentStyle)
+        {
+            return DocumentHeading(heading, size, topBlock);
+        }
+
         var text = Prose(heading.Content, HeadingSize(heading.Level, size), (0, topBlock ? 0 : 8, 0, 2));
         text.FontWeight = FontWeights.Bold;
         text.Foreground = heading.Level switch
@@ -419,6 +459,45 @@ public sealed class MarkdownView : StackPanel
             _ => ThemeBrush("MdHeading3Brush", 0x6E, 0xDD, 0xC8),
         };
         return text;
+    }
+
+    /// <summary>
+    /// A document heading: neutral colour, a clear size ladder, more space above than
+    /// below so it binds to the text it introduces, and a hairline under the top two levels.
+    /// </summary>
+    private FrameworkElement DocumentHeading(MarkdownBlock.Heading heading, double size, bool topBlock)
+    {
+        var headingSize = heading.Level switch
+        {
+            1 => Math.Round(size * 2.0),
+            2 => Math.Round(size * 1.5),
+            3 => Math.Round(size * 1.25),
+            4 => Math.Round(size * 1.1),
+            _ => size,
+        };
+        var above = topBlock ? 0 : heading.Level <= 2 ? size * 1.6 : size * 1.2;
+        var text = Prose(heading.Content, headingSize, (0, 0, 0, 0));
+        text.FontFamily = heading.Level <= 3 ? DocumentHeadingFont : DocumentFont;
+        text.FontWeight = FontWeights.SemiBold;
+        text.LineHeight = Math.Round(headingSize * 1.3);
+        text.Foreground = heading.Level >= 5
+            ? ThemeBrush("TextFillColorSecondaryBrush", 0xA0, 0xA6, 0xB0)
+            : ThemeBrush("MdStrongBrush", 0xFF, 0xFF, 0xFF);
+
+        if (heading.Level > 2)
+        {
+            text.Margin = new Thickness(0, above, 0, size * 0.5);
+            return text;
+        }
+
+        return new Border
+        {
+            Margin = new Thickness(0, above, 0, size * 0.75),
+            Padding = new Thickness(0, 0, 0, size * 0.35),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            BorderBrush = ThemeBrush("DividerStrokeColorDefaultBrush", 0x50, 0x55, 0x60),
+            Child = text,
+        };
     }
 
     private double HeadingSize(int level, double size) => level switch
@@ -438,8 +517,13 @@ public sealed class MarkdownView : StackPanel
             Foreground = ThemeBrush("MdBodyBrush", 0xD4, 0xD7, 0xDF),
             Margin = new Thickness(margin.L, margin.T, margin.R, margin.B),
         };
+        if (DocumentStyle)
+        {
+            text.FontFamily = DocumentFont;
+            text.LineHeight = Math.Round(size * 1.65);
+        }
         // Roomier leading for the large reading size; chat's compact size keeps its default.
-        if (size >= 15)
+        else if (size >= 15)
         {
             text.LineHeight = size * 1.55;
         }
@@ -512,7 +596,12 @@ public sealed class MarkdownView : StackPanel
 
         // The star column gives wrapped lines a hanging indent: they return under the
         // text, not under the marker. Numbers right-align so 9. and 10. stay flush.
-        var row = new Grid { Margin = new Thickness(item.Depth * 14, 0, 0, 2), ColumnSpacing = 6 };
+        var document = DocumentStyle;
+        var row = new Grid
+        {
+            Margin = document ? new Thickness(4 + item.Depth * 22, 0, 0, Math.Round(size * 0.3)) : new Thickness(item.Depth * 14, 0, 0, 2),
+            ColumnSpacing = document ? 10 : 6,
+        };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -525,6 +614,20 @@ public sealed class MarkdownView : StackPanel
             Foreground = ThemeBrush("MdBulletBrush", 0x8B, 0x97, 0xF8),
             FontWeight = FontWeights.SemiBold,
         };
+        if (document)
+        {
+            // Same face and leading as the text, so the marker sits on the first line's baseline.
+            bullet.FontFamily = DocumentFont;
+            bullet.LineHeight = Math.Round(size * 1.65);
+            bullet.MinWidth = numbered ? 20 : 12;
+            bullet.FontWeight = numbered ? FontWeights.Normal : FontWeights.Bold;
+            bullet.Foreground = ThemeBrush("TextFillColorSecondaryBrush", 0xA0, 0xA6, 0xB0);
+            if (!numbered)
+            {
+                bullet.Text = item.Depth switch { 0 => "\u2022", 1 => "\u25E6", _ => "\u25AA" };
+            }
+        }
+
         Grid.SetColumn(bullet, 0);
 
         var content = Prose(item.Content, size, (0, 0, 0, 0));
@@ -605,39 +708,47 @@ public sealed class MarkdownView : StackPanel
         content.Children.Add(copy);
 
         text.Foreground = new SolidColorBrush(Controls.Editing.CodePalette.EditorColor("editor.foreground", ((SolidColorBrush)ThemeBrush("MdBodyBrush", 0xD4, 0xD7, 0xDF)).Color, light));
+        if (DocumentStyle)
+        {
+            text.FontSize = Math.Round(size * 0.87 * 2) / 2;
+            text.LineHeight = Math.Round(text.FontSize * 1.55);
+        }
+
         return new Border
         {
             Background = new SolidColorBrush(Controls.Editing.CodePalette.EditorColor("editor.background", ((SolidColorBrush)ThemeBrush("SubtleFillColorSecondaryBrush", 0x2B, 0x2F, 0x38)).Color, light)),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(8, 6, 8, 6),
-            Margin = new Thickness(0, 2, 0, 2),
+            BorderBrush = DocumentStyle ? ThemeBrush("CardStrokeColorDefaultBrush", 0x30, 0x34, 0x3C) : null,
+            BorderThickness = DocumentStyle ? new Thickness(1) : new Thickness(0),
+            CornerRadius = new CornerRadius(DocumentStyle ? 6 : 4),
+            Padding = DocumentStyle ? new Thickness(16, 12, 10, 12) : new Thickness(8, 6, 8, 6),
+            Margin = DocumentStyle ? new Thickness(0, 2, 0, BlockGap(size)) : new Thickness(0, 2, 0, 2),
             Child = content,
         };
     }
 
-    /// <summary>A grid of bordered cells; the header row is bold on a subtle fill.
-    /// Columns size to content, the last one takes the remaining width and wraps.</summary>
+    /// <summary>
+    /// A grid of bordered cells; the header row is bold on a subtle fill. Columns size
+    /// the way a browser's auto table layout does (see <see cref="TableViewport"/>).
+    /// </summary>
     private Border TableGrid(MarkdownBlock.Table table, double size)
     {
         var line = ThemeBrush("DividerStrokeColorDefaultBrush", 0x50, 0x55, 0x60);
         var grid = new Grid();
         var columns = table.Alignments.Count;
+        var cells = new List<TableCell>();
 
         for (var c = 0; c < columns; c++)
         {
-            grid.ColumnDefinitions.Add(new ColumnDefinition
-            {
-                Width = c == columns - 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto,
-            });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
         }
 
-        void AddRow(IReadOnlyList<IReadOnlyList<MarkdownInline>> cells, int row, bool header)
+        void AddRow(IReadOnlyList<IReadOnlyList<MarkdownInline>> row, int index, bool header)
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             for (var c = 0; c < columns; c++)
             {
-                var text = Prose(cells[c], size, (0, 0, 0, 0));
+                var text = Prose(row[c], size, (0, 0, 0, 0));
                 text.TextAlignment = table.Alignments[c] switch
                 {
                     TableAlignment.Center => TextAlignment.Center,
@@ -653,15 +764,17 @@ public sealed class MarkdownView : StackPanel
                 var cell = new Border
                 {
                     BorderBrush = line,
-                    BorderThickness = new Thickness(c == 0 ? 0 : 1, row == 0 ? 0 : 1, 0, 0),
-                    Padding = new Thickness(8, 4, 8, 4),
-                    Background = header ? ThemeBrush("SubtleFillColorSecondaryBrush", 0x2B, 0x2F, 0x38) : null,
-                    MaxWidth = c == columns - 1 ? double.PositiveInfinity : 320,
+                    BorderThickness = new Thickness(c == 0 ? 0 : 1, index == 0 ? 0 : 1, 0, 0),
+                    Padding = new Thickness(10, 5, 10, 5),
+                    Background = header
+                        ? ThemeBrush("SubtleFillColorSecondaryBrush", 0x2B, 0x2F, 0x38)
+                        : index % 2 == 0 ? ThemeBrush("SubtleFillColorTertiaryBrush", 0x24, 0x27, 0x2E) : null,
                     Child = text,
                 };
-                Grid.SetRow(cell, row);
+                Grid.SetRow(cell, index);
                 Grid.SetColumn(cell, c);
                 grid.Children.Add(cell);
+                cells.Add(new TableCell(cell, text, c, Words(row[c]), header));
             }
         }
 
@@ -677,16 +790,195 @@ public sealed class MarkdownView : StackPanel
             BorderBrush = line,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(0, 2, 0, 4),
+            Margin = DocumentStyle ? new Thickness(0, 2, 0, BlockGap(size)) : new Thickness(0, 4, 0, 6),
             HorizontalAlignment = HorizontalAlignment.Left,
-            Child = grid,
+            Child = new TableViewport(grid, cells, size),
         };
+    }
+
+    /// <summary>A cell and the unbreakable words its text holds, for column sizing.</summary>
+    private sealed record TableCell(Border Cell, TextBlock Text, int Column, IReadOnlyList<(string Word, bool Code)> Words, bool Header);
+
+    /// <summary>The cell's text split on whitespace; code spans keep their monospace flag.</summary>
+    private static List<(string Word, bool Code)> Words(IReadOnlyList<MarkdownInline> content)
+    {
+        var words = new List<(string, bool)>();
+
+        void Walk(IReadOnlyList<MarkdownInline> inlines)
+        {
+            foreach (var inline in inlines)
+            {
+                switch (inline)
+                {
+                    case MarkdownInline.Text text:
+                        Split(text.Value, code: false);
+                        break;
+                    case MarkdownInline.CodeSpan code:
+                        Split(code.Value, code: true);
+                        break;
+                    case MarkdownInline.Emphasis emphasis:
+                        Walk(emphasis.Content);
+                        break;
+                    case MarkdownInline.Strike strike:
+                        Walk(strike.Content);
+                        break;
+                    case MarkdownInline.Link link:
+                        Walk(link.Content);
+                        break;
+                    case MarkdownInline.Image image:
+                        Walk(image.Content);
+                        break;
+                }
+            }
+        }
+
+        void Split(string value, bool code)
+        {
+            foreach (var word in value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                words.Add((word, code));
+            }
+        }
+
+        Walk(content);
+        return words;
+    }
+
+    /// <summary>
+    /// Lays a table's columns out like CSS auto table layout. Each column has a minimum
+    /// (its longest word, so words never split mid-way unless one is huge) and a
+    /// preferred width (its widest cell on one line). When the preferred widths fit,
+    /// columns get them; otherwise the spare room above the minimums is shared in
+    /// proportion to how much each column wants, so a long-text column wraps first and
+    /// a short one keeps its words whole. Below the minimums the table scrolls sideways.
+    /// </summary>
+    private sealed class TableViewport : Grid
+    {
+        private readonly Grid _table;
+        private readonly IReadOnlyList<TableCell> _cells;
+        private readonly double _fontSize;
+        private double[]? _minimum;
+        private double[]? _preferred;
+        private double _lastWidth = double.NaN;
+
+        public TableViewport(Grid table, IReadOnlyList<TableCell> cells, double fontSize)
+        {
+            _table = table;
+            _cells = cells;
+            _fontSize = fontSize;
+            var scroller = new ScrollViewer
+            {
+                Content = table,
+                HorizontalScrollMode = ScrollMode.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollMode = ScrollMode.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                ZoomMode = ZoomMode.Disabled,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(scroller, "Markdown table");
+            Children.Add(scroller);
+        }
+
+        private void MeasureColumns()
+        {
+            var count = _table.ColumnDefinitions.Count;
+            var minimum = new double[count];
+            var preferred = new double[count];
+            var unbounded = new Size(double.PositiveInfinity, double.PositiveInfinity);
+
+            // Long URLs and paths may break rather than force a huge column; every column
+            // keeps room for a few characters so it never collapses to a sliver.
+            var wordCap = _fontSize * 18;
+            var floor = _fontSize * 3;
+            var probe = new TextBlock { FontSize = _fontSize, TextWrapping = TextWrapping.NoWrap };
+
+            foreach (var entry in _cells)
+            {
+                entry.Cell.Measure(unbounded);
+                var chrome = entry.Cell.DesiredSize.Width - entry.Text.DesiredSize.Width;
+                var natural = Math.Ceiling(entry.Cell.DesiredSize.Width) + 1;
+                preferred[entry.Column] = Math.Max(preferred[entry.Column], natural);
+
+                var longest = 0.0;
+                foreach (var (word, code) in entry.Words.OrderByDescending(w => w.Word.Length).Take(4))
+                {
+                    probe.Text = word;
+                    probe.FontFamily = code ? CodeFont : entry.Text.FontFamily;
+                    probe.FontSize = code ? _fontSize - 0.5 : _fontSize;
+                    probe.FontWeight = entry.Header ? FontWeights.SemiBold : FontWeights.Normal;
+                    probe.Measure(unbounded);
+                    longest = Math.Max(longest, probe.DesiredSize.Width);
+                }
+
+                var least = Math.Ceiling(Math.Max(Math.Min(longest, wordCap), floor) + chrome) + 1;
+                minimum[entry.Column] = Math.Max(minimum[entry.Column], Math.Min(least, natural));
+            }
+
+            for (var c = 0; c < count; c++)
+            {
+                preferred[c] = Math.Max(preferred[c], minimum[c]);
+            }
+
+            _minimum = minimum;
+            _preferred = preferred;
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            if (_minimum is null || _preferred is null)
+            {
+                MeasureColumns();
+            }
+
+            var (minimum, preferred) = (_minimum!, _preferred!);
+            var width = availableSize.Width;
+            if (width != _lastWidth)
+            {
+                _lastWidth = width;
+                var minimumTotal = minimum.Sum();
+                var preferredTotal = preferred.Sum();
+                var fraction = preferredTotal <= minimumTotal
+                    ? 1
+                    : Math.Clamp((width - minimumTotal) / (preferredTotal - minimumTotal), 0, 1);
+
+                for (var c = 0; c < minimum.Length; c++)
+                {
+                    var column = minimum[c] + Math.Floor((preferred[c] - minimum[c]) * fraction);
+                    var definition = _table.ColumnDefinitions[c];
+                    if (!definition.Width.IsAbsolute || definition.Width.Value != column)
+                    {
+                        definition.Width = new GridLength(column);
+                    }
+                }
+            }
+
+            return base.MeasureOverride(availableSize);
+        }
     }
 
     private Border Quoted(MarkdownBlock.Quote quote, double size)
     {
-        var inner = new StackPanel { Opacity = 0.85 };
+        var inner = new StackPanel { Opacity = DocumentStyle ? 0.72 : 0.85 };
         RenderBlocks(inner.Children, quote.Content, size, topBlock: true);
+        if (DocumentStyle)
+        {
+            // The last paragraph's own gap would pad the bar's bottom; the quote supplies it instead.
+            if (inner.Children.Count > 0 && inner.Children[^1] is FrameworkElement last)
+            {
+                var m = last.Margin;
+                last.Margin = new Thickness(m.Left, m.Top, m.Right, 0);
+            }
+
+            return new Border
+            {
+                BorderThickness = new Thickness(3, 0, 0, 0),
+                BorderBrush = ThemeBrush("DividerStrokeColorDefaultBrush", 0x50, 0x55, 0x60),
+                Padding = new Thickness(16, 2, 0, 2),
+                Margin = new Thickness(0, 0, 0, BlockGap(size)),
+                Child = inner,
+            };
+        }
+
         return new Border
         {
             BorderThickness = new Thickness(2, 0, 0, 0),
@@ -733,7 +1025,7 @@ public sealed class MarkdownView : StackPanel
                         var span = new Span();
                         if (emphasis.Strong)
                         {
-                            span.FontWeight = FontWeights.Bold;
+                            span.FontWeight = DocumentStyle ? FontWeights.SemiBold : FontWeights.Bold;
                             span.Foreground = ThemeBrush("MdStrongBrush", 0xFF, 0xFF, 0xFF);
                         }
                         else
@@ -871,8 +1163,8 @@ public sealed class MarkdownView : StackPanel
         {
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Left,
-            MaxHeight = 320,
-            Margin = new Thickness(0, 2, 0, 4),
+            MaxHeight = DocumentStyle ? 560 : 320,
+            Margin = DocumentStyle ? new Thickness(0, 4, 0, BlockGap(BaseFontSize)) : new Thickness(0, 2, 0, 4),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(frame, MarkdownLinks.InlineText(image.Content));
 

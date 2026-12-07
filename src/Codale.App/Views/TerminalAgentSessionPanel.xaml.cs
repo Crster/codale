@@ -664,30 +664,12 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
 
     // ---- Detail flyouts --------------------------------------------------------------------
 
-    private readonly Dictionary<FlyoutBase, (FrameworkElement Anchor, object Content)> _flyoutToolTips = [];
+    private readonly RailFlyoutState _railFlyouts = new();
 
-    /// <summary>Removes a rail button's tooltip while its flyout is open, so it does not cover the flyout.</summary>
-    private void OnDetailFlyoutOpening(object sender, object e)
-    {
-        if (sender is FlyoutBase { Target: { } anchor } flyout && ToolTipService.GetToolTip(anchor) is { } content)
-        {
-            if (content is ToolTip tip)
-            {
-                tip.IsOpen = false;
-            }
+    /// <summary>Marks the rail button as open and drops its tooltip, which would cover the flyout.</summary>
+    private void OnDetailFlyoutOpening(object sender, object e) => _railFlyouts.Opening(sender);
 
-            _flyoutToolTips[flyout] = (anchor, content);
-            ToolTipService.SetToolTip(anchor, null);
-        }
-    }
-
-    private void OnDetailFlyoutClosed(object sender, object e)
-    {
-        if (sender is FlyoutBase flyout && _flyoutToolTips.Remove(flyout, out var tooltip))
-        {
-            ToolTipService.SetToolTip(tooltip.Anchor, tooltip.Content);
-        }
-    }
+    private void OnDetailFlyoutClosed(object sender, object e) => _railFlyouts.Closed(sender);
 
     private void HideDetails()
     {

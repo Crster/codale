@@ -311,28 +311,30 @@
                                 Text="{x:Bind Approval.StepText, Mode=OneWay}"
                                 Visibility="{x:Bind Approval.HasManyQuestions, Mode=OneWay}" />
                         </Grid>
-                        <TextBlock
-                            AutomationProperties.HeadingLevel="Level2"
-                            FontSize="{x:Bind S14, Mode=OneWay}"
-                            FontWeight="SemiBold"
-                            MaxLines="3"
-                            Text="{x:Bind Approval.CurrentQuestion.Text, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="Wrap"
-                            ToolTipService.ToolTip="{x:Bind Approval.CurrentQuestion.Text, Mode=OneWay}" />
                     </StackPanel>
+                    <!--  The question reads in full, not cut at three lines; it scrolls with
+                          its options while the hint above and the buttons below stay put.  -->
                     <ScrollViewer
                         Grid.Row="1"
                         AutomationProperties.Name="Answer options"
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalScrollMode="Disabled"
                         VerticalScrollBarVisibility="Auto">
-                        <ContentControl
-                            HorizontalContentAlignment="Stretch"
-                            Content="{x:Bind Approval.CurrentQuestion, Mode=OneWay}"
-                            ContentTemplate="{StaticResource QuestionTemplate}"
-                            IsTabStop="False"
-                            Loaded="OnQuestionOptionsLoaded" />
+                        <StackPanel Spacing="8">
+                            <TextBlock
+                                AutomationProperties.HeadingLevel="Level2"
+                                FontSize="{x:Bind S14, Mode=OneWay}"
+                                FontWeight="SemiBold"
+                                IsTextSelectionEnabled="True"
+                                Text="{x:Bind Approval.CurrentQuestion.Text, Mode=OneWay}"
+                                TextWrapping="Wrap" />
+                            <ContentControl
+                                HorizontalContentAlignment="Stretch"
+                                Content="{x:Bind Approval.CurrentQuestion, Mode=OneWay}"
+                                ContentTemplate="{StaticResource QuestionTemplate}"
+                                IsTabStop="False"
+                                Loaded="OnQuestionOptionsLoaded" />
+                        </StackPanel>
                     </ScrollViewer>
                     <Grid Grid.Row="2" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
@@ -2214,7 +2216,7 @@
             </Border>
             <ContentControl
                 x:Name="StatusQuestionHost"
-                MaxHeight="400"
+                MaxHeight="640"
                 Margin="0,4,0,0"
                 HorizontalContentAlignment="Stretch"
                 Content="{x:Bind ViewModel.PendingQuestion, Mode=OneWay}"
@@ -2223,13 +2225,15 @@
                 Visibility="{x:Bind ViewModel.HasPendingQuestion, Mode=OneWay}" />
             <ScrollViewer
                 x:Name="StatusInteractionScroller"
-                MaxHeight="280"
+                MaxHeight="480"
                 Margin="0,4,0,0"
                 HorizontalScrollBarVisibility="Disabled"
                 HorizontalScrollMode="Disabled"
                 VerticalScrollBarVisibility="Auto"
                 Visibility="{x:Bind ViewModel.HasStatusInteractions, Mode=OneWay}">
-                <StackPanel Spacing="6">
+                <!--  A diff awaiting approval is shortened in code to fit this area, so the
+                      Allow / Deny bar under it is never pushed out of sight.  -->
+                <StackPanel x:Name="StatusInteractionPanel" Spacing="6" SizeChanged="OnStatusInteractionPanelSizeChanged">
                     <Border
                         Padding="12,6,8,6"
                         Background="{ThemeResource SubtleFillColorSecondaryBrush}"

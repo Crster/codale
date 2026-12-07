@@ -15,6 +15,9 @@ public sealed partial class SpecialistPane : UserControl
     {
         InitializeComponent();
         DataContext = specialist;
+        // Questions and plan actions may take most of the pane; the conversation above
+        // keeps the rest and scrolls.
+        SizeChanged += (_, e) => Actions.MaxHeight = Math.Max(200, e.NewSize.Height * 0.7);
         Loaded += (_, _) =>
         {
             specialist.Messages.CollectionChanged += OnMessagesChanged;

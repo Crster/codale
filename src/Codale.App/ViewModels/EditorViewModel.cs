@@ -329,6 +329,18 @@ with(StringComparer.OrdinalIgnoreCase),         ".png", ".jpg", ".jpeg", ".gif",
                 return;
             }
 
+            // A binary with an unknown extension is told apart by its first few KB, so a large
+            // one opens in the hex viewer at once instead of being read and decoded whole
+            // (or refused as too large to edit).
+            if (await SniffBinaryAsync(path))
+            {
+                Message = null;
+                HasFile = true;
+                CanEdit = false;
+                IsBinary = true;
+                return;
+            }
+
             if (info.Length > MaxEditBytes)
             {
                 LoadErrorTitle = "File is too large";
@@ -572,6 +584,25 @@ with(StringComparer.OrdinalIgnoreCase),         ".png", ".jpg", ".jpeg", ".gif",
     }
 
     /// <summary>A NUL byte in the first chunk is the usual heuristic for "not text".</summary>
+    /// <summary>Decodes only the head of the file and applies the same test the full load does.</summary>
+    private static async Task<bool> SniffBinaryAsync(string path)
+    {
+        var head = new byte[8192];
+        int read;
+        await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, useAsync: true))
+        {
+            read = await stream.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false);
+        }
+
+        if (read == 0)
+        {
+            return false;
+        }
+
+        var (text, _) = TextFileCodec.Decode(head.AsSpan(0, read));
+        return LooksBinary(text);
+    }
+
     private static bool LooksBinary(string text)
     {
         var limit = Math.Min(text.Length, 8000);

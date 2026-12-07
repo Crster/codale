@@ -168,8 +168,9 @@ public sealed partial class ChatTab : UserControl
         ComposerBorder.SizeChanged += (_, _) => PlaceSuggestions();
         SizeChanged += (_, e) =>
         {
-            StatusInteractionScroller.MaxHeight = Math.Min(280, e.NewSize.Height * 0.4);
-            StatusQuestionHost.MaxHeight = Math.Min(400, e.NewSize.Height * 0.48);
+            StatusInteractionScroller.MaxHeight = Math.Min(480, e.NewSize.Height * 0.55);
+            StatusQuestionHost.MaxHeight = Math.Min(720, e.NewSize.Height * 0.7);
+            FitStatusDiffs();
         };
         DraftEditor.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -1818,6 +1819,47 @@ public sealed partial class ChatTab : UserControl
     {
         _suggestArmed = false;
         SuggestPopup.IsOpen = false;
+    }
+
+    // Room the approval card needs around its diff: the tool header, the "Open in diff
+    // tab" link, the Allow / Deny bar and the spacing between them.
+    private const double StatusDiffChrome = 150;
+    private const double StatusDiffMin = 96;
+
+    private void OnStatusInteractionPanelSizeChanged(object sender, SizeChangedEventArgs e) => FitStatusDiffs();
+
+    /// <summary>
+    /// Caps every scroller nested in the pending-approval area (the diff preview) so
+    /// the whole card, its buttons included, fits the area without scrolling it.
+    /// </summary>
+    private void FitStatusDiffs()
+    {
+        var budget = Math.Max(StatusDiffMin, StatusInteractionScroller.MaxHeight - StatusDiffChrome);
+        foreach (var scroller in DescendantScrollers(StatusInteractionPanel))
+        {
+            if (Math.Abs(scroller.MaxHeight - budget) > 0.5)
+            {
+                scroller.MaxHeight = budget;
+            }
+        }
+    }
+
+    private static IEnumerable<ScrollViewer> DescendantScrollers(DependencyObject parent)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is ScrollViewer scroller)
+            {
+                yield return scroller;
+            }
+
+            foreach (var nested in DescendantScrollers(child))
+            {
+                yield return nested;
+            }
+        }
     }
 
     private void OnSuggestPanelSizeChanged(object sender, SizeChangedEventArgs e) => PlaceSuggestions();

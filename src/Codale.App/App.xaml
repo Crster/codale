@@ -11,6 +11,7 @@
                 <ResourceDictionary Source="ms-appx:///Themes/ChatPalette.xaml" />
                 <ResourceDictionary Source="ms-appx:///Themes/Dialogs.xaml" />
                 <ResourceDictionary Source="ms-appx:///Themes/Shell.xaml" />
+                <ResourceDictionary Source="ms-appx:///Themes/SessionRail.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <!--
                 Shell surfaces. One calm, flat stack: the window backdrop (Mica, tinted to a

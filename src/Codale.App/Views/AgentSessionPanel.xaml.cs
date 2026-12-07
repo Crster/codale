@@ -25,7 +25,6 @@ public sealed partial class AgentSessionPanel : UserControl, INotifyPropertyChan
     public AgentSessionPanel()
     {
         InitializeComponent();
-        Width = 65;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -141,24 +140,12 @@ public sealed partial class AgentSessionPanel : UserControl, INotifyPropertyChan
             await session.CompactAsync();
     }
 
-    private readonly Dictionary<FlyoutBase, (FrameworkElement Anchor, object Content)> _flyoutToolTips = [];
+    private readonly RailFlyoutState _railFlyouts = new();
 
-    private void OnDetailFlyoutOpening(object sender, object e)
-    {
-        // Remove the delayed tooltip while its flyout is open, then restore it on close.
-        if (sender is FlyoutBase { Target: { } anchor } flyout && ToolTipService.GetToolTip(anchor) is { } content)
-        {
-            if (content is ToolTip tip) tip.IsOpen = false;
-            _flyoutToolTips[flyout] = (anchor, content);
-            ToolTipService.SetToolTip(anchor, null);
-        }
-    }
+    /// <summary>Marks the rail button as open and drops its tooltip, which would cover the flyout.</summary>
+    private void OnDetailFlyoutOpening(object sender, object e) => _railFlyouts.Opening(sender);
 
-    private void OnDetailFlyoutClosed(object sender, object e)
-    {
-        if (sender is FlyoutBase flyout && _flyoutToolTips.Remove(flyout, out var tooltip))
-            ToolTipService.SetToolTip(tooltip.Anchor, tooltip.Content);
-    }
+    private void OnDetailFlyoutClosed(object sender, object e) => _railFlyouts.Closed(sender);
 
     private void OnFallbackUsagePointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
@@ -311,8 +298,6 @@ public sealed partial class AgentSessionPanel : UserControl, INotifyPropertyChan
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        Width = 65;
-
         // Unloaded detached everything (a tab switch unloads the panel): listen again and
         // catch up on what changed meanwhile, or the live sections stay as they were.
         if (Session is not null)

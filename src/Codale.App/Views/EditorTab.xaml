@@ -130,40 +130,121 @@
         <ScrollViewer
             x:Name="MarkdownPreviewHost"
             Grid.Row="1"
-            Padding="24,16,24,32"
+            Margin="-12,-8,-12,-12"
+            Padding="40,32,40,56"
+            Background="{ThemeResource LayerFillColorAltBrush}"
+            HorizontalScrollMode="Disabled"
             VerticalScrollBarVisibility="Auto"
             Visibility="Collapsed">
-            <!--  A centred reading column with larger text; wide panes no longer stretch the lines  -->
+            <!--  A centred document column: comfortable line length, neutral colours, generous spacing  -->
             <views:MarkdownView
                 x:Name="MarkdownPreview"
-                MaxWidth="820"
-                HorizontalAlignment="Center"
-                BaseFontSize="16" />
+                MaxWidth="760"
+                HorizontalAlignment="Stretch"
+                BaseFontSize="15"
+                DocumentStyle="True" />
         </ScrollViewer>
 
-        <!--  Images: drawn at their size, shrunk to fit when larger than the tab  -->
-        <ScrollViewer
+        <!--  Images: fitted to the tab when larger, zoomable (Ctrl+wheel), with size details below  -->
+        <Grid
             Grid.Row="1"
-            HorizontalScrollBarVisibility="Auto"
-            VerticalScrollBarVisibility="Auto"
-            ZoomMode="Enabled"
-            MaxZoomFactor="8"
+            RowSpacing="6"
             Visibility="{x:Bind ViewModel.IsImage, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-            <Image
-                x:Name="ImagePreview"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                Stretch="Uniform" />
-        </ScrollViewer>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6">
+                <ScrollViewer
+                    x:Name="ImageScroller"
+                    HorizontalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Auto"
+                    MaxZoomFactor="16"
+                    MinZoomFactor="0.1"
+                    SizeChanged="OnImageScrollerSizeChanged"
+                    ViewChanged="OnImageViewChanged"
+                    VerticalScrollBarVisibility="Auto"
+                    VerticalScrollMode="Auto"
+                    ZoomMode="Enabled">
+                    <Image
+                        x:Name="ImagePreview"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Stretch="None" />
+                </ScrollViewer>
+            </Border>
+            <Grid Grid.Row="1" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    x:Name="ImageInfo"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextTrimming="CharacterEllipsis" />
+                <TextBlock
+                    x:Name="ImageZoomText"
+                    Grid.Column="1"
+                    MinWidth="40"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    TextAlignment="Right" />
+                <Button
+                    Grid.Column="2"
+                    Padding="10,3"
+                    Click="OnImageFitClick"
+                    Content="Fit"
+                    ToolTipService.ToolTip="Fit the image to the tab" />
+                <Button
+                    Grid.Column="3"
+                    Padding="10,3"
+                    Click="OnImageActualSizeClick"
+                    Content="100%"
+                    ToolTipService.ToolTip="Show the image at its real size" />
+            </Grid>
+        </Grid>
 
         <!--  Audio and video: played with the built-in transport controls  -->
-        <MediaPlayerElement
-            x:Name="MediaPlayer"
+        <Grid
             Grid.Row="1"
-            AreTransportControlsEnabled="True"
-            AutoPlay="False"
-            Stretch="Uniform"
-            Visibility="{x:Bind ViewModel.IsMedia, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+            Visibility="{x:Bind ViewModel.IsMedia, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+            <!--  Audio has no picture: a quiet placeholder fills the space above the controls  -->
+            <StackPanel
+                x:Name="AudioPlaceholder"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                IsHitTestVisible="False"
+                Spacing="10"
+                Visibility="Collapsed">
+                <FontIcon
+                    HorizontalAlignment="Center"
+                    FontSize="48"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Glyph="&#xE8D6;" />
+                <TextBlock
+                    x:Name="AudioTitle"
+                    MaxWidth="420"
+                    HorizontalAlignment="Center"
+                    FontSize="14"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextAlignment="Center"
+                    TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <MediaPlayerElement
+                x:Name="MediaPlayer"
+                AreTransportControlsEnabled="True"
+                AutoPlay="False"
+                Stretch="Uniform" />
+        </Grid>
 
         <!--  Other binary files: a full hex dump, loaded lazily from disk  -->
         <controls:HexViewer

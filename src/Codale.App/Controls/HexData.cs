@@ -1,8 +1,5 @@
-using System.Collections;
-using System.ComponentModel;
 using System.Text;
 
-using Microsoft.UI.Xaml;
 using Microsoft.Win32.SafeHandles;
 
 namespace Codale.App.Controls;
@@ -75,207 +72,155 @@ public static class HexLayout
     }
 }
 
-/// <summary>One line of the dump: offset, hex bytes and the printable-ASCII column.</summary>
-public sealed class HexRow(long offset, byte[] data, int perRow) : INotifyPropertyChanged
+/// <summary>How a byte is coloured in the dump: structure (zeros, text, control, high bytes) shows at a glance.</summary>
+public enum HexByteClass
 {
-    private static readonly string[] HexPairs = [.. Enumerable.Range(0, 256).Select(i => i.ToString("X2"))];
+    Zero,
+    Printable,
+    Control,
+    High,
+}
 
-    private readonly int _perRow = perRow;
-    private long _selStart = -1;
-    private long _selEnd = -1;
+public static class HexBytes
+{
+    public static HexByteClass Classify(byte b) => b switch
+    {
+        0 => HexByteClass.Zero,
+        >= 0x20 and < 0x7F => HexByteClass.Printable,
+        >= 0x80 => HexByteClass.High,
+        _ => HexByteClass.Control,
+    };
+}
 
-    public event PropertyChangedEventHandler? PropertyChanged;
-
+/// <summary>A run of readable text found in a binary file, for the strings panel.</summary>
+public sealed class HexString(long offset, int byteLength, string text, bool wide)
+{
     public long Offset { get; } = offset;
 
-    public byte[] Data { get; } = data;
+    public int ByteLength { get; } = byteLength;
 
-    public string OffsetText => Offset.ToString("X8");
+    public string Text { get; } = text;
 
-    public string HexText
-    {
-        get
-        {
-            var sb = new StringBuilder(_perRow * 3 + _perRow / HexLayout.GroupSize);
-            for (var i = 0; i < _perRow; i++)
-            {
-                sb.Append(i < Data.Length ? HexPairs[Data[i]] : "  ");
-                sb.Append(' ');
-                if (i % HexLayout.GroupSize == HexLayout.GroupSize - 1 && i < _perRow - 1)
-                {
-                    sb.Append(' ');
-                }
-            }
+    public bool Wide { get; } = wide;
 
-            return sb.ToString();
-        }
-    }
-
-    public string AsciiText
-    {
-        get
-        {
-            var chars = new char[Data.Length];
-            for (var i = 0; i < chars.Length; i++)
-            {
-                chars[i] = Data[i] is >= 0x20 and < 0x7F ? (char)Data[i] : '·';
-            }
-
-            return new string(chars);
-        }
-    }
-
-    // The highlight is a rectangle behind the text; its geometry is plain arithmetic
-    // on the (measured) character width, since both columns are monospace.
-    public Thickness HexHighlightMargin => new(Span is { } s ? HexLayout.HexColumn(s.First) * HexLayout.CharWidth : 0, 0, 0, 0);
-
-    public double HexHighlightWidth => Span is { } s
-        ? (HexLayout.HexColumn(s.Last) + 2 - HexLayout.HexColumn(s.First)) * HexLayout.CharWidth
-        : 0;
-
-    public Thickness AsciiHighlightMargin => new(Span is { } s ? s.First * HexLayout.CharWidth : 0, 0, 0, 0);
-
-    public double AsciiHighlightWidth => Span is { } s ? (s.Last - s.First + 1) * HexLayout.CharWidth : 0;
-
-    public Visibility HighlightVisibility => Span is null ? Visibility.Collapsed : Visibility.Visible;
-
-    /// <summary>The selected byte columns inside this row, or null when the selection misses it.</summary>
-    private (int First, int Last)? Span
-    {
-        get
-        {
-            if (_selStart < 0 || Data.Length == 0)
-            {
-                return null;
-            }
-
-            var rowEnd = Offset + Data.Length - 1;
-            return _selEnd < Offset || _selStart > rowEnd
-                ? null
-                : ((int)(Math.Max(_selStart, Offset) - Offset), (int)(Math.Min(_selEnd, rowEnd) - Offset));
-        }
-    }
-
-    /// <summary>Applies the (inclusive) selection; -1 clears it.</summary>
-    public void ApplySelection(long start, long end)
-    {
-        if (_selStart == start && _selEnd == end)
-        {
-            return;
-        }
-
-        var hadSpan = Span;
-        _selStart = start;
-        _selEnd = end;
-
-        if (hadSpan is null && Span is null)
-        {
-            return; // neither the old nor the new selection touches this row
-        }
-
-        foreach (var name in new[]
-        {
-            nameof(HexHighlightMargin), nameof(HexHighlightWidth), nameof(AsciiHighlightMargin),
-            nameof(AsciiHighlightWidth), nameof(HighlightVisibility),
-        })
-        {
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-        }
-    }
+    public string Caption => Wide ? $"0x{Offset:X}  ·  UTF-16" : $"0x{Offset:X}";
 }
 
 /// <summary>
-/// The rows of the dump as a lazy list: the list view only asks for the rows it draws,
-/// so a file of any size is "loaded" without reading it. Rows are cached (first in, first
-/// out) so selection changes can reach the ones still on screen.
+/// Finds runs of printable ASCII and UTF-16LE text, the way the classic <c>strings</c> tool
+/// does. Reads in chunks and reports batches, so the panel fills while a large file is scanned.
 /// </summary>
-public sealed class HexRowList(HexSource source, int bytesPerRow) : IList
+public static class HexStrings
 {
-    private const int CacheLimit = 2048;
+    private const int Chunk = 1024 * 1024;
+    private const int MaxText = 240;
 
-    private readonly HexSource _source = source;
-    private readonly Dictionary<int, HexRow> _cache = [];
-    private readonly Queue<int> _order = new();
+    private static bool IsText(byte b) => b is >= 0x20 and < 0x7F || b == (byte)'	';
 
-    private long _selStart = -1;
-    private long _selEnd = -1;
-
-    public int BytesPerRow { get; } = bytesPerRow;
-
-    public int Count => (int)Math.Min(int.MaxValue, (_source.Length + BytesPerRow - 1) / BytesPerRow);
-
-    public bool IsReadOnly => true;
-
-    public bool IsFixedSize => true;
-
-    public bool IsSynchronized => false;
-
-    public object SyncRoot => this;
-
-    public object? this[int index]
+    public static int Scan(HexSource source, int minLength, int limit, Action<IReadOnlyList<HexString>> report, CancellationToken token)
     {
-        get
+        var found = 0;
+        var batch = new List<HexString>();
+
+        // ASCII run state, and one UTF-16LE run per byte parity (code units text, 0, text, 0...).
+        var asciiStart = -1L;
+        var ascii = new StringBuilder();
+        var wideStart = new long[] { -1, -1 };
+        var wide = new[] { new StringBuilder(), new StringBuilder() };
+
+        void Emit(long start, StringBuilder text, long end, bool isWide)
         {
-            if (index < 0 || index >= Count)
+            if (text.Length >= minLength && found < limit)
             {
-                throw new ArgumentOutOfRangeException(nameof(index));
+                var value = text.Length > MaxText ? text.ToString(0, MaxText) + "…" : text.ToString();
+                batch.Add(new HexString(start, (int)Math.Min(int.MaxValue, end - start), value, isWide));
+                found++;
+            }
+        }
+
+        void CloseWide(int parity, long end)
+        {
+            if (wideStart[parity] >= 0)
+            {
+                Emit(wideStart[parity], wide[parity], end, true);
             }
 
-            if (_cache.TryGetValue(index, out var cached))
+            wideStart[parity] = -1;
+            wide[parity].Clear();
+        }
+
+        for (long pos = 0; pos < source.Length && found < limit; pos += Chunk)
+        {
+            token.ThrowIfCancellationRequested();
+
+            // One byte past the chunk, so a UTF-16 code unit that straddles the boundary is whole.
+            var data = source.Read(pos, Chunk + 1);
+            var count = (int)Math.Min(Chunk, data.Length);
+
+            for (var i = 0; i < count; i++)
             {
-                return cached;
+                var offset = pos + i;
+                var b = data[i];
+
+                if (IsText(b))
+                {
+                    if (asciiStart < 0)
+                    {
+                        asciiStart = offset;
+                    }
+
+                    if (ascii.Length <= MaxText)
+                    {
+                        ascii.Append((char)b);
+                    }
+                }
+                else if (asciiStart >= 0)
+                {
+                    Emit(asciiStart, ascii, offset, false);
+                    asciiStart = -1;
+                    ascii.Clear();
+                }
+
+                var parity = (int)(offset & 1);
+                if (IsText(b) && i + 1 < data.Length && data[i + 1] == 0)
+                {
+                    if (wideStart[parity] < 0)
+                    {
+                        wideStart[parity] = offset;
+                    }
+
+                    if (wide[parity].Length <= MaxText)
+                    {
+                        wide[parity].Append((char)b);
+                    }
+                }
+                else
+                {
+                    CloseWide(parity, offset);
+                }
             }
 
-            var offset = (long)index * BytesPerRow;
-            var row = new HexRow(offset, _source.Read(offset, BytesPerRow), BytesPerRow);
-            row.ApplySelection(_selStart, _selEnd);
-
-            if (_order.Count >= CacheLimit)
+            if (batch.Count > 0)
             {
-                _cache.Remove(_order.Dequeue());
+                report([.. batch]);
+                batch.Clear();
             }
-
-            _cache[index] = row;
-            _order.Enqueue(index);
-            return row;
         }
-        set => throw new NotSupportedException();
-    }
 
-    public void SetSelection(long start, long end)
-    {
-        _selStart = start;
-        _selEnd = end;
-
-        foreach (var row in _cache.Values)
+        if (asciiStart >= 0)
         {
-            row.ApplySelection(start, end);
+            Emit(asciiStart, ascii, source.Length, false);
         }
-    }
 
-    public IEnumerator GetEnumerator()
-    {
-        for (var i = 0; i < Count; i++)
+        CloseWide(0, source.Length);
+        CloseWide(1, source.Length);
+        if (batch.Count > 0)
         {
-            yield return this[i]!;
+            report([.. batch]);
         }
+
+        return found;
     }
-
-    public bool Contains(object? value) => value is HexRow;
-
-    public int IndexOf(object? value) => value is HexRow row ? (int)(row.Offset / BytesPerRow) : -1;
-
-    public void CopyTo(Array array, int index) => throw new NotSupportedException();
-
-    public int Add(object? value) => throw new NotSupportedException();
-
-    public void Clear() => throw new NotSupportedException();
-
-    public void Insert(int index, object? value) => throw new NotSupportedException();
-
-    public void Remove(object? value) => throw new NotSupportedException();
-
-    public void RemoveAt(int index) => throw new NotSupportedException();
 }
 
 /// <summary>Byte-pattern search over a <see cref="HexSource"/>, chunked so it never holds the file in memory.</summary>

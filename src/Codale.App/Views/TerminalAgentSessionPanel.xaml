@@ -25,111 +25,18 @@
         <views:ArtifactStatusBrushConverter x:Key="ArtifactStatusBrush" />
         <views:NullableBoolToVisibilityConverter x:Key="NullableBoolToVisibility" />
 
-        <Style x:Key="CardCaption" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="10" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="CharacterSpacing" Value="60" />
-            <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}" />
-        </Style>
-
-        <!--  Collapsible sidebar section header  -->
-        <Style x:Key="SectionHeader" TargetType="ToggleButton">
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="6,5" />
-            <Setter Property="MinHeight" Value="26" />
-            <Setter Property="MinWidth" Value="0" />
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-            <Setter Property="UseSystemFocusVisuals" Value="True" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ToggleButton">
-                        <Grid
-                            x:Name="Root"
-                            Background="{TemplateBinding Background}"
-                            CornerRadius="{TemplateBinding CornerRadius}">
-                            <VisualStateManager.VisualStateGroups>
-                                <VisualStateGroup x:Name="CommonStates">
-                                    <VisualState x:Name="Normal" />
-                                    <VisualState x:Name="PointerOver">
-                                        <VisualState.Setters>
-                                            <Setter Target="Root.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
-                                            <Setter Target="HeaderContent.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
-                                        </VisualState.Setters>
-                                    </VisualState>
-                                    <VisualState x:Name="Pressed">
-                                        <VisualState.Setters>
-                                            <Setter Target="Root.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
-                                            <Setter Target="HeaderContent.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
-                                        </VisualState.Setters>
-                                    </VisualState>
-                                    <VisualState x:Name="Disabled">
-                                        <VisualState.Setters>
-                                            <Setter Target="Root.Opacity" Value="0.4" />
-                                        </VisualState.Setters>
-                                    </VisualState>
-                                </VisualStateGroup>
-                                <VisualStateGroup x:Name="CheckStates">
-                                    <VisualState x:Name="Checked">
-                                        <VisualState.Setters>
-                                            <Setter Target="HeaderContent.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
-                                        </VisualState.Setters>
-                                    </VisualState>
-                                    <VisualState x:Name="Unchecked">
-                                        <VisualState.Setters>
-                                            <Setter Target="Chevron.(UIElement.RenderTransform).(RotateTransform.Angle)" Value="-90" />
-                                        </VisualState.Setters>
-                                    </VisualState>
-                                    <VisualState x:Name="Indeterminate" />
-                                </VisualStateGroup>
-                            </VisualStateManager.VisualStateGroups>
-                            <StackPanel
-                                Margin="{TemplateBinding Padding}"
-                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="Center"
-                                Orientation="Horizontal"
-                                Spacing="6">
-                                <FontIcon
-                                    x:Name="Chevron"
-                                    VerticalAlignment="Center"
-                                    FontSize="9"
-                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                    Glyph="&#xE70D;"
-                                    RenderTransformOrigin="0.5,0.5">
-                                    <FontIcon.RenderTransform>
-                                        <RotateTransform Angle="0" />
-                                    </FontIcon.RenderTransform>
-                                </FontIcon>
-                                <ContentPresenter x:Name="HeaderContent" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="PanelItem" TargetType="ListViewItem">
-            <Setter Property="MinHeight" Value="0" />
-            <Setter Property="MinWidth" Value="0" />
-            <Setter Property="Padding" Value="8,4" />
-            <Setter Property="Margin" Value="0" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="UseSystemFocusVisuals" Value="False" />
-        </Style>
-
+        <!--  One vital in the CLI flyout: its label, what it reads, and a flat meter  -->
         <DataTemplate x:Key="UsageBar" x:DataType="views:UsageMeter">
-            <StackPanel Spacing="4">
+            <StackPanel Spacing="5">
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Style="{StaticResource CardCaption}" Text="{x:Bind Label, Mode=OneWay}" />
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        Style="{StaticResource RailFlyoutCaption}"
+                        Text="{x:Bind Label, Mode=OneWay}" />
                     <TextBlock
                         Grid.Column="1"
                         HorizontalAlignment="Right"
@@ -139,89 +46,46 @@
                         TextTrimming="CharacterEllipsis" />
                 </Grid>
                 <ProgressBar
-                    MinHeight="3"
-                    CornerRadius="1.5"
+                    MinHeight="4"
+                    CornerRadius="2"
                     Foreground="{x:Bind Percent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
                     Maximum="100"
                     Value="{x:Bind Percent, Mode=OneWay}" />
             </StackPanel>
         </DataTemplate>
 
-        <Style x:Key="CountChip" TargetType="Border">
-            <Setter Property="Padding" Value="6,0" />
-            <Setter Property="MinWidth" Value="18" />
-            <Setter Property="Height" Value="16" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="8" />
-        </Style>
-
-        <Style x:Key="CountChipText" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="10" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-
-        <Style x:Key="SectionDivider" TargetType="Border">
-            <Setter Property="Height" Value="1" />
-            <Setter Property="Margin" Value="4,0" />
-            <Setter Property="Background" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
-        </Style>
-
-        <Style x:Key="CompactAction" TargetType="Button">
-            <Setter Property="Width" Value="48" />
-            <Setter Property="Height" Value="48" />
-            <Setter Property="MinHeight" Value="0" />
-            <Setter Property="Padding" Value="4" />
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
-        </Style>
-
-        <Style x:Key="DetailFlyout" TargetType="FlyoutPresenter">
-            <Setter Property="IsDefaultShadowEnabled" Value="False" />
-            <Setter Property="MinHeight" Value="64" />
-            <Setter Property="Padding" Value="12" />
-            <Setter Property="CornerRadius" Value="14" />
-            <Setter Property="MaxWidth" Value="420" />
-            <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
-            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-        </Style>
-
         <!--  One vital (context, usage) as a ring on the rail, matching the chat panel's usage ring  -->
         <DataTemplate x:Key="UsageRing" x:DataType="views:UsageMeter">
-            <Border
-                Width="48"
-                Height="48"
-                Padding="4"
-                CornerRadius="12"
-                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+            <Grid
+                Width="40"
+                Height="40"
+                HorizontalAlignment="Center"
+                Background="Transparent"
+                ToolTipService.Placement="Left"
                 ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
-                <Grid Width="34" Height="34">
-                    <ProgressRing
-                        Width="34"
-                        Height="34"
-                        IsIndeterminate="False"
-                        Maximum="100"
-                        Minimum="0"
-                        Foreground="{x:Bind Percent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
-                        Value="{x:Bind Percent, Mode=OneWay}" />
-                    <TextBlock
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        FontSize="9"
-                        FontWeight="SemiBold"
-                        Text="{x:Bind PercentText, Mode=OneWay}" />
-                </Grid>
-            </Border>
+                <ProgressRing
+                    Width="32"
+                    Height="32"
+                    MinWidth="0"
+                    MinHeight="0"
+                    Foreground="{x:Bind Percent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
+                    IsIndeterminate="False"
+                    Maximum="100"
+                    Minimum="0"
+                    Value="{x:Bind Percent, Mode=OneWay}" />
+                <TextBlock
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    FontSize="9"
+                    FontWeight="SemiBold"
+                    Text="{x:Bind PercentText, Mode=OneWay}" />
+            </Grid>
         </DataTemplate>
     </UserControl.Resources>
 
-    <!--  A compact rail, as in the chat panel. Details open beside it without resizing the terminal.  -->
+    <!--  A compact rail, as in the chat panel (styles in Themes/SessionRail.xaml). Details open beside it without resizing the terminal.  -->
     <Border
+        Width="{StaticResource RailWidth}"
         Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
         BorderThickness="1,0,0,0">
@@ -229,26 +93,40 @@
             HorizontalScrollBarVisibility="Disabled"
             HorizontalScrollMode="Disabled"
             VerticalScrollBarVisibility="Hidden">
-            <StackPanel Padding="8,12" Spacing="10">
+            <StackPanel Padding="0,10" Spacing="4">
 
                 <!--  The CLI: its name, version, a way to update it, and the vitals in words  -->
                 <Button
                     AutomationProperties.Name="{x:Bind CliName, Mode=OneWay}"
-                    Style="{StaticResource CompactAction}"
+                    Style="{StaticResource RailButton}"
                     ToolTipService.ToolTip="{x:Bind CliName, Mode=OneWay}">
                     <Grid Width="30" Height="30">
-                        <PersonPicture
-                            Width="30"
-                            Height="30"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Initials="{x:Bind CliInitials, Mode=OneWay}" />
+                        <Border
+                            Width="28"
+                            Height="28"
+                            BorderBrush="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                            BorderThickness="1.5"
+                            CornerRadius="14">
+                            <TextBlock
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                LineHeight="14"
+                                LineStackingStrategy="BlockLineHeight"
+                                Text="{x:Bind CliInitials, Mode=OneWay}"
+                                TextAlignment="Center" />
+                        </Border>
+                        <!--  A CLI update is waiting; the flyout has the button  -->
                         <Ellipse
-                            Width="7"
-                            Height="7"
+                            Width="9"
+                            Height="9"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Bottom"
                             Fill="{ThemeResource SystemFillColorCautionBrush}"
+                            Stroke="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                            StrokeThickness="1.5"
                             Visibility="{x:Bind CliUpdate.UpdateAvailable, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
                     </Grid>
                     <Button.Flyout>
@@ -256,51 +134,51 @@
                             x:Name="CliFlyout"
                             AreOpenCloseAnimationsEnabled="False"
                             Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource DetailFlyout}"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
                             Opening="OnDetailFlyoutOpening"
                             Placement="LeftEdgeAlignedTop">
-                            <StackPanel Width="320" Spacing="12">
-                                <Grid ColumnSpacing="12">
+                            <StackPanel
+                                Width="284"
+                                Margin="8,0,8,4"
+                                Spacing="12">
+                                <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock
-                                        VerticalAlignment="Center"
-                                        FontSize="16"
-                                        FontWeight="SemiBold"
-                                        Text="{x:Bind CliName, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis" />
-                                    <TextBlock
-                                        Grid.Column="1"
-                                        VerticalAlignment="Center"
-                                        FontSize="11"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="{x:Bind CliUpdate.VersionText, Mode=OneWay}"
-                                        Visibility="{x:Bind CliUpdate.IsVersionKnown, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+                                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="{x:Bind CliName, Mode=OneWay}" />
+                                        <TextBlock
+                                            Style="{StaticResource RailFlyoutNote}"
+                                            Text="{x:Bind CliUpdate.VersionText, Mode=OneWay}"
+                                            Visibility="{x:Bind CliUpdate.IsVersionKnown, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+                                    </StackPanel>
                                     <Button
-                                        Grid.Column="2"
-                                        Padding="10,6"
-                                        VerticalAlignment="Center"
+                                        Grid.Column="1"
                                         AutomationProperties.Name="Update CLI"
                                         Click="OnUpdateCliClick"
-                                        CornerRadius="8"
+                                        Style="{StaticResource RailAccentButton}"
                                         ToolTipService.ToolTip="{x:Bind CliUpdate.UpdateTip, Mode=OneWay}"
                                         Visibility="{x:Bind CliUpdate.UpdateAvailable, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon FontSize="12" Glyph="&#xE896;" />
-                                            <TextBlock FontSize="12" Text="Update" />
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon FontSize="11" Glyph="&#xE896;" />
+                                            <TextBlock Text="Update" />
                                         </StackPanel>
                                     </Button>
                                 </Grid>
+
+                                <TextBlock
+                                    Style="{StaticResource RailEmptyHint}"
+                                    Text="Context and usage appear here once the session reports them."
+                                    Visibility="{x:Bind HasVitals, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}" />
+
                                 <ItemsControl
                                     ItemTemplate="{StaticResource UsageBar}"
                                     ItemsSource="{x:Bind Vitals, Mode=OneWay}"
                                     Visibility="{x:Bind HasVitals, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <StackPanel Spacing="10" />
+                                            <StackPanel Spacing="12" />
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
                                 </ItemsControl>
@@ -309,387 +187,350 @@
                     </Button.Flyout>
                 </Button>
 
-                <ItemsControl x:Name="VitalsRings" ItemTemplate="{StaticResource UsageRing}" ItemsSource="{x:Bind Vitals, Mode=OneWay}">
+                <ItemsControl
+                    x:Name="VitalsRings"
+                    ItemTemplate="{StaticResource UsageRing}"
+                    ItemsSource="{x:Bind Vitals, Mode=OneWay}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <StackPanel Spacing="10" />
+                            <StackPanel Spacing="4" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
 
-                <Border
-                    Height="1"
-                    Margin="8,2"
-                    Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Border Style="{StaticResource RailDivider}" />
 
-                <!--  Todos  -->
+                <!--  Checklist  -->
                 <Button
                     AutomationProperties.Name="Checklist"
-                    Style="{StaticResource CompactAction}"
+                    Style="{StaticResource RailButton}"
                     ToolTipService.ToolTip="Checklist">
-                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                    <Grid Width="40" Height="40">
                         <FontIcon
-                            FontSize="13"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Glyph="&#xE9D5;" />
-                        <TextBlock
-                            MaxWidth="38"
-                            HorizontalAlignment="Center"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind Session.TasksTotal, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                            Glyph="&#xE9D5;"
+                            Style="{StaticResource RailIconIdle}"
+                            Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
+                        <FontIcon
+                            Glyph="&#xE9D5;"
+                            Style="{StaticResource RailIcon}"
+                            Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+                        <Border Style="{StaticResource RailBadge}" Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                            <TextBlock Style="{StaticResource RailBadgeText}" Text="{x:Bind Session.TasksTotal, Mode=OneWay}" />
+                        </Border>
+                    </Grid>
                     <Button.Flyout>
                         <Flyout
                             x:Name="TodosFlyout"
                             AreOpenCloseAnimationsEnabled="False"
                             Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource DetailFlyout}"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
                             Opening="OnDetailFlyoutOpening"
                             Placement="LeftEdgeAlignedTop">
-                            <StackPanel Width="340" Spacing="10">
-                                <TextBlock
-                                    Margin="8"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="No checklist yet."
-                                    Visibility="{x:Bind Session.Todos.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
-                                <ScrollViewer
-                                    MaxHeight="480"
-                                    HorizontalScrollBarVisibility="Disabled"
-                                    HorizontalScrollMode="Disabled"
-                                    Visibility="{x:Bind Session.Todos.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
-                                    <StackPanel Spacing="2">
-                                        <ToggleButton
-                                            x:Name="TodosSection"
-                                            HorizontalAlignment="Stretch"
-                                            IsChecked="True"
-                                            Style="{StaticResource SectionHeader}">
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <TextBlock Text="Checklist" />
-                                                <Border
-                                                    Background="{StaticResource KindTodoTintBrush}"
-                                                    Style="{StaticResource CountChip}"
-                                                    Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
-                                                    <TextBlock Foreground="{StaticResource KindTodoBrush}" Style="{StaticResource CountChipText}">
-                                                        <Run Text="{x:Bind Session.TasksDone, Mode=OneWay}" /><Run Text="/" /><Run Text="{x:Bind Session.TasksTotal, Mode=OneWay}" />
-                                                    </TextBlock>
-                                                </Border>
-                                            </StackPanel>
-                                        </ToggleButton>
+                            <StackPanel Width="300" Spacing="8">
+                                <Grid Margin="8,0">
+                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Checklist" />
+                                    <Border
+                                        Background="{StaticResource KindTodoTintBrush}"
+                                        Style="{StaticResource RailCountChip}"
+                                        Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                        <TextBlock Foreground="{StaticResource KindTodoBrush}" Style="{StaticResource RailCountChipText}">
+                                            <Run Text="{x:Bind Session.TasksDone, Mode=OneWay}" /><Run Text="/" /><Run Text="{x:Bind Session.TasksTotal, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </Border>
+                                </Grid>
 
-                                        <StackPanel
-                                            Margin="0,0,0,6"
-                                            Spacing="4"
-                                            Visibility="{x:Bind TodosSection.IsChecked, Mode=OneWay, Converter={StaticResource NullableBoolToVisibility}}">
-                                            <ProgressBar
-                                                MinHeight="3"
-                                                Margin="8,2,8,4"
-                                                CornerRadius="1.5"
-                                                Foreground="{StaticResource KindTodoBrush}"
-                                                Maximum="{x:Bind Session.TasksTotal, Mode=OneWay}"
-                                                Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToVisibility}}"
-                                                Value="{x:Bind Session.TasksDone, Mode=OneWay}" />
-                                            <ListView
-                                                ItemContainerStyle="{StaticResource PanelItem}"
-                                                ItemsSource="{x:Bind Session.Todos, Mode=OneWay}"
-                                                SelectionMode="None">
-                                                <ListView.ItemTemplate>
-                                                    <DataTemplate x:DataType="agents:TodoItem">
-                                                        <Grid ColumnSpacing="10">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="Auto" />
-                                                                <ColumnDefinition Width="*" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <FontIcon
-                                                                Margin="0,2,0,0"
-                                                                VerticalAlignment="Top"
-                                                                FontSize="12"
-                                                                Foreground="{x:Bind Status, Converter={StaticResource TodoBrush}}"
-                                                                Glyph="{x:Bind Status, Converter={StaticResource TodoGlyph}}" />
-                                                            <TextBlock
-                                                                Grid.Column="1"
-                                                                FontSize="12"
-                                                                Foreground="{x:Bind Status, Converter={StaticResource TodoTextBrush}}"
-                                                                Text="{x:Bind Content}"
-                                                                TextWrapping="Wrap" />
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ListView.ItemTemplate>
-                                            </ListView>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </ScrollViewer>
+                                <StackPanel
+                                    Margin="8,0,8,4"
+                                    Spacing="2"
+                                    Visibility="{x:Bind Session.Todos.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}">
+                                    <TextBlock Style="{StaticResource RailEmptyTitle}" Text="No checklist yet" />
+                                    <TextBlock Style="{StaticResource RailEmptyHint}" Text="The agent's to-do list for this session shows up here." />
+                                </StackPanel>
+
+                                <ProgressBar
+                                    MinHeight="3"
+                                    Margin="8,0"
+                                    CornerRadius="1.5"
+                                    Foreground="{StaticResource KindTodoBrush}"
+                                    Maximum="{x:Bind Session.TasksTotal, Mode=OneWay}"
+                                    Visibility="{x:Bind Session.TasksTotal, Mode=OneWay, Converter={StaticResource CountToVisibility}}"
+                                    Value="{x:Bind Session.TasksDone, Mode=OneWay}" />
+
+                                <ListView
+                                    MaxHeight="420"
+                                    ItemContainerStyle="{StaticResource RailRow}"
+                                    ItemsSource="{x:Bind Session.Todos, Mode=OneWay}"
+                                    SelectionMode="None"
+                                    Visibility="{x:Bind Session.Todos.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="agents:TodoItem">
+                                            <Grid ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon
+                                                    Margin="0,2,0,0"
+                                                    VerticalAlignment="Top"
+                                                    FontSize="12"
+                                                    Foreground="{x:Bind Status, Converter={StaticResource TodoBrush}}"
+                                                    Glyph="{x:Bind Status, Converter={StaticResource TodoGlyph}}" />
+                                                <TextBlock
+                                                    Grid.Column="1"
+                                                    FontSize="12"
+                                                    Foreground="{x:Bind Status, Converter={StaticResource TodoTextBrush}}"
+                                                    Text="{x:Bind Content}"
+                                                    TextWrapping="Wrap" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
                             </StackPanel>
                         </Flyout>
                     </Button.Flyout>
                 </Button>
 
-                <!--  Running tasks  -->
+                <!--  Background tasks  -->
                 <Button
                     AutomationProperties.Name="Background tasks"
-                    Style="{StaticResource CompactAction}"
+                    Style="{StaticResource RailButton}"
                     ToolTipService.ToolTip="Background tasks">
-                    <StackPanel VerticalAlignment="Center" Spacing="1">
-                        <Grid Width="16" Height="16" HorizontalAlignment="Center">
+                    <Grid Width="40" Height="40">
+                        <Grid Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}">
                             <FontIcon
-                                FontSize="13"
-                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
                                 Glyph="&#xE756;"
-                                Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}" />
-                            <ProgressRing
-                                Width="14" Height="14" MinWidth="0" MinHeight="0"
-                                AutomationProperties.Name="Background tasks running"
-                                Foreground="{StaticResource StatusRunningBrush}"
-                                IsActive="{x:Bind Session.HasActiveTasks, Mode=OneWay}"
-                                Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+                                Style="{StaticResource RailIconIdle}"
+                                Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
+                            <FontIcon
+                                Glyph="&#xE756;"
+                                Style="{StaticResource RailIcon}"
+                                Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
                         </Grid>
-                        <TextBlock
-                            MaxWidth="38"
+                        <ProgressRing
+                            Width="18"
+                            Height="18"
+                            MinWidth="0"
+                            MinHeight="0"
                             HorizontalAlignment="Center"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind Session.SortedTasks.Count, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                            VerticalAlignment="Center"
+                            AutomationProperties.Name="Background tasks running"
+                            Foreground="{StaticResource StatusRunningBrush}"
+                            IsActive="{x:Bind Session.HasActiveTasks, Mode=OneWay}"
+                            Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+                        <Border Style="{StaticResource RailBadge}" Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                            <TextBlock Style="{StaticResource RailBadgeText}" Text="{x:Bind Session.SortedTasks.Count, Mode=OneWay}" />
+                        </Border>
+                    </Grid>
                     <Button.Flyout>
                         <Flyout
                             x:Name="TasksFlyout"
                             AreOpenCloseAnimationsEnabled="False"
                             Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource DetailFlyout}"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
                             Opening="OnDetailFlyoutOpening"
                             Placement="LeftEdgeAlignedTop">
-                            <StackPanel Width="340" Spacing="10">
-                                <TextBlock
-                                    Margin="8"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="No background tasks."
-                                    Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
-                                <StackPanel Spacing="2" Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
-                                    <ToggleButton
-                                        x:Name="RunningTasksSection"
-                                        HorizontalAlignment="Stretch"
-                                        IsChecked="True"
-                                        Style="{StaticResource SectionHeader}">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="Background tasks" />
-                                            <Border Background="{StaticResource KindReadTintBrush}" Style="{StaticResource CountChip}">
-                                                <TextBlock
-                                                    Foreground="{StaticResource StatusRunningBrush}"
-                                                    Style="{StaticResource CountChipText}"
-                                                    Text="{x:Bind Session.SortedTasks.Count, Mode=OneWay}" />
-                                            </Border>
-                                        </StackPanel>
-                                    </ToggleButton>
+                            <StackPanel Width="300" Spacing="8">
+                                <Grid Margin="8,0">
+                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Background tasks" />
+                                    <Border
+                                        Background="{StaticResource KindReadTintBrush}"
+                                        Style="{StaticResource RailCountChip}"
+                                        Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                        <TextBlock
+                                            Foreground="{StaticResource StatusRunningBrush}"
+                                            Style="{StaticResource RailCountChipText}"
+                                            Text="{x:Bind Session.SortedTasks.Count, Mode=OneWay}" />
+                                    </Border>
+                                </Grid>
 
-                                    <ListView
-                                        x:Name="RunningTasksList"
-                                        MaxHeight="420"
-                                        Margin="0,0,0,6"
-                                        IsItemClickEnabled="True"
-                                        ItemClick="OnRunningTaskClick"
-                                        ItemContainerStyle="{StaticResource PanelItem}"
-                                        ItemsSource="{Binding Source={StaticResource GroupedBackgroundTasks}}"
-                                        SelectionMode="None"
-                                        Visibility="{x:Bind RunningTasksSection.IsChecked, Mode=OneWay, Converter={StaticResource NullableBoolToVisibility}}">
-                                        <ListView.GroupStyle>
-                                            <GroupStyle>
-                                                <GroupStyle.HeaderTemplate>
-                                                    <DataTemplate x:DataType="vm:RunningTaskGroup">
-                                                        <TextBlock
-                                                            Margin="12,10,12,5"
-                                                            AutomationProperties.HeadingLevel="Level2"
-                                                            FontSize="11"
-                                                            FontWeight="SemiBold"
-                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                            Text="{x:Bind Title}" />
-                                                    </DataTemplate>
-                                                </GroupStyle.HeaderTemplate>
-                                            </GroupStyle>
-                                        </ListView.GroupStyle>
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:RunningTaskItem">
-                                                <Grid ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind TitleTip}">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <FontIcon
-                                                        VerticalAlignment="Center"
-                                                        FontSize="12"
-                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                        Glyph="{x:Bind KindGlyph}" />
-                                                    <TextBlock
-                                                        Grid.Column="1"
-                                                        VerticalAlignment="Center"
-                                                        FontSize="12"
-                                                        Text="{x:Bind DisplayTitle, Mode=OneWay}"
-                                                        TextTrimming="CharacterEllipsis"
-                                                        TextWrapping="NoWrap" />
-                                                    <StackPanel
-                                                        Grid.Column="2"
-                                                        VerticalAlignment="Center"
-                                                        Orientation="Horizontal"
-                                                        Spacing="5">
-                                                        <Ellipse
-                                                            Width="6"
-                                                            Height="6"
-                                                            VerticalAlignment="Center"
-                                                            Fill="{StaticResource StatusRunningBrush}"
-                                                            Visibility="{x:Bind IsRunning, Mode=OneWay}"
-                                                            views:Pulse.IsActive="{x:Bind IsRunning, Mode=OneWay}" />
-                                                        <TextBlock
-                                                            FontSize="10.5"
-                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                            Text="{x:Bind StatusLabel, Mode=OneWay}" />
-                                                        <TextBlock
-                                                            FontFamily="Cascadia Mono, Consolas"
-                                                            FontSize="10.5"
-                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                            Text="{x:Bind Elapsed, Mode=OneWay}" />
-                                                    </StackPanel>
-                                                    <Button
-                                                        Grid.Column="3"
-                                                        Width="22"
-                                                        Height="22"
-                                                        Padding="0"
-                                                        VerticalAlignment="Center"
-                                                        Background="Transparent"
-                                                        BorderThickness="0"
-                                                        Click="OnStopTaskClick"
-                                                        CornerRadius="5"
-                                                        Tag="{x:Bind}"
-                                                        ToolTipService.ToolTip="Stop this task"
-                                                        Visibility="{x:Bind CanStop, Mode=OneWay}">
-                                                        <FontIcon FontSize="9" Glyph="&#xE71A;" />
-                                                    </Button>
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
+                                <StackPanel
+                                    Margin="8,0,8,4"
+                                    Spacing="2"
+                                    Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}">
+                                    <TextBlock Style="{StaticResource RailEmptyTitle}" Text="No background tasks" />
+                                    <TextBlock Style="{StaticResource RailEmptyHint}" Text="Commands and agents running in the background show up here." />
                                 </StackPanel>
+
+                                <ListView
+                                    x:Name="RunningTasksList"
+                                    MaxHeight="320"
+                                    IsItemClickEnabled="True"
+                                    ItemClick="OnRunningTaskClick"
+                                    ItemContainerStyle="{StaticResource RailRow}"
+                                    ItemsSource="{Binding Source={StaticResource GroupedBackgroundTasks}}"
+                                    SelectionMode="None"
+                                    Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                    <ListView.GroupStyle>
+                                        <GroupStyle>
+                                            <GroupStyle.HeaderTemplate>
+                                                <DataTemplate x:DataType="vm:RunningTaskGroup">
+                                                    <TextBlock
+                                                        Margin="8,6,8,2"
+                                                        AutomationProperties.HeadingLevel="Level2"
+                                                        Style="{StaticResource RailFlyoutCaption}"
+                                                        Text="{x:Bind Title}" />
+                                                </DataTemplate>
+                                            </GroupStyle.HeaderTemplate>
+                                        </GroupStyle>
+                                    </ListView.GroupStyle>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:RunningTaskItem">
+                                            <Grid ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind TitleTip}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon
+                                                    VerticalAlignment="Center"
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    Glyph="{x:Bind KindGlyph}" />
+                                                <TextBlock
+                                                    Grid.Column="1"
+                                                    VerticalAlignment="Center"
+                                                    Style="{StaticResource RailRowTitle}"
+                                                    Text="{x:Bind DisplayTitle, Mode=OneWay}" />
+                                                <StackPanel
+                                                    Grid.Column="2"
+                                                    VerticalAlignment="Center"
+                                                    Orientation="Horizontal"
+                                                    Spacing="5">
+                                                    <Ellipse
+                                                        Width="6"
+                                                        Height="6"
+                                                        VerticalAlignment="Center"
+                                                        Fill="{StaticResource StatusRunningBrush}"
+                                                        Visibility="{x:Bind IsRunning, Mode=OneWay}"
+                                                        views:Pulse.IsActive="{x:Bind IsRunning, Mode=OneWay}" />
+                                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind StatusLabel, Mode=OneWay}" />
+                                                    <TextBlock
+                                                        FontFamily="Cascadia Mono, Consolas"
+                                                        Style="{StaticResource RailRowNote}"
+                                                        Text="{x:Bind Elapsed, Mode=OneWay}" />
+                                                </StackPanel>
+                                                <Button
+                                                    Grid.Column="3"
+                                                    Width="22"
+                                                    Height="22"
+                                                    Padding="0"
+                                                    VerticalAlignment="Center"
+                                                    AutomationProperties.Name="Stop this task"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Click="OnStopTaskClick"
+                                                    CornerRadius="5"
+                                                    Tag="{x:Bind}"
+                                                    ToolTipService.ToolTip="Stop this task"
+                                                    Visibility="{x:Bind CanStop, Mode=OneWay}">
+                                                    <FontIcon FontSize="9" Glyph="&#xE71A;" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
                             </StackPanel>
                         </Flyout>
                     </Button.Flyout>
                 </Button>
 
-                <!--  Session changes  -->
+                <!--  Session changes, file by file  -->
                 <Button
                     AutomationProperties.Name="Session changes"
-                    Style="{StaticResource CompactAction}"
+                    Style="{StaticResource RailButton}"
                     ToolTipService.ToolTip="Session changes">
-                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                    <Grid Width="40" Height="40">
                         <FontIcon
-                            FontSize="13"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Glyph="&#xE70F;" />
-                        <TextBlock
-                            MaxWidth="38"
-                            HorizontalAlignment="Center"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind Session.Status.ChangeCount, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                            Glyph="&#xE70F;"
+                            Style="{StaticResource RailIconIdle}"
+                            Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
+                        <FontIcon
+                            Glyph="&#xE70F;"
+                            Style="{StaticResource RailIcon}"
+                            Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+                        <Border
+                            Style="{StaticResource RailBadge}"
+                            Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}"
+                            views:Pulse.IsActive="{x:Bind Session.Status.HasFreshChanges, Mode=OneWay}">
+                            <TextBlock Style="{StaticResource RailBadgeText}" Text="{x:Bind Session.Status.ChangeCount, Mode=OneWay}" />
+                        </Border>
+                    </Grid>
                     <Button.Flyout>
                         <Flyout
                             x:Name="FilesFlyout"
                             AreOpenCloseAnimationsEnabled="False"
                             Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource DetailFlyout}"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
                             Opening="OnDetailFlyoutOpening"
                             Placement="LeftEdgeAlignedTop">
-                            <StackPanel Width="340" Spacing="10">
-                                <TextBlock
-                                    Margin="8"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="No files changed in this session."
-                                    Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
-                                <StackPanel Spacing="2" Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
-                                    <ToggleButton
-                                        x:Name="SessionChangesSection"
-                                        HorizontalAlignment="Stretch"
-                                        IsChecked="True"
-                                        Style="{StaticResource SectionHeader}">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="Session changes" />
-                                            <Border
-                                                Background="{StaticResource KindEditTintBrush}"
-                                                Style="{StaticResource CountChip}"
-                                                views:Pulse.IsActive="{x:Bind Session.Status.HasFreshChanges, Mode=OneWay}">
-                                                <TextBlock
-                                                    Foreground="{StaticResource KindEditBrush}"
-                                                    Style="{StaticResource CountChipText}"
-                                                    Text="{x:Bind Session.Status.ChangeCount, Mode=OneWay}" />
-                                            </Border>
-                                        </StackPanel>
-                                    </ToggleButton>
-
-                                    <StackPanel
-                                        Margin="0,0,0,6"
-                                        Spacing="2"
-                                        Visibility="{x:Bind SessionChangesSection.IsChecked, Mode=OneWay, Converter={StaticResource NullableBoolToVisibility}}">
+                            <StackPanel Width="300" Spacing="8">
+                                <Grid Margin="8,0">
+                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Session changes" />
+                                    <Border
+                                        Background="{StaticResource KindEditTintBrush}"
+                                        Style="{StaticResource RailCountChip}"
+                                        Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
                                         <TextBlock
-                                            Margin="8,0,8,4"
-                                            FontSize="11.5"
-                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                            Text="{x:Bind Session.Status.ChangeSummary, Mode=OneWay}"
-                                            TextWrapping="Wrap" />
-                                        <ListView
-                                            MaxHeight="420"
-                                            IsItemClickEnabled="True"
-                                            ItemClick="OnChangeClick"
-                                            ItemContainerStyle="{StaticResource PanelItem}"
-                                            ItemsSource="{x:Bind Session.Status.Changes, Mode=OneWay}"
-                                            SelectionMode="None">
-                                            <ListView.ItemTemplate>
-                                                <DataTemplate x:DataType="vm:SessionFileChange">
-                                                    <Grid ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind Path}">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Ellipse
-                                                            Width="7"
-                                                            Height="7"
-                                                            VerticalAlignment="Center"
-                                                            Fill="{x:Bind Kind, Mode=OneWay, Converter={StaticResource FileChangeBrush}}"
-                                                            ToolTipService.ToolTip="{x:Bind KindText, Mode=OneWay}"
-                                                            views:Pulse.IsActive="{x:Bind IsFresh, Mode=OneWay}" />
-                                                        <StackPanel Grid.Column="1" Spacing="0">
-                                                            <TextBlock
-                                                                FontSize="12"
-                                                                Text="{x:Bind Name}"
-                                                                TextTrimming="CharacterEllipsis"
-                                                                TextWrapping="NoWrap" />
-                                                            <TextBlock
-                                                                FontSize="10.5"
-                                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                                Text="{x:Bind Directory}"
-                                                                TextTrimming="CharacterEllipsis"
-                                                                TextWrapping="NoWrap" />
-                                                        </StackPanel>
-                                                        <TextBlock
-                                                            Grid.Column="2"
-                                                            VerticalAlignment="Center"
-                                                            FontFamily="Cascadia Mono, Consolas"
-                                                            FontSize="11">
-                                                            <Run Foreground="{StaticResource DiffAddedForegroundBrush}" Text="{x:Bind AddedText, Mode=OneWay}" />
-                                                            <Run Foreground="{StaticResource DiffRemovedForegroundBrush}" Text="{x:Bind RemovedText, Mode=OneWay}" />
-                                                        </TextBlock>
-                                                    </Grid>
-                                                </DataTemplate>
-                                            </ListView.ItemTemplate>
-                                        </ListView>
-                                    </StackPanel>
+                                            Foreground="{StaticResource KindEditBrush}"
+                                            Style="{StaticResource RailCountChipText}"
+                                            Text="{x:Bind Session.Status.ChangeCount, Mode=OneWay}" />
+                                    </Border>
+                                </Grid>
+
+                                <StackPanel
+                                    Margin="8,0,8,4"
+                                    Spacing="2"
+                                    Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}">
+                                    <TextBlock Style="{StaticResource RailEmptyTitle}" Text="No files changed" />
+                                    <TextBlock Style="{StaticResource RailEmptyHint}" Text="Files the agent edits in this session are listed here." />
                                 </StackPanel>
+
+                                <TextBlock
+                                    Margin="8,0"
+                                    Style="{StaticResource RailFlyoutNote}"
+                                    Text="{x:Bind Session.Status.ChangeSummary, Mode=OneWay}"
+                                    Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+
+                                <ListView
+                                    MaxHeight="320"
+                                    IsItemClickEnabled="True"
+                                    ItemClick="OnChangeClick"
+                                    ItemContainerStyle="{StaticResource RailRow}"
+                                    ItemsSource="{x:Bind Session.Status.Changes, Mode=OneWay}"
+                                    SelectionMode="None"
+                                    Visibility="{x:Bind Session.Status.ChangeCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:SessionFileChange">
+                                            <Grid ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind Path}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Ellipse
+                                                    Width="7"
+                                                    Height="7"
+                                                    VerticalAlignment="Center"
+                                                    Fill="{x:Bind Kind, Mode=OneWay, Converter={StaticResource FileChangeBrush}}"
+                                                    ToolTipService.ToolTip="{x:Bind KindText, Mode=OneWay}"
+                                                    views:Pulse.IsActive="{x:Bind IsFresh, Mode=OneWay}" />
+                                                <StackPanel Grid.Column="1" Spacing="0">
+                                                    <TextBlock Style="{StaticResource RailRowTitle}" Text="{x:Bind Name}" />
+                                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Directory}" />
+                                                </StackPanel>
+                                                <TextBlock
+                                                    Grid.Column="2"
+                                                    VerticalAlignment="Center"
+                                                    FontFamily="Cascadia Mono, Consolas"
+                                                    FontSize="11">
+                                                    <Run Foreground="{StaticResource DiffAddedForegroundBrush}" Text="{x:Bind AddedText, Mode=OneWay}" />
+                                                    <Run Foreground="{StaticResource DiffRemovedForegroundBrush}" Text="{x:Bind RemovedText, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
                             </StackPanel>
                         </Flyout>
                     </Button.Flyout>
@@ -698,108 +539,96 @@
                 <!--  Artifacts  -->
                 <Button
                     AutomationProperties.Name="Artifacts"
-                    Style="{StaticResource CompactAction}"
+                    Style="{StaticResource RailButton}"
                     ToolTipService.ToolTip="Artifacts">
-                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                    <Grid Width="40" Height="40">
                         <FontIcon
-                            FontSize="13"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Glyph="&#xE8A5;" />
-                        <TextBlock
-                            MaxWidth="38"
-                            HorizontalAlignment="Center"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind Session.Artifacts.Count, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                            Glyph="&#xE8A5;"
+                            Style="{StaticResource RailIconIdle}"
+                            Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
+                        <FontIcon
+                            Glyph="&#xE8A5;"
+                            Style="{StaticResource RailIcon}"
+                            Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+                        <Border Style="{StaticResource RailBadge}" Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                            <TextBlock Style="{StaticResource RailBadgeText}" Text="{x:Bind Session.Artifacts.Count, Mode=OneWay}" />
+                        </Border>
+                    </Grid>
                     <Button.Flyout>
                         <Flyout
                             x:Name="ArtifactsFlyout"
                             AreOpenCloseAnimationsEnabled="False"
                             Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource DetailFlyout}"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
                             Opening="OnDetailFlyoutOpening"
                             Placement="LeftEdgeAlignedTop">
-                            <StackPanel Width="340" Spacing="10">
-                                <TextBlock
-                                    Margin="8"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="No artifacts yet."
-                                    Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
-                                <StackPanel Spacing="2" Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
-                                    <ToggleButton
-                                        x:Name="PlansSection"
-                                        HorizontalAlignment="Stretch"
-                                        IsChecked="True"
-                                        Style="{StaticResource SectionHeader}">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="Artifacts" />
-                                            <Border Background="{StaticResource KindPlanTintBrush}" Style="{StaticResource CountChip}">
-                                                <TextBlock
-                                                    Foreground="{StaticResource KindPlanBrush}"
-                                                    Style="{StaticResource CountChipText}"
-                                                    Text="{x:Bind Session.Artifacts.Count, Mode=OneWay}" />
-                                            </Border>
-                                        </StackPanel>
-                                    </ToggleButton>
+                            <StackPanel Width="300" Spacing="8">
+                                <Grid Margin="8,0">
+                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Artifacts" />
+                                    <Border
+                                        Background="{StaticResource KindPlanTintBrush}"
+                                        Style="{StaticResource RailCountChip}"
+                                        Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                        <TextBlock
+                                            Foreground="{StaticResource KindPlanBrush}"
+                                            Style="{StaticResource RailCountChipText}"
+                                            Text="{x:Bind Session.Artifacts.Count, Mode=OneWay}" />
+                                    </Border>
+                                </Grid>
 
-                                    <ListView
-                                        MaxHeight="420"
-                                        Margin="0,0,0,6"
-                                        IsItemClickEnabled="True"
-                                        ItemClick="OnArtifactClick"
-                                        ItemContainerStyle="{StaticResource PanelItem}"
-                                        ItemsSource="{x:Bind Session.Artifacts, Mode=OneWay}"
-                                        SelectionMode="None"
-                                        Visibility="{x:Bind PlansSection.IsChecked, Mode=OneWay, Converter={StaticResource NullableBoolToVisibility}}">
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:SessionArtifact">
-                                                <Grid ColumnSpacing="10">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Border
-                                                        Width="26"
-                                                        Height="26"
-                                                        Background="{StaticResource KindPlanTintBrush}"
-                                                        CornerRadius="6">
-                                                        <FontIcon
-                                                            FontSize="12"
-                                                            Foreground="{StaticResource KindPlanBrush}"
-                                                            Glyph="{x:Bind Glyph}" />
-                                                    </Border>
-                                                    <StackPanel
-                                                        Grid.Column="1"
-                                                        VerticalAlignment="Center"
-                                                        Spacing="0">
-                                                        <TextBlock
-                                                            FontSize="12"
-                                                            Text="{x:Bind Title, Mode=OneWay}"
-                                                            TextTrimming="CharacterEllipsis"
-                                                            TextWrapping="NoWrap" />
-                                                        <TextBlock
-                                                            FontSize="10.5"
-                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                            TextTrimming="CharacterEllipsis"
-                                                            TextWrapping="NoWrap">
-                                                            <Run Text="{x:Bind Subtitle}" /><Run Text=" · " /><Run Text="{x:Bind UpdatedAt, Mode=OneWay, Converter={StaticResource RelativeTime}}" />
-                                                        </TextBlock>
-                                                    </StackPanel>
-                                                    <TextBlock
-                                                        Grid.Column="2"
-                                                        VerticalAlignment="Center"
-                                                        FontSize="10.5"
-                                                        Foreground="{x:Bind Status, Mode=OneWay, Converter={StaticResource ArtifactStatusBrush}}"
-                                                        Text="{x:Bind StatusText, Mode=OneWay}" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
+                                <StackPanel
+                                    Margin="8,0,8,4"
+                                    Spacing="2"
+                                    Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}">
+                                    <TextBlock Style="{StaticResource RailEmptyTitle}" Text="No artifacts yet" />
+                                    <TextBlock Style="{StaticResource RailEmptyHint}" Text="Plans and documents the agent produces show up here." />
                                 </StackPanel>
+
+                                <ListView
+                                    MaxHeight="320"
+                                    IsItemClickEnabled="True"
+                                    ItemClick="OnArtifactClick"
+                                    ItemContainerStyle="{StaticResource RailRow}"
+                                    ItemsSource="{x:Bind Session.Artifacts, Mode=OneWay}"
+                                    SelectionMode="None"
+                                    Visibility="{x:Bind Session.Artifacts.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:SessionArtifact">
+                                            <Grid ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border
+                                                    Width="26"
+                                                    Height="26"
+                                                    Background="{StaticResource KindPlanTintBrush}"
+                                                    CornerRadius="6">
+                                                    <FontIcon
+                                                        FontSize="12"
+                                                        Foreground="{StaticResource KindPlanBrush}"
+                                                        Glyph="{x:Bind Glyph}" />
+                                                </Border>
+                                                <StackPanel
+                                                    Grid.Column="1"
+                                                    VerticalAlignment="Center"
+                                                    Spacing="0">
+                                                    <TextBlock Style="{StaticResource RailRowTitle}" Text="{x:Bind Title, Mode=OneWay}" />
+                                                    <TextBlock Style="{StaticResource RailRowNote}">
+                                                        <Run Text="{x:Bind Subtitle}" /><Run Text=" · " /><Run Text="{x:Bind UpdatedAt, Mode=OneWay, Converter={StaticResource RelativeTime}}" />
+                                                    </TextBlock>
+                                                </StackPanel>
+                                                <TextBlock
+                                                    Grid.Column="2"
+                                                    VerticalAlignment="Center"
+                                                    FontSize="10.5"
+                                                    Foreground="{x:Bind Status, Mode=OneWay, Converter={StaticResource ArtifactStatusBrush}}"
+                                                    Text="{x:Bind StatusText, Mode=OneWay}" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
                             </StackPanel>
                         </Flyout>
                     </Button.Flyout>
@@ -808,61 +637,54 @@
                 <!--  History: the CLI's past conversations, resumed natively in a new tab  -->
                 <Button
                     AutomationProperties.Name="History"
-                    Style="{StaticResource CompactAction}"
+                    Style="{StaticResource RailButton}"
                     ToolTipService.ToolTip="History">
-                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                    <Grid Width="40" Height="40">
                         <FontIcon
-                            FontSize="13"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Glyph="&#xE81C;" />
-                        <TextBlock
-                            MaxWidth="38"
-                            HorizontalAlignment="Center"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind HistoryCount, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                            Glyph="&#xE81C;"
+                            Style="{StaticResource RailIconIdle}"
+                            Visibility="{x:Bind HistoryCount, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
+                        <FontIcon
+                            Glyph="&#xE81C;"
+                            Style="{StaticResource RailIcon}"
+                            Visibility="{x:Bind HistoryCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+                        <Border Style="{StaticResource RailBadge}" Visibility="{x:Bind HistoryCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
+                            <TextBlock Style="{StaticResource RailBadgeText}" Text="{x:Bind HistoryCount, Mode=OneWay}" />
+                        </Border>
+                    </Grid>
                     <Button.Flyout>
                         <Flyout
                             x:Name="HistoryFlyout"
                             AreOpenCloseAnimationsEnabled="False"
                             Closed="OnDetailFlyoutClosed"
-                            FlyoutPresenterStyle="{StaticResource DetailFlyout}"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
                             Opening="OnDetailFlyoutOpening"
                             Placement="LeftEdgeAlignedBottom">
-                            <StackPanel Width="340" Spacing="6">
-                                <StackPanel
-                                    Margin="6,0,0,0"
-                                    Orientation="Horizontal"
-                                    Spacing="8">
-                                    <TextBlock
-                                        FontSize="12"
-                                        FontWeight="SemiBold"
-                                        Text="History" />
+                            <StackPanel Width="300" Spacing="8">
+                                <Grid Margin="8,0">
+                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="History" />
                                     <Border
                                         Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                        Style="{StaticResource CountChip}"
+                                        Style="{StaticResource RailCountChip}"
                                         Visibility="{x:Bind HistoryCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
                                         <TextBlock
                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Style="{StaticResource CountChipText}"
+                                            Style="{StaticResource RailCountChipText}"
                                             Text="{x:Bind HistoryCount, Mode=OneWay}" />
                                     </Border>
-                                </StackPanel>
+                                </Grid>
                                 <TextBlock
                                     x:Name="HistoryHint"
-                                    Margin="6,0,6,4"
-                                    FontSize="11"
-                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                    TextWrapping="Wrap" />
+                                    Margin="8,0,8,4"
+                                    Style="{StaticResource RailFlyoutNote}" />
                                 <ListView
                                     x:Name="HistoryList"
-                                    MaxHeight="480"
+                                    MaxHeight="420"
                                     IsItemClickEnabled="True"
                                     ItemClick="OnHistoryClick"
-                                    ItemContainerStyle="{StaticResource PanelItem}"
-                                    SelectionMode="None">
+                                    ItemContainerStyle="{StaticResource RailRow}"
+                                    SelectionMode="None"
+                                    Visibility="{x:Bind HistoryCount, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="views:TerminalHistoryRow">
                                             <Grid ColumnSpacing="10" ToolTipService.ToolTip="{x:Bind Tip}">
@@ -871,15 +693,8 @@
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Spacing="0">
-                                                    <TextBlock
-                                                        FontSize="12"
-                                                        Text="{x:Bind Title}"
-                                                        TextTrimming="CharacterEllipsis"
-                                                        TextWrapping="NoWrap" />
-                                                    <TextBlock
-                                                        FontSize="10.5"
-                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                        Text="{x:Bind Meta}" />
+                                                    <TextBlock Style="{StaticResource RailRowTitle}" Text="{x:Bind Title}" />
+                                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Meta}" />
                                                 </StackPanel>
                                                 <FontIcon
                                                     Grid.Column="1"

@@ -64,7 +64,12 @@ public sealed partial class EditorTab : UserControl
         _fileCheckTimer.Interval = TimeSpan.FromSeconds(1);
         _fileCheckTimer.Tick += (_, _) => _ = CheckAndUpdateIfModifiedAsync();
         Loaded += (_, _) => { _fileCheckTimer.Start(); _ = CheckAndUpdateIfModifiedAsync(); };
-        Unloaded += (_, _) => _fileCheckTimer.Stop();
+        Unloaded += (_, _) =>
+        {
+            _fileCheckTimer.Stop();
+            // A tab that leaves the screen (switched away, closed, moved) must not keep playing.
+            PauseMedia();
+        };
 
         _zoomSettleTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(120);
@@ -152,6 +157,15 @@ public sealed partial class EditorTab : UserControl
     {
         _wordCountTimer.Stop();
         _zoomSettleTimer.Stop();
+        _fileCheckTimer.Stop();
+        _diffTimer?.Stop();
+        ++_loadSequence; // an open still in flight must not start playback after the tab is gone
+
+        // Closing the tab must silence it and let go of the file: the player otherwise keeps
+        // decoding (and playing sound) in the background, and the hex viewer keeps its handle.
+        StopMedia();
+        ImagePreview.Source = null;
+        HexView.Close();
         FileEditor.Close();
     }
 
@@ -204,12 +218,7 @@ public sealed partial class EditorTab : UserControl
             _focusQuery = "";
         }
 
-        if (_previewing)
-        {
-            _previewing = false;
-            MarkdownPreviewHost.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
-            FileEditor.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
-        }
+        ExitMarkdownPreview();
 
         _highlights = spans;
         _currentHighlight = spans.Count > 0 ? Math.Clamp(current, 0, spans.Count - 1) : -1;
@@ -229,6 +238,17 @@ public sealed partial class EditorTab : UserControl
         {
             // A file loaded a moment ago has no line metrics yet; reveal after layout.
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => Reveal(_currentHighlight, moveCaret));
+        }
+    }
+
+    /// <summary>Back from the rendered Markdown to the editor.</summary>
+    private void ExitMarkdownPreview()
+    {
+        if (_previewing)
+        {
+            _previewing = false;
+            MarkdownPreviewHost.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            FileEditor.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
         }
     }
 
@@ -559,8 +579,9 @@ public sealed partial class EditorTab : UserControl
     /// <summary>Loads a file into this tab and applies per-language highlighting.</summary>
     public async Task OpenFileAsync(string path)
     {
-        // Highlights belong to the file they were found in.
+        // Highlights belong to the file they were found in, and so does a rendered preview.
         ClearHighlights();
+        ExitMarkdownPreview();
         ImagePreview.Source = null;
         StopMedia();
         HexView.Close();
@@ -731,22 +752,53 @@ public sealed partial class EditorTab : UserControl
         }
     }
 
+    private void PauseMedia()
+    {
+        try
+        {
+            MediaPlayer.MediaPlayer?.Pause();
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // A player with no source has nothing to pause.
+        }
+    }
+
     /// <summary>Releases the player so the file isn't locked and nothing keeps playing in a closed tab.</summary>
     private void StopMedia()
     {
+        PauseMedia();
         if (MediaPlayer.MediaPlayer is { } player)
         {
-            player.Pause();
+            // The element's Source only detaches its own reference; the underlying player
+            // keeps the stream open (and audible) until its source is cleared too.
+            player.Source = null;
         }
 
-        MediaPlayer.Source = null;
+        if (MediaPlayer.Source is IDisposable disposable)
+        {
+            MediaPlayer.Source = null;
+            disposable.Dispose();
+        }
+        else
+        {
+            MediaPlayer.Source = null;
+        }
+
+        AudioPlaceholder.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
     }
+
+    private static readonly HashSet<string> AudioExtensions =
+        new(StringComparer.OrdinalIgnoreCase) { ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".wma", ".opus" };
 
     private void PlayMedia(string path)
     {
         try
         {
             MediaPlayer.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(path));
+            var audio = AudioExtensions.Contains(Path.GetExtension(path));
+            AudioTitle.Text = Path.GetFileName(path);
+            AudioPlaceholder.Visibility = audio ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
         }
         catch (Exception ex) when (ex is UriFormatException or System.Runtime.InteropServices.COMException)
         {
@@ -764,30 +816,44 @@ public sealed partial class EditorTab : UserControl
     /// </summary>
     private async Task ShowImageAsync(string path)
     {
+        ImageInfo.Text = "";
+        ImageZoomText.Text = "";
         try
         {
-            using var stream = new MemoryStream(await File.ReadAllBytesAsync(path));
+            var bytes = await File.ReadAllBytesAsync(path);
+            using var stream = new MemoryStream(bytes);
             using var random = stream.AsRandomAccessStream();
 
             Microsoft.UI.Xaml.Media.ImageSource source;
+            double width, height;
             if (string.Equals(Path.GetExtension(path), ".svg", StringComparison.OrdinalIgnoreCase))
             {
                 var svg = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource();
                 await svg.SetSourceAsync(random);
                 source = svg;
+                (width, height) = (svg.RasterizePixelWidth, svg.RasterizePixelHeight);
             }
             else
             {
                 var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
                 await bitmap.SetSourceAsync(random);
                 source = bitmap;
+                (width, height) = (bitmap.PixelWidth, bitmap.PixelHeight);
             }
 
             // A newer file may have been opened while this one decoded.
-            if (ViewModel.FilePath == path)
+            if (ViewModel.FilePath != path)
             {
-                ImagePreview.Source = source;
+                return;
             }
+
+            ImagePreview.Source = source;
+            var kind = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+            ImageInfo.Text = width > 0 && height > 0
+                ? $"{width:0} × {height:0} px  ·  {kind}  ·  {FormatBytes(bytes.Length)}"
+                : $"{kind}  ·  {FormatBytes(bytes.Length)}";
+            _imageFitPending = true;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, FitImage);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
@@ -798,6 +864,67 @@ public sealed partial class EditorTab : UserControl
             }
         }
     }
+
+    /// <summary>True until the user zooms by hand: resizing the tab keeps a fitted image fitted.</summary>
+    private bool _imageFitPending;
+
+    private void OnImageFitClick(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    {
+        _imageFitPending = true;
+        FitImage();
+    }
+
+    private void OnImageActualSizeClick(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    {
+        _imageFitPending = false;
+        ImageScroller.ChangeView(null, null, 1f, disableAnimation: true);
+        ImageZoomText.Text = "100%";
+    }
+
+    private void OnImageScrollerSizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs e)
+    {
+        if (_imageFitPending)
+        {
+            FitImage();
+        }
+    }
+
+    private void OnImageViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (ImagePreview.Source is not null)
+        {
+            ImageZoomText.Text = $"{ImageScroller.ZoomFactor * 100:0}%";
+        }
+    }
+
+    /// <summary>Shrinks a large image to the visible area; small ones stay at their real size, never blown up.</summary>
+    private void FitImage()
+    {
+        if (ImagePreview.Source is null || ImageScroller.ViewportWidth <= 0 || ImageScroller.ViewportHeight <= 0)
+        {
+            return;
+        }
+
+        ImagePreview.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = ImagePreview.DesiredSize;
+        if (size.Width <= 0 || size.Height <= 0)
+        {
+            return;
+        }
+
+        var fit = Math.Min(1.0, Math.Min((ImageScroller.ViewportWidth - 16) / size.Width, (ImageScroller.ViewportHeight - 16) / size.Height));
+        var zoom = (float)Math.Clamp(fit, ImageScroller.MinZoomFactor, 1.0);
+        ImageScroller.ChangeView(0, 0, zoom, disableAnimation: true);
+        ImageZoomText.Text = $"{zoom * 100:0}%";
+    }
+
+    private static string FormatBytes(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes:N0} bytes",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        < 1024L * 1024 * 1024 => $"{bytes / 1024.0 / 1024.0:0.#} MB",
+        _ => $"{bytes / 1024.0 / 1024.0 / 1024.0:0.##} GB",
+    };
 
     private void OpenExternally()
     {
