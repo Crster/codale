@@ -52,6 +52,41 @@ public class TerminalEmulatorTests
     }
 
     [Fact]
+    public void A_plain_screen_erase_keeps_the_scrollback()
+    {
+        var emulator = NewEmulator(cols: 10, rows: 3);
+        emulator.Feed("1\r\n2\r\n3\r\n4\r\n5");
+        emulator.Feed("\x1b[2J");
+        Assert.Equal(2, emulator.ScrollbackCount);
+    }
+
+    [Fact]
+    public void An_armed_screen_erase_also_drops_the_scrollback()
+    {
+        // An agent CLI's /clear behind ConPTY: the old screen is pushed into history, then ED 2.
+        var emulator = NewEmulator(cols: 10, rows: 3);
+        emulator.Feed("1\r\n2\r\n3\r\n4\r\n5");
+        emulator.ArmScrollbackClear();
+        emulator.Feed("\r\n\r\n\r\n\x1b[2J\x1b[Hfresh");
+        Assert.Equal(0, emulator.ScrollbackCount);
+        Assert.Equal("fresh", LineText(emulator, 0));
+
+        emulator.DisarmScrollbackClear();
+        emulator.Feed("\r\na\r\nb\r\nc\x1b[2J");
+        Assert.Equal(1, emulator.ScrollbackCount);
+    }
+
+    [Fact]
+    public void Clearing_the_scrollback_leaves_the_screen()
+    {
+        var emulator = NewEmulator(cols: 10, rows: 3);
+        emulator.Feed("1\r\n2\r\n3\r\n4");
+        emulator.ClearScrollback();
+        Assert.Equal(0, emulator.ScrollbackCount);
+        Assert.Equal("2", LineText(emulator, 0));
+    }
+
+    [Fact]
     public void LastContentLine_ignores_erased_trailing_rows()
     {
         var emulator = NewEmulator(cols: 20, rows: 5);

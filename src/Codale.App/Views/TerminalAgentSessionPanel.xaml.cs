@@ -17,26 +17,6 @@ using Microsoft.UI.Xaml.Data;
 
 namespace Codale.App.Views;
 
-/// <summary>One bar in the panel's vitals: a label, what it reads, and how full it is.</summary>
-public sealed partial class UsageMeter(string label, string summary, double percent) : ObservableObject
-{
-    [ObservableProperty]
-    public partial string Label { get; set; } = label;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Tip))]
-    public partial string Summary { get; set; } = summary;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PercentText))]
-    public partial double Percent { get; set; } = percent;
-
-    /// <summary>The rail ring's tooltip, e.g. "Context: 42,000 / 200,000".</summary>
-    public string Tip => $"{char.ToUpperInvariant(Label[0])}{Label[1..].ToLowerInvariant()}: {Summary}";
-
-    public string PercentText => $"{Percent:0}%";
-}
-
 /// <summary>One stored conversation of the panel's CLI, shown in the History view.</summary>
 public sealed class TerminalHistoryRow(TranscriptSummary summary, bool canResume)
 {
@@ -70,6 +50,8 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
     private int _ticks;
     private bool _probing;
     private string? _codexSessionId;
+    private bool _statusLineLimits;
+    private bool _forceUsage;
     private FileSystemWatcher? _watcher;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _historyDebounce;
 
@@ -83,7 +65,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
         _elapsedTimer.Interval = TimeSpan.FromSeconds(1);
         _elapsedTimer.Tick += (_, _) =>
         {
-            DeterminateRingSync.Refresh(VitalsRings);
+            DeterminateRingSync.Refresh(UsageRing);
             foreach (var task in Session?.RunningTasks.Where(t => t.IsRunning).ToList() ?? [])
             {
                 task.RefreshElapsed();
@@ -112,10 +94,6 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
 
     public CliUpdateViewModel CliUpdate { get; } = new();
 
-    public ObservableCollection<UsageMeter> Vitals { get; } = [];
-
-    public bool HasVitals => Vitals.Count > 0;
-
     public string? ClaudeContextPath { get; set; }
 
     public ChatViewModel? Session
@@ -136,6 +114,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
             field = value;
             ((CollectionViewSource)Resources["GroupedBackgroundTasks"]).Source = value?.TaskGroups;
             _codexSessionId = null;
+            _statusLineLimits = false;
             _reader = null;
             StopWatchingHistory();
 
@@ -312,6 +291,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
         }
 
         _probing = true;
+        Raise(nameof(CanRefreshUsage));
         try
         {
             if (session.TerminalCli.Id == "codex")
@@ -331,6 +311,17 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
                         session.Status.Apply(codexLimits);
                     }
                 }
+
+                // Before the session's first request (and between them) the plan's windows come from the backend.
+                if (_ticks++ >= UsageEveryTicks)
+                {
+                    _ticks = 0;
+                    if (await CodexUsageClient.FetchAsync(CodaleAccount.UserCodexHome) is { } limits &&
+                        ReferenceEquals(Session, session))
+                    {
+                        session.Status.Apply(limits);
+                    }
+                }
             }
             else
             {
@@ -340,13 +331,23 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
                 {
                     session.Status.ContextTokens = reading.Tokens;
                     session.Status.ContextWindow = reading.ContextWindow;
+
+                    // Claude Code 2.1.80+ hands the status line the rate limits of the account this very
+                    // terminal is signed in to, fresh from each response: no endpoint call, no 429s.
+                    if (reading.Limits is { } fromStatusLine)
+                    {
+                        session.Status.Apply(fromStatusLine);
+                        _statusLineLimits = true;
+                    }
                 }
 
-                if (_ticks++ >= UsageEveryTicks)
+                // Before the first response, or on an older CLI, ask the usage endpoint (as /usage does).
+                // The terminal's CLI runs on the user's own sign-in, not Codale's: its quota is that account's.
+                if (_ticks++ >= UsageEveryTicks && (!_statusLineLimits || _forceUsage))
                 {
                     _ticks = 0;
-                    // The terminal's CLI runs on the default account, not Codale's: its quota is that account's.
-                    if (await ClaudeUsageClient.FetchAsync(CodaleAccount.UserClaudeHome) is { } limits)
+                    if (await ClaudeUsageClient.FetchAsync(CodaleAccount.UserClaudeHome) is { } limits &&
+                        ReferenceEquals(Session, session))
                     {
                         session.Status.Apply(limits);
                     }
@@ -360,112 +361,172 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
         }
         finally
         {
+            _forceUsage = false;
             _probing = false;
+            Raise(nameof(CanRefreshUsage));
         }
     }
 
+    /// <summary>The usage ring, its flyout and the shortcuts all read the session's status: re-read them together.</summary>
     private void RefreshVitals()
     {
-        if (Session?.Status is not { } status)
+        foreach (var name in new[]
         {
-            if (Vitals.Count > 0)
+            nameof(UsagePercent), nameof(UsagePercentText), nameof(UsageTip), nameof(HasAnyUsage),
+            nameof(UsageHint), nameof(UsageSource), nameof(HasSlashCommands), nameof(HasUsagePage), nameof(ClearTip),
+        })
+        {
+            Raise(name);
+        }
+    }
+
+    private StatusViewModel? Status => Session?.Status;
+
+    private bool HasQuota => Status is { } s && (s.HasFiveHour || s.HasSevenDay);
+
+    /// <summary>Whether the flyout has anything to show beyond its hint.</summary>
+    public bool HasAnyUsage => HasQuota || Status?.HasContextWindow == true;
+
+    /// <summary>
+    /// The ring: the account window closest to its limit, as the chat panel's ring shows; the session's
+    /// context when the account reports no quota (an API key, or a CLI Codale cannot read usage for).
+    /// </summary>
+    public double UsagePercent => Status is not { } s ? 0
+        : s.HasFiveHour && s.HasSevenDay ? Math.Max(s.FiveHourPercent, s.SevenDayPercent)
+        : s.HasFiveHour ? s.FiveHourPercent
+        : s.HasSevenDay ? s.SevenDayPercent
+        : s.HasContextWindow ? s.ContextPercent : 0;
+
+    public string UsagePercentText => HasAnyUsage ? $"{UsagePercent:0}%" : "—";
+
+    public string UsageTip
+    {
+        get
+        {
+            if (Status is not { } s || !HasAnyUsage)
             {
-                Vitals.Clear();
-                Raise(nameof(HasVitals));
+                return "Usage";
             }
 
+            var lines = new List<string>();
+            if (s.HasFiveHour) lines.Add($"5-hour limit: {s.FiveHourText} · {s.FiveHourResetText}");
+            if (s.HasSevenDay) lines.Add($"{s.LongWindowLabel}: {s.SevenDayText} · {s.SevenDayResetText}");
+            if (s.HasContextWindow) lines.Add($"Context: {s.ContextSummary}");
+            return string.Join("\n", lines);
+        }
+    }
+
+    /// <summary>Whose usage this is: the terminal's CLI runs on the user's own sign-in, not Codale's.</summary>
+    public string UsageSource => $"{CliName} account";
+
+    public string UsageHint => Session?.TerminalCli?.Id switch
+    {
+        "claude" or "codex" => "Usage shows here once the account and the session report it.",
+        _ => $"Codale cannot read {CliName}'s usage. Its own /usage or /status command shows it in the terminal.",
+    };
+
+    /// <summary>Claude Code and Codex take /clear and /compact; other CLIs get only the keyboard shortcuts.</summary>
+    public bool HasSlashCommands => Session?.TerminalCli?.Id is "claude" or "codex";
+
+    public bool HasUsagePage => Session?.TerminalCli?.Id is "claude" or "codex";
+
+    public bool CanRefreshUsage => !_probing;
+
+    public string ClearTip => Session?.TerminalCli?.Id == "codex"
+        ? "Start a new conversation (/new)"
+        : "Start a new conversation (/clear)";
+
+    /// <summary>A usage meter segment: a share of 0-100 as a star column width.</summary>
+    public GridLength Star(double percent) => new(Math.Clamp(percent, 0, 100), GridUnitType.Star);
+
+    /// <summary>The unfilled rest of a usage meter.</summary>
+    public GridLength Remainder(double percent) => Star(100 - percent);
+
+    private void OnUsageFlyoutOpening(object sender, object e)
+    {
+        _railFlyouts.Opening(sender);
+
+        // Reset countdowns are computed when read; opening shows them fresh.
+        Raise(nameof(Session));
+        RefreshVitals();
+    }
+
+    private void OnRefreshUsageClick(object sender, RoutedEventArgs e)
+    {
+        _ticks = UsageEveryTicks;
+        _forceUsage = true;
+        OnTick();
+    }
+
+    private async void OnUsageDetailsClick(object sender, RoutedEventArgs e)
+    {
+        UsageFlyout.Hide();
+        var url = Session?.TerminalCli?.Id == "codex"
+            ? "https://chatgpt.com/codex/settings/usage"
+            : "https://claude.ai/settings/usage";
+        await Windows.System.Launcher.LaunchUriAsync(new Uri(url));
+    }
+
+    #endregion
+
+    #region Shortcuts
+
+    /// <summary>The terminal the CLI runs in, which the rail's shortcuts type into.</summary>
+    public Controls.TerminalView? Terminal { get; set; }
+
+    private void OnPasteClick(object sender, RoutedEventArgs e)
+    {
+        if (Terminal is { } terminal)
+        {
+            _ = terminal.PasteAsync();
+            terminal.Focus(FocusState.Programmatic);
+        }
+    }
+
+    // Esc is how Claude Code and Codex stop the running turn; it leaves the prompt alone.
+    private void OnInterruptClick(object sender, RoutedEventArgs e) => _ = SendAsync("\x1b");
+
+    private void OnClearConversationClick(object sender, RoutedEventArgs e)
+    {
+        Terminal?.ClearScrollbackOnAppClear();
+        _ = SendCommandAsync(Session?.TerminalCli?.Id == "codex" ? "/new" : "/clear");
+    }
+
+    private void OnCompactClick(object sender, RoutedEventArgs e)
+    {
+        UsageFlyout.Hide();
+        _ = SendCommandAsync("/compact");
+    }
+
+    private void OnClearScreenClick(object sender, RoutedEventArgs e)
+    {
+        if (Terminal is { } terminal)
+        {
+            terminal.Clear();
+            terminal.Focus(FocusState.Programmatic);
+        }
+    }
+
+    /// <summary>
+    /// Types a slash command, then presses Enter a moment later: sent in one write, the TUIs read the
+    /// burst as a paste and leave the command sitting in the prompt.
+    /// </summary>
+    private async Task SendCommandAsync(string command)
+    {
+        await SendAsync(command);
+        await Task.Delay(150);
+        await SendAsync("\r");
+    }
+
+    private async Task SendAsync(string text)
+    {
+        if (Terminal is not { } terminal)
+        {
             return;
         }
 
-        var desired = new List<(string Label, string Summary, double Percent)>();
-
-        if (status.HasContextWindow)
-        {
-            desired.Add(("CONTEXT", $"{status.ContextTokens:N0} / {status.ContextWindow:N0} · {status.ContextPercentText}", status.ContextPercent));
-        }
-
-        // Only show one usage bar: the rate limit quota closest to exhaustion (least remaining quota).
-        (string Summary, double Percent)? usage = null;
-        if (status.HasFiveHour && status.HasSevenDay)
-        {
-            usage = status.SevenDayPercent > status.FiveHourPercent
-                ? (status.SevenDaySummary, status.SevenDayPercent)
-                : (status.FiveHourSummary, status.FiveHourPercent);
-        }
-        else if (status.HasFiveHour)
-        {
-            usage = (status.FiveHourSummary, status.FiveHourPercent);
-        }
-        else if (status.HasSevenDay)
-        {
-            usage = (status.SevenDaySummary, status.SevenDayPercent);
-        }
-        else if (status.HasTokenUsage)
-        {
-            usage = (status.TokenUsageSummary, status.TokenUsagePercent);
-        }
-
-        if (usage is not null)
-        {
-            desired.Add(("USAGE", usage.Value.Summary, usage.Value.Percent));
-        }
-
-        var hadVitals = HasVitals;
-
-        // Remove any meters not matching a desired label, or duplicate labels.
-        var seenLabels = new HashSet<string>();
-        for (var i = Vitals.Count - 1; i >= 0; i--)
-        {
-            var label = Vitals[i].Label;
-            if (!desired.Any(d => d.Label == label) || !seenLabels.Add(label))
-            {
-                Vitals.RemoveAt(i);
-            }
-        }
-
-        // Add or update desired meters in order without recreating existing elements,
-        // avoiding repeated visual reset animations on every tick.
-        for (var i = 0; i < desired.Count; i++)
-        {
-            var (label, summary, percent) = desired[i];
-            var existingIndex = -1;
-            for (var j = 0; j < Vitals.Count; j++)
-            {
-                if (Vitals[j].Label == label)
-                {
-                    existingIndex = j;
-                    break;
-                }
-            }
-
-            if (existingIndex >= 0)
-            {
-                var meter = Vitals[existingIndex];
-                if (meter.Summary != summary)
-                {
-                    meter.Summary = summary;
-                }
-
-                if (Math.Abs(meter.Percent - percent) > 0.001)
-                {
-                    meter.Percent = percent;
-                }
-
-                if (existingIndex != i)
-                {
-                    Vitals.Move(existingIndex, i);
-                }
-            }
-            else
-            {
-                Vitals.Insert(Math.Min(i, Vitals.Count), new UsageMeter(label, summary, percent));
-            }
-        }
-
-        if (HasVitals != hadVitals)
-        {
-            Raise(nameof(HasVitals));
-        }
+        terminal.Focus(FocusState.Programmatic);
+        await terminal.SendInputAsync(text);
     }
 
     #endregion
@@ -673,6 +734,7 @@ public sealed partial class TerminalAgentSessionPanel : UserControl, INotifyProp
 
     private void HideDetails()
     {
+        UsageFlyout.Hide();
         TasksFlyout.Hide();
         FilesFlyout.Hide();
         ArtifactsFlyout.Hide();

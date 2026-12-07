@@ -491,6 +491,43 @@ public sealed partial class TerminalView : UserControl
         InvalidateAll();
     }
 
+    /// <summary>
+    /// Lets an application's own clear (an agent CLI's /clear) also drop the scrollback: for the next
+    /// couple of seconds every full-screen erase clears history too, and whatever the redraw pushed
+    /// into history before then is dropped when the window closes.
+    /// </summary>
+    public void ClearScrollbackOnAppClear()
+    {
+        Emulator.ArmScrollbackClear();
+        _appClearTimer ??= CreateAppClearTimer();
+        _appClearTimer.Stop();
+        _appClearTimer.Start();
+    }
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _appClearTimer;
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer CreateAppClearTimer()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(1.5);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            Emulator.DisarmScrollbackClear();
+            Emulator.ClearScrollback();
+            _pinned = true;
+            SyncScrollbar();
+            InvalidateAll();
+        };
+        return timer;
+    }
+
+    /// <summary>Sends text to the running program as if typed (a rail shortcut such as "/compact\r").</summary>
+    public Task SendInputAsync(string text) => WriteToShellAsync(text);
+
+    /// <summary>Enter was pressed on the main screen; carries the cursor row's text (an agent CLI's prompt line).</summary>
+    public event EventHandler<string>? LineSubmitted;
+
     public void SelectAll()
     {
         _singleCell = false;
@@ -1651,6 +1688,11 @@ public sealed partial class TerminalView : UserControl
             _ = PasteAsync();
             e.Handled = true;
             return;
+        }
+
+        if (e.Key == VirtualKey.Enter && !ctrl && !alt && !shift && !Emulator.InAlternate && LineSubmitted is { } submitted)
+        {
+            submitted(this, ReadCursorLine());
         }
 
         // Enter at a shell prompt: the screen shows exactly what the shell is about to run (history

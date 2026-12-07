@@ -32,6 +32,8 @@ public static class ClaudeUsageClient
             using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.Add("anthropic-beta", "oauth-2025-04-20");
+            // The endpoint serves Claude Code; without its user agent it rate-limits or refuses the call.
+            request.Headers.TryAddWithoutValidation("User-Agent", "claude-code/2.1.0");
 
             using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -49,7 +51,10 @@ public static class ClaudeUsageClient
         }
     }
 
-    /// <summary>Maps the endpoint's reply (utilization 0-100, ISO reset times) onto a snapshot (0-1).</summary>
+    /// <summary>
+    /// Maps the endpoint's reply (utilization 0-100, ISO reset times) onto a snapshot (0-1). The status
+    /// line's <c>rate_limits</c> has the same windows as used_percentage and epoch-second resets.
+    /// </summary>
     internal static RateLimitSnapshot? Parse(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object)
@@ -77,15 +82,32 @@ public static class ClaudeUsageClient
             return (null, null);
         }
 
-        double? utilization = window.TryGetProperty("utilization", out var u) && u.ValueKind == JsonValueKind.Number
-            ? u.GetDouble() / 100
-            : null;
-        DateTimeOffset? resetsAt = window.TryGetProperty("resets_at", out var r) && r.ValueKind == JsonValueKind.String &&
-                                   DateTimeOffset.TryParse(r.GetString(), out var at)
-            ? at
-            : null;
-        return (utilization, resetsAt);
+        double? utilization =
+            window.TryGetProperty("utilization", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() :
+            window.TryGetProperty("used_percentage", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetDouble() :
+            null;
+        return (utilization is { } percent ? Math.Clamp(percent, 0, 100) / 100 : null, ResetTime(window));
     }
+
+    private static DateTimeOffset? ResetTime(JsonElement window)
+    {
+        if (!window.TryGetProperty("resets_at", out var r))
+        {
+            return null;
+        }
+
+        if (r.ValueKind == JsonValueKind.String)
+        {
+            return DateTimeOffset.TryParse(r.GetString(), out var at) ? at
+                : long.TryParse(r.GetString(), out var text) ? FromEpoch(text) : null;
+        }
+
+        return r.ValueKind == JsonValueKind.Number && r.TryGetInt64(out var number) ? FromEpoch(number) : null;
+    }
+
+    // Seconds, or milliseconds once the number is too large to be seconds.
+    private static DateTimeOffset FromEpoch(long value) =>
+        value > 10_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(value) : DateTimeOffset.FromUnixTimeSeconds(value);
 
     private static string? ReadAccessToken(string claudeHome)
     {

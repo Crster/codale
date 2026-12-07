@@ -2100,12 +2100,12 @@ public sealed partial class ChatTab : UserControl
     }
 
     /// <summary>Longest clipboard text, in characters, that goes straight into the composer.</summary>
-    private const int MaxInlinePasteChars = 40_000;
+    private const int MaxInlinePasteChars = 255;
 
     /// <summary>
-    /// A WinUI TextBox cannot take megabytes of wrapped text - it hangs or crashes
-    /// natively - so a paste past the limit is saved to a temp file and attached,
-    /// the way a picked text file is, showing as a pill.
+    /// Long text would swamp the composer (and a WinUI TextBox hangs or crashes natively
+    /// on megabytes of wrapped text), so a paste past the limit is saved to a temp file
+    /// and attached, the way a picked text file is, showing as a chip.
     /// </summary>
     private async Task PasteTextAsync(DataPackageView content)
     {

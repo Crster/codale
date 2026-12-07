@@ -410,41 +410,40 @@
 
                                 <Border Height="1" Background="{ThemeResource ShellHairlineBrush}" />
 
-                                <StackPanel Spacing="5">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock
-                                            VerticalAlignment="Center"
-                                            Style="{StaticResource RailMeterLabel}"
-                                            Text="Context" />
-                                        <Button
-                                            Grid.Column="1"
-                                            Margin="0,-4,-8,-4"
-                                            Click="OnCompactClick"
-                                            IsEnabled="{x:Bind CanCompact, Mode=OneWay}"
-                                            Style="{StaticResource ShellTextButton}"
-                                            ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <FontIcon FontSize="10" Glyph="&#xF133;" />
-                                                <TextBlock Text="Compact" />
-                                            </StackPanel>
-                                        </Button>
-                                    </Grid>
-                                    <Grid
-                                        AutomationProperties.Name="Session context"
-                                        Style="{StaticResource RailMeterTrack}"
-                                        ToolTipService.ToolTip="{x:Bind Session.Status.ContextSummary, Mode=OneWay}">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
-                                            <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
-                                        </Grid.ColumnDefinitions>
-                                        <Border Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
-                                    </Grid>
-                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
-                                </StackPanel>
+                                <!--  Two columns: label, meter and note on the left; Compact beside them on the right.  -->
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="5">
+                                        <TextBlock Style="{StaticResource RailMeterLabel}" Text="Context" />
+                                        <Grid
+                                            AutomationProperties.Name="Session context"
+                                            Style="{StaticResource RailMeterTrack}"
+                                            ToolTipService.ToolTip="{x:Bind Session.Status.ContextSummary, Mode=OneWay}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
+                                                <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                        </Grid>
+                                        <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
+                                    </StackPanel>
+                                    <Button
+                                        Grid.Column="1"
+                                        Margin="0,0,-8,0"
+                                        VerticalAlignment="Center"
+                                        Click="OnCompactClick"
+                                        IsEnabled="{x:Bind CanCompact, Mode=OneWay}"
+                                        Style="{StaticResource ShellTextButton}"
+                                        ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon FontSize="10" Glyph="&#xF133;" />
+                                            <TextBlock Text="Compact" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
 
                                 <!--  Footer: the provider's own usage page  -->
                                 <Button

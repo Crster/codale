@@ -25,62 +25,6 @@
         <views:ArtifactStatusBrushConverter x:Key="ArtifactStatusBrush" />
         <views:NullableBoolToVisibilityConverter x:Key="NullableBoolToVisibility" />
 
-        <!--  One vital in the CLI flyout: its label, what it reads, and a flat meter  -->
-        <DataTemplate x:Key="UsageBar" x:DataType="views:UsageMeter">
-            <StackPanel Spacing="5">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock
-                        VerticalAlignment="Center"
-                        Style="{StaticResource RailFlyoutCaption}"
-                        Text="{x:Bind Label, Mode=OneWay}" />
-                    <TextBlock
-                        Grid.Column="1"
-                        HorizontalAlignment="Right"
-                        FontSize="11"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind Summary, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis" />
-                </Grid>
-                <ProgressBar
-                    MinHeight="4"
-                    CornerRadius="2"
-                    Foreground="{x:Bind Percent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
-                    Maximum="100"
-                    Value="{x:Bind Percent, Mode=OneWay}" />
-            </StackPanel>
-        </DataTemplate>
-
-        <!--  One vital (context, usage) as a ring on the rail, matching the chat panel's usage ring  -->
-        <DataTemplate x:Key="UsageRing" x:DataType="views:UsageMeter">
-            <Grid
-                Width="40"
-                Height="40"
-                HorizontalAlignment="Center"
-                Background="Transparent"
-                ToolTipService.Placement="Left"
-                ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
-                <ProgressRing
-                    Width="32"
-                    Height="32"
-                    MinWidth="0"
-                    MinHeight="0"
-                    Foreground="{x:Bind Percent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
-                    IsIndeterminate="False"
-                    Maximum="100"
-                    Minimum="0"
-                    Value="{x:Bind Percent, Mode=OneWay}" />
-                <TextBlock
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    FontSize="9"
-                    FontWeight="SemiBold"
-                    Text="{x:Bind PercentText, Mode=OneWay}" />
-            </Grid>
-        </DataTemplate>
     </UserControl.Resources>
 
     <!--  A compact rail, as in the chat panel (styles in Themes/SessionRail.xaml). Details open beside it without resizing the terminal.  -->
@@ -167,36 +111,207 @@
                                     </Button>
                                 </Grid>
 
-                                <TextBlock
-                                    Style="{StaticResource RailEmptyHint}"
-                                    Text="Context and usage appear here once the session reports them."
-                                    Visibility="{x:Bind HasVitals, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}" />
-
-                                <ItemsControl
-                                    ItemTemplate="{StaticResource UsageBar}"
-                                    ItemsSource="{x:Bind Vitals, Mode=OneWay}"
-                                    Visibility="{x:Bind HasVitals, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Spacing="12" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                </ItemsControl>
                             </StackPanel>
                         </Flyout>
                     </Button.Flyout>
                 </Button>
 
-                <ItemsControl
-                    x:Name="VitalsRings"
-                    ItemTemplate="{StaticResource UsageRing}"
-                    ItemsSource="{x:Bind Vitals, Mode=OneWay}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <StackPanel Spacing="4" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                </ItemsControl>
+                <!--  Usage: one ring for the account's quota (or the context, when no quota is known); the flyout has every window  -->
+                <Button
+                    AutomationProperties.Name="Usage"
+                    Style="{StaticResource RailButton}"
+                    ToolTipService.ToolTip="{x:Bind UsageTip, Mode=OneWay}">
+                    <Grid Width="40" Height="40">
+                        <ProgressRing
+                            x:Name="UsageRing"
+                            Width="32"
+                            Height="32"
+                            MinWidth="0"
+                            MinHeight="0"
+                            Foreground="{x:Bind UsagePercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}"
+                            IsIndeterminate="False"
+                            Maximum="100"
+                            Minimum="0"
+                            Value="{x:Bind UsagePercent, Mode=OneWay}" />
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            FontSize="9"
+                            FontWeight="SemiBold"
+                            Text="{x:Bind UsagePercentText, Mode=OneWay}" />
+                    </Grid>
+                    <Button.Flyout>
+                        <Flyout
+                            x:Name="UsageFlyout"
+                            AreOpenCloseAnimationsEnabled="False"
+                            Closed="OnDetailFlyoutClosed"
+                            FlyoutPresenterStyle="{StaticResource RailFlyout}"
+                            Opening="OnUsageFlyoutOpening"
+                            Placement="LeftEdgeAlignedTop">
+                            <StackPanel
+                                Width="284"
+                                Margin="8,0"
+                                Spacing="12">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Usage" />
+                                    <TextBlock
+                                        Grid.Column="1"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource RailFlyoutNote}"
+                                        Text="{x:Bind UsageSource, Mode=OneWay}"
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="NoWrap" />
+                                </Grid>
+
+                                <TextBlock
+                                    Style="{StaticResource RailEmptyHint}"
+                                    Text="{x:Bind UsageHint, Mode=OneWay}"
+                                    Visibility="{x:Bind HasAnyUsage, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}" />
+
+                                <StackPanel Spacing="5" Visibility="{x:Bind Session.Status.HasFiveHour, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid>
+                                        <TextBlock Style="{StaticResource RailMeterLabel}" Text="5-hour limit" />
+                                        <TextBlock Style="{StaticResource RailMeterValue}" Text="{x:Bind Session.Status.FiveHourText, Mode=OneWay}" />
+                                    </Grid>
+                                    <Grid Style="{StaticResource RailMeterTrack}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="{x:Bind Star(Session.Status.FiveHourPercent), Mode=OneWay}" />
+                                            <ColumnDefinition Width="{x:Bind Remainder(Session.Status.FiveHourPercent), Mode=OneWay}" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{x:Bind Session.Status.FiveHourPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                    </Grid>
+                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.FiveHourResetText, Mode=OneWay}" />
+                                </StackPanel>
+
+                                <StackPanel Spacing="5" Visibility="{x:Bind Session.Status.HasSevenDay, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid>
+                                        <TextBlock Style="{StaticResource RailMeterLabel}" Text="{x:Bind Session.Status.LongWindowLabel, Mode=OneWay}" />
+                                        <TextBlock Style="{StaticResource RailMeterValue}" Text="{x:Bind Session.Status.SevenDayText, Mode=OneWay}" />
+                                    </Grid>
+                                    <Grid Style="{StaticResource RailMeterTrack}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="{x:Bind Star(Session.Status.SevenDayPercent), Mode=OneWay}" />
+                                            <ColumnDefinition Width="{x:Bind Remainder(Session.Status.SevenDayPercent), Mode=OneWay}" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{x:Bind Session.Status.SevenDayPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                    </Grid>
+                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.SevenDayResetText, Mode=OneWay}" />
+                                </StackPanel>
+
+                                <Border
+                                    Height="1"
+                                    Background="{ThemeResource ShellHairlineBrush}"
+                                    Visibility="{x:Bind Session.Status.HasContextWindow, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
+
+                                <!--  Two columns: label, meter and note on the left; Compact beside them.  -->
+                                <Grid ColumnSpacing="12" Visibility="{x:Bind Session.Status.HasContextWindow, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="5">
+                                        <TextBlock Style="{StaticResource RailMeterLabel}" Text="Context" />
+                                        <Grid AutomationProperties.Name="Session context" Style="{StaticResource RailMeterTrack}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
+                                                <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                        </Grid>
+                                        <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
+                                    </StackPanel>
+                                    <Button
+                                        Grid.Column="1"
+                                        Margin="0,0,-8,0"
+                                        VerticalAlignment="Center"
+                                        Click="OnCompactClick"
+                                        Style="{StaticResource ShellTextButton}"
+                                        ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)"
+                                        Visibility="{x:Bind HasSlashCommands, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon FontSize="10" Glyph="&#xF133;" />
+                                            <TextBlock Text="Compact" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+
+                                <!--  Footer: read the account again now, or open the provider's own usage page  -->
+                                <Grid Margin="-8,-6,-8,-2">
+                                    <Button
+                                        HorizontalAlignment="Left"
+                                        Click="OnRefreshUsageClick"
+                                        IsEnabled="{x:Bind CanRefreshUsage, Mode=OneWay}"
+                                        Style="{StaticResource ShellTextButton}"
+                                        ToolTipService.ToolTip="Read the account's usage again now">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon FontSize="10" Glyph="&#xE72C;" />
+                                            <TextBlock Text="Refresh" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        HorizontalAlignment="Right"
+                                        Click="OnUsageDetailsClick"
+                                        Style="{StaticResource ShellTextButton}"
+                                        ToolTipService.ToolTip="Open the account's usage page in your browser"
+                                        Visibility="{x:Bind HasUsagePage, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Text="Usage details" />
+                                            <FontIcon FontSize="10" Glyph="&#xE8A7;" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+
+                <Border Style="{StaticResource RailDivider}" />
+
+                <!--  Shortcuts: things the TUI does that are handy one click away  -->
+                <Button
+                    AutomationProperties.Name="Paste"
+                    Click="OnPasteClick"
+                    Style="{StaticResource RailButton}"
+                    ToolTipService.ToolTip="Paste (Ctrl+V) - text, or an image the CLI reads from the clipboard">
+                    <Grid Width="40" Height="40">
+                        <FontIcon Glyph="&#xE77F;" Style="{StaticResource RailIcon}" />
+                    </Grid>
+                </Button>
+
+                <Button
+                    AutomationProperties.Name="Interrupt"
+                    Click="OnInterruptClick"
+                    Style="{StaticResource RailButton}"
+                    ToolTipService.ToolTip="Interrupt the agent (Esc)">
+                    <Grid Width="40" Height="40">
+                        <FontIcon Glyph="&#xE71A;" Style="{StaticResource RailIcon}" />
+                    </Grid>
+                </Button>
+
+                <Button
+                    AutomationProperties.Name="New conversation"
+                    Click="OnClearConversationClick"
+                    Style="{StaticResource RailButton}"
+                    ToolTipService.ToolTip="{x:Bind ClearTip, Mode=OneWay}"
+                    Visibility="{x:Bind HasSlashCommands, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                    <Grid Width="40" Height="40">
+                        <FontIcon Glyph="&#xE8BD;" Style="{StaticResource RailIcon}" />
+                    </Grid>
+                </Button>
+
+                <Button
+                    AutomationProperties.Name="Clear screen"
+                    Click="OnClearScreenClick"
+                    Style="{StaticResource RailButton}"
+                    ToolTipService.ToolTip="Clear the screen and scrollback; the conversation continues">
+                    <Grid Width="40" Height="40">
+                        <FontIcon Glyph="&#xE894;" Style="{StaticResource RailIcon}" />
+                    </Grid>
+                </Button>
 
                 <Border Style="{StaticResource RailDivider}" />
 
@@ -290,11 +405,13 @@
                     </Button.Flyout>
                 </Button>
 
-                <!--  Background tasks  -->
+                <!--  Background tasks: only the runs Codale's own tools start are visible from here (the TUI keeps
+                      its shells to itself), so the button shows only while there is one.  -->
                 <Button
                     AutomationProperties.Name="Background tasks"
                     Style="{StaticResource RailButton}"
-                    ToolTipService.ToolTip="Background tasks">
+                    ToolTipService.ToolTip="Background tasks"
+                    Visibility="{x:Bind Session.SortedTasks.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}">
                     <Grid Width="40" Height="40">
                         <Grid Visibility="{x:Bind Session.HasActiveTasks, Mode=OneWay, Converter={StaticResource InverseBoolToVisibility}}">
                             <FontIcon

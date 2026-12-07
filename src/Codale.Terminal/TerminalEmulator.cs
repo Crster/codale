@@ -162,6 +162,25 @@ public sealed class TerminalEmulator(int cols = 80, int rows = 25)
         _buffer.ClearScrollback();
     }
 
+    /// <summary>Drops the scrollback only, leaving the screen the application drew alone.</summary>
+    public void ClearScrollback()
+    {
+        _buffer.ClearScrollback();
+        Revision++;
+        Invalidated?.Invoke();
+    }
+
+    /// <summary>
+    /// The application is about to clear itself (an agent CLI's /clear). Behind ConPTY its erase can
+    /// arrive as a plain ED 2 - with the old screen first pushed into history - rather than ED 3,
+    /// so until <see cref="DisarmScrollbackClear"/> every full-screen erase also drops the scrollback.
+    /// </summary>
+    public void ArmScrollbackClear() => _scrollbackClearArmed = true;
+
+    public void DisarmScrollbackClear() => _scrollbackClearArmed = false;
+
+    private bool _scrollbackClearArmed;
+
     // ------------------------------------------------------------------ events
 
     /// <summary>The buffer changed; the renderer should repaint.</summary>
@@ -779,7 +798,7 @@ public sealed class TerminalEmulator(int cols = 80, int rows = 25)
             case 2: // whole screen
             case 3: // whole screen + scrollback
                 _buffer.EraseRows(0, _buffer.Rows);
-                if (mode == 3)
+                if (mode == 3 || _scrollbackClearArmed)
                 {
                     _buffer.ClearScrollback();
                 }

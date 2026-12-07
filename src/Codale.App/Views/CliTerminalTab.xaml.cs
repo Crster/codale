@@ -33,6 +33,8 @@ public sealed partial class CliTerminalTab : UserControl, ITerminalHost
         Terminal.Resized += (_, size) => _viewModel?.Resize((short)size.Cols, (short)size.Rows);
         Terminal.LinkActivated += (_, link) => LinkActivated?.Invoke(this, link);
         Terminal.TitleChanged += (_, title) => SessionPanel.ObserveTerminalTitle(title);
+        Terminal.LineSubmitted += OnLineSubmitted;
+        SessionPanel.Terminal = Terminal;
 
         SessionPanel.ArtifactRequested += (_, artifact) => ArtifactRequested?.Invoke(this, artifact);
         SessionPanel.TaskPeekRequested += (_, task) => TaskPeekRequested?.Invoke(this, task);
@@ -129,6 +131,23 @@ public sealed partial class CliTerminalTab : UserControl, ITerminalHost
             var (output, _) = _viewModel.Transcript.Read();
             if (output.Length > 0) Terminal.Write(output.Replace("\n", "\r\n"));
             if (_viewModel.ExitCode is not null) OnExited(_viewModel, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// The prompt line of an agent CLI holding its clear command: "/clear" in Claude Code (also "/reset",
+    /// "/new"), "/new" or "/clear" in Codex, inside whatever prompt glyph or box border the TUI draws.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex ClearCommand = new(
+        @"(?:^|[\s>›❯│|])/(?:clear|reset|new)\s*[│|]?\s*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // The CLI's clear repaints its screen, but behind ConPTY the old conversation stays in the scrollback.
+    private void OnLineSubmitted(object? sender, string line)
+    {
+        if (_viewModel?.AgentSession is not null && ClearCommand.IsMatch(line))
+        {
+            Terminal.ClearScrollbackOnAppClear();
         }
     }
 
