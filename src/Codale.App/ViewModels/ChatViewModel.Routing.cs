@@ -13,7 +13,7 @@ public sealed record TopicRedirect(string Text, string? FeatureId, string? Featu
 }
 
 /// <summary>
-/// Local-first assessment of topic, intent, difficulty, planning, clarity and preference dimensions.
+/// Local mode selection with optional session and configuration classification.
 /// </summary>
 public sealed partial class ChatViewModel
 {
@@ -42,7 +42,7 @@ public sealed partial class ChatViewModel
         var earlier = Items.OfType<UserMessageItem>().Where(i => !ReferenceEquals(i, shown))
             .TakeLast(3).Select(i => i.Text).ToArray();
         var questions = AutoDecisions.Questions();
-        var canRedirect = !keep && FeatureId is not null && earlier.Length > 0;
+        var canRedirect = !keep && FeatureId is not null && earlier.Length > 0 && !MessageRouting.IsFollowUp(text);
         if (canRedirect) questions["session"] = AutoDecisions.SessionQuestion(sessions, FeatureId!);
         var current = sessions.FirstOrDefault(s => s.Id == FeatureId);
         var lastReply = LastRoutingReply;
@@ -67,11 +67,8 @@ public sealed partial class ChatViewModel
             async (system, input, token) => _smart.Settings.SmartFeatureEnabled("routing") && general.IsEnabled
                 ? await general.CompleteAsync("routing", system, input, 800, token) : null, ct);
         if (canRedirect && !assessment.FieldSources.ContainsKey("session") &&
-            TopicShift.IsNewTopic(text, earlier, lastReply) && !MessageRouting.IsFollowUp(text))
+            TopicShift.IsNewTopic(text, earlier, lastReply))
             assessment = assessment with { Topic = "new" };
-        // An empty chat is a fresh topic: only then (or on a new topic) can a planner be worth its cost.
-        if (earlier.Length == 0) assessment = assessment with { FreshTopic = true };
-        assessment = assessment.ContinueImplementation(text, earlier.LastOrDefault(), lastReply);
         _autoAssessment = assessment;
         OnPropertyChanged(nameof(AutoRoutingDetails));
         TopicRedirect? redirect = assessment.Topic switch

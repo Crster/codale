@@ -4,7 +4,15 @@ namespace Codale.Core.Tests;
 
 public sealed class HelperToolCallsTests
 {
-    private static readonly IReadOnlyList<ToolDefinition> Tools = [MessageRouting.RouteTool];
+    private static readonly IReadOnlyList<ToolDefinition> Tools =
+    [
+        new()
+        {
+            Name = "route",
+            Description = "Pick a mode.",
+            Parameters = [new() { Name = "intent", Description = "Mode", Required = true, AllowedValues = ["act", "ask"] }],
+        },
+    ];
 
     [Fact]
     public void Parses_a_bare_json_call()

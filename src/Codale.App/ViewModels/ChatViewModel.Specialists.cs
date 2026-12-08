@@ -12,8 +12,7 @@ public sealed partial class ChatViewModel
     private ObservableCollection<SpecialistItem> _specialists => Specialists;
     public event EventHandler<SpecialistItem>? SpecialistDetailsRequested;
     public string AutoRoutingDetails => _autoAssessment is not { } a ? "No Auto Mode decision yet." :
-        $"Source: {a.Source}\nTopic: {a.Topic}\nIntent: {a.Kind}\nDifficulty: {(a.Hard ? "Hard" : "Easy")}\n" +
-        $"Needs planning: {a.NeedsPlan}\nUnclear instructions: {a.Unclear}\nConfiguration / preference: {a.Configuration}";
+        $"Mode: {a.Intent} (Local)\nTopic: {a.Topic}\nConfiguration / preference: {a.Configuration}\nSource: {a.Source}";
     private SpecialistItem? _answerSpecialist;
     private string? _restoredSpecialistsFor;
     private bool HasRunningSpecialist => _specialists.Any(s => s.Session.IsRunning);

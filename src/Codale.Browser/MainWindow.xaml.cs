@@ -64,8 +64,12 @@ public sealed partial class MainWindow : Window
     private void Shutdown()
     {
         _pipe.Dispose();
-        foreach (var tab in _tabs) tab.Dispose();
-        _tabs.Clear();
+        while (_tabs.Count > 0)
+        {
+            var tab = _tabs[^1];
+            _tabs.RemoveAt(_tabs.Count - 1);
+            DisposeTab(tab);
+        }
     }
 
     private async void RunSafe(Func<Task> work)
@@ -127,9 +131,12 @@ public sealed partial class MainWindow : Window
     private Task<BrowserTab> OpenUserTabAsync(string? url, bool focusAddress, BrowserProject? project = null, bool isPrivate = false) =>
         CreateTabAsync(project, null, null, activate: true, url, focusAddress, isPrivate);
 
-    private async Task<BrowserTab> CreateTabAsync(BrowserProject? project, string? agentKey, string? agentLabel, bool activate, string? url = null, bool focusAddress = false, bool isPrivate = false)
+    private async Task<BrowserTab> CreateTabAsync(BrowserProject? project, string? agentKey, string? agentLabel, bool activate,
+        string? url = null, bool focusAddress = false, bool isPrivate = false, string? privateProfileName = null,
+        Action<CoreWebView2>? attachPopup = null)
     {
-        var tab = new BrowserTab(project, agentKey, agentLabel, agentKey is null ? null : ColorFor(agentKey), isPrivate);
+        var tab = new BrowserTab(project, agentKey, agentLabel, agentKey is null ? null : ColorFor(agentKey),
+            privateProfileName ?? (isPrivate ? $"private-{Guid.NewGuid():N}" : null));
         _tabs.Add(tab);
         Tabs.TabItems.Add(tab.Item);
         Stage.Children.Add(tab.View);
@@ -158,6 +165,11 @@ public sealed partial class MainWindow : Window
                 throw new InvalidOperationException("WebView2 could not create an isolated private profile.");
 
             WireCore(tab, core);
+            if (attachPopup is not null)
+            {
+                core.WindowCloseRequested += (_, _) => DispatcherQueue.TryEnqueue(() => CloseTab(tab));
+                attachPopup(core);
+            }
             if (!tab.IsPrivate)
             {
                 using var info = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Target.getTargetInfo", "{}"));
@@ -221,6 +233,8 @@ public sealed partial class MainWindow : Window
             if (ReferenceEquals(tab, _active)) UpdateTitle();
         };
         core.NewWindowRequested += (_, e) => OnNewWindow(tab, e);
+        core.PermissionRequested += (_, e) => OnPermissionRequested(tab, e);
+        core.NavigationStarting += (_, _) => tab.NavigationVersion++;
     }
 
     private void OnProcessFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs e)
@@ -289,8 +303,11 @@ public sealed partial class MainWindow : Window
         _tabs.Remove(tab);
         Tabs.TabItems.Remove(tab.Item);
         Stage.Children.Remove(tab.View);
-        tab.Dispose();
+        DisposeTab(tab);
     }
+
+    private void DisposeTab(BrowserTab tab) => tab.Dispose(deletePrivateProfile:
+        tab.PrivateProfileName is { } name && !_tabs.Any(other => other.PrivateProfileName == name));
 
     private void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -628,15 +645,6 @@ public sealed partial class MainWindow : Window
     }
 
     private void Stage_SizeChanged(object sender, SizeChangedEventArgs e) => RelayoutAll();
-
-    private void OnNewWindow(BrowserTab tab, CoreWebView2NewWindowRequestedEventArgs e)
-    {
-        e.Handled = true;
-        if (OriginOf(e.Uri) is null) return;
-        // A private page keeps its new-window navigation within the tab's session.
-        if (tab.IsAgent || tab.IsPrivate) tab.View.CoreWebView2?.Navigate(e.Uri);
-        else RunSafe(() => OpenUserTabAsync(e.Uri, focusAddress: false, tab.Project));
-    }
 
     private static string? HexOf(Color? color) => color is { } c ? $"#{c.R:X2}{c.G:X2}{c.B:X2}" : null;
 

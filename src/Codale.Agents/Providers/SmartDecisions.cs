@@ -93,20 +93,6 @@ public static class SmartDecisions
     public static SmartQuestion IntentQuestion() =>
         SmartQuestion.Choice("Which mode should the coding agent run in for the new message? When unsure between plan and act, or ask and act, choose act.", Intents);
 
-    public static RouteIntent ToIntent(string? choice) => choice switch { "ask" => RouteIntent.Ask, "plan" => RouteIntent.Plan, _ => RouteIntent.Act };
-
-    /// <summary>
-    /// A decision model this sure of the mode is taken as is; below it the local rules' guards apply (an ask must read as
-    /// a question, a plan needs substance). Measured: pplx-decider-flash was right on 42 of 42 labelled prompts.
-    /// </summary>
-    public const double SureIntent = 0.9;
-
-    /// <summary>The turn's mode from the model's answer, checked against the local rules unless the model is sure.</summary>
-    public static RouteDecision Route(RouteDecision local, SmartDecision? answer) => answer?.Choice is not { } choice ? local
-        : local.Confident ? local
-        : answer.Certainty >= SureIntent ? local with { Intent = ToIntent(choice), Confident = true }
-        : MessageRouting.Reconcile(local, ToIntent(choice));
-
     /// <summary>Which of the project's sessions the message continues: the current one, another listed one (by id), or a new one.</summary>
     public static SmartQuestion SessionQuestion(IReadOnlyList<FeatureInfo> sessions, string currentId)
     {

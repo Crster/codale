@@ -3,7 +3,7 @@ using Codale.Core.Helper;
 
 namespace Codale.Agents.Providers;
 
-/// <summary>Model-first, bounded assessment. A partial answer never discards fields already resolved.</summary>
+/// <summary>Selects the mode locally and optionally classifies session and configuration metadata.</summary>
 public static class AutoRouter
 {
     public static Task<AutoAssessment> AssessLocalFirstAsync(string text, object state, Dictionary<string, SmartQuestion> questions,
@@ -11,19 +11,20 @@ public static class AutoRouter
         Func<string, string, CancellationToken, Task<string?>> general, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return MessageRouting.TryRouteLocally(text) is not null
-            ? Task.FromResult(AutoAssessment.Local(text) with { Confidence = 1 })
-            : AssessAsync(text, state, questions, decision, general, ct);
+        var route = MessageRouting.RouteWithoutModel(text);
+        var local = AutoAssessment.Local(route);
+        return route.Confident || questions.Count == 0
+            ? Task.FromResult(local)
+            : AssessMetadataAsync(local, state, questions, decision, general, ct);
     }
 
-    public static async Task<AutoAssessment> AssessAsync(string text, object state, Dictionary<string, SmartQuestion> questions,
+    private static async Task<AutoAssessment> AssessMetadataAsync(AutoAssessment local, object state, Dictionary<string, SmartQuestion> questions,
         Func<object, IReadOnlyDictionary<string, SmartQuestion>, CancellationToken, Task<IReadOnlyDictionary<string, SmartDecision>?>> decision,
         Func<string, string, CancellationToken, Task<string?>> general, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(8));
-        var result = AutoAssessment.Local(text);
+        var result = local;
         var pending = new Dictionary<string, SmartQuestion>(questions);
         var sources = new List<string>();
         for (var stage = 0; stage < 2 && pending.Count > 0; stage++)
@@ -47,10 +48,6 @@ public static class AutoRouter
             ct.ThrowIfCancellationRequested();
         }
         if (pending.Count > 0) sources.Add("Local");
-        // An ask turn refuses every edit, so a model's "question" has to be earned: the message must read as a question
-        // and request no change. "can we implement a login page", a pasted handoff, or a statement acts.
-        if (result.Kind == "question" && MessageRouting.Assess(text).Intent != RouteIntent.Ask)
-            result = result with { Kind = "action" };
         return result with { Source = string.Join(" + ", sources) };
     }
 

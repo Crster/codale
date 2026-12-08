@@ -8,7 +8,7 @@
 
 - Claude and Codex sessions stream answers, reasoning, tool calls, approvals, plans, and usage into the chat view.
 - Select an account or compatible endpoint profile, model, effort, and permission mode. Account profiles keep CLI credential homes separate; endpoint support depends on the selected agent and provider format.
-- Auto mode assesses topic, question/action intent, difficulty, planning, clarity, and configuration/preferences through Decision, General, then local fallback. Topic changes offer another session, a new session, or retaining the message here.
+- Auto mode chooses Ask, Plan, or Act locally. Clear information requests go to Ask. Explicit planning requests and clearly project-wide structural changes go to Plan. Other requests stay in the main chat. Decision and General can help identify the session and configuration preferences. Topic changes offer another session, a new session, or retaining the message here.
 - Questions use a Lite answer session; hard or unclear actions use a temporary Plus planner with a full requirements interview. Compact history entries open the answer or plan in the existing right-hand preview pane, where questions and follow-ups stay. Approving a plan sends it to the parent at its selected tier. Child history and pending plan reviews survive reopening.
 - Project memory recalls relevant notes and captures user preferences, accepted decisions, and verified durable conventions. Claude, Codex, and terminal CLI integrations share the memory tools. Saved notes can be viewed or forgotten from chat.
 - Open CLI transcript history, resume conversations, and hand off context between sessions. Responses show their model alongside their timestamp and copy action.

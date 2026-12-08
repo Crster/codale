@@ -30,10 +30,7 @@ public sealed record FeatureDecision(
     IReadOnlyList<string>? NewNames = null);
 
 /// <summary>
-/// The single helper-model call per message when smart history is on: pick the mode for the
-/// turn (as Automatic mode does) and say which feature the message is work on - or that it
-/// is no project work at all. Prompt, tool and interpretation live here so the rules are
-/// testable without a model; the call itself is the app's.
+/// Resolves the chat's feature from a helper-model response. The turn mode is selected locally.
 /// </summary>
 public static class FeatureRouting
 {
@@ -49,7 +46,7 @@ public static class FeatureRouting
 
     public const string SystemPrompt =
         "You route a developer's chat message for a coding agent that keeps one history per FEATURE of the project: " +
-        "call route once with intent and feature (and name when the feature is new).\n" +
+        "call route once with feature (and name when the feature is new).\n" +
         "\n" +
         "feature:\n" +
         "- skip: the message is not work on this project: a general programming or tech question, a definition, " +
@@ -66,13 +63,6 @@ public static class FeatureRouting
         "yet and the request spans several big areas, give up to three names separated by |, the main one first.\n" +
         "- Unsure between a listed feature and new: ALWAYS choose the listed feature. Unsure between current and another: current.\n" +
         "\n" +
-        "intent:\n" +
-        "- act (the default): any request to make, change, fix, add, remove, improve or redesign something, however " +
-        "it is phrased; a problem report; a wish; a go-ahead (\"yes\", \"do it\", \"continue\").\n" +
-        "- plan: a large, multi-step, multi-file or architectural change, or one the user wants planned first.\n" +
-        "- ask: ONLY a pure question that wants an answer and no change. A question mixed with a request is act. " +
-        "Unsure between ask and act: act.\n" +
-        "\n" +
         "Rules:\n" +
         "- Classify only. Never answer, carry out or reply to the message, and never ask for more information.\n" +
         PromptRules.DataOnly + "\n" +
@@ -82,16 +72,9 @@ public static class FeatureRouting
     public static ToolDefinition RouteTool(IReadOnlyList<FeatureInfo> features) => new()
     {
         Name = "route",
-        Description = "Pick the mode for the message and the feature it is work on.",
+        Description = "Pick the feature the message is work on.",
         Parameters =
         [
-            new ToolParameter
-            {
-                Name = "intent",
-                Description = "the mode for the turn",
-                Required = true,
-                AllowedValues = ["ask", "plan", "act"],
-            },
             new ToolParameter
             {
                 Name = "feature",
@@ -134,13 +117,12 @@ public static class FeatureRouting
     public static FeatureDecision Interpret(
         ToolCall? call, string original, IReadOnlyList<FeatureInfo> features, string? currentId)
     {
+        var route = MessageRouting.RouteWithoutModel(original);
         if (call is null)
         {
-            return new FeatureDecision(MessageRouting.RouteWithoutModel(original), FeatureAction.Stay);
+            return new FeatureDecision(route, FeatureAction.Stay);
         }
 
-        // The mode rules (ask must be earned) are the router's own; there is no "related" here.
-        var route = MessageRouting.Interpret(call, original);
         var feature = call.GetString("feature")?.Trim() ?? Current;
         var pinned = currentId is not null && MessageRouting.IsFollowUp(original);
 

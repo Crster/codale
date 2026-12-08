@@ -3,26 +3,15 @@ using Codale.Core.Features;
 
 namespace Codale.Agents.Providers;
 
-/// <summary>The same independent questions are used for Decision and General; local rules only fill missing answers.</summary>
+/// <summary>Decision and General classify metadata independently of the locally selected mode.</summary>
 public static class AutoDecisions
 {
     public const double MinimumConfidence = 0.6;
     public static Dictionary<string, SmartQuestion> Questions() => new()
     {
-        ["kind"] = SmartQuestion.Choice("Classify the user's intent in context. A request phrased as a question ('can you fix X', 'can we implement a login page', " +
-            "'could you add Y') is an action, and so is a pasted handoff or task description. When unsure, choose action.", new Dictionary<string, string>
-        { ["question"] = "Deliberately asks only for an explanation, investigation or advice, and explicitly wants nothing changed", ["action"] = "Requests a change or execution", ["mixed"] = "Both explanation and requested changes" }),
-        ["hard"] = Binary("Is this a large, risky change: a new subsystem, a rewrite or migration, or many interacting changes across several files? " +
-            "Bug fixes, tweaks, follow-ups and changes to a known area are not hard, even when they need some investigation."),
-        ["plan"] = Binary("Would implementing without an agreed plan first be risky or wasteful? Answer yes only for broad or open-ended work " +
-            "with real design choices, or when the user explicitly asks for a plan. Most requests: no."),
-        ["unclear"] = Binary("Are material instructions missing or ambiguous after considering the conversation? Approvals and follow-ups inherit context."),
         ["configuration"] = SmartQuestion.Choice("Does the user request configuration changes or state a durable preference?", new Dictionary<string, string>
         { ["none"] = "Neither", ["configuration"] = "Explicit configuration request", ["preference"] = "Durable user preference", ["both"] = "Both" }),
     };
-
-    private static SmartQuestion Binary(string question) => SmartQuestion.Choice(question,
-        new Dictionary<string, string> { ["yes"] = "Yes", ["no"] = "No" });
 
     public static SmartQuestion SessionQuestion(IReadOnlyList<FeatureInfo> sessions, string currentId)
     {
@@ -48,9 +37,9 @@ public static class AutoDecisions
             confidences.Add(answer.Certainty);
             result = key switch
             {
-                "kind" => result with { Kind = choice }, "hard" => result with { Hard = choice == "yes" },
-                "plan" => result with { NeedsPlan = choice == "yes" }, "unclear" => result with { Unclear = choice == "yes" },
-                "configuration" => result with { Configuration = choice }, "session" => result with { Topic = choice }, _ => result,
+                "configuration" => result with { Configuration = choice },
+                "session" => result with { Topic = choice },
+                _ => result,
             };
         }
         var fieldSources = new Dictionary<string, string>(local.FieldSources);

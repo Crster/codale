@@ -1,256 +1,47 @@
-using System.Text;
 using System.Text.RegularExpressions;
 
-using Codale.Core.Text;
+using Codale.Core.Agents;
 
 namespace Codale.Core.Helper;
 
-/// <summary>What a message is asking for, as the router reads it.</summary>
+/// <summary>The mode for a chat turn.</summary>
 public enum RouteIntent
 {
-    /// <summary>A question: explain, change nothing.</summary>
     Ask,
-
-    /// <summary>Plan first: explicit planning, large cross-cutting work, or a request too vague to act on.</summary>
     Plan,
-
-    /// <summary>A direct change: just do it.</summary>
     Act,
 }
 
-/// <summary>
-/// The router's verdict on one message: the message as typed, its intent, and whether it starts a new topic.
-/// <see cref="Confident"/> means the local rules are sure, so no model needs to be asked.
-/// </summary>
+/// <summary>The local mode for the original message. Confidence is used to skip optional session classification.</summary>
 public sealed record RouteDecision(string Text, RouteIntent Intent, bool NewTopic, bool Confident = false);
 
-/// <summary>
-/// Automatic mode's local shortcuts and bounded helper call. Topic detection uses
-/// local embeddings separately. The user's message always goes out as typed.
-/// </summary>
+/// <summary>Conservative, local mode selection. Ambiguous messages stay in the main chat.</summary>
 public static partial class MessageRouting
 {
-    private const int MaxMessageChars = 4000;
-    private const int MaxAssistantChars = 800;
-
-    /// <summary>Fast local decisions first; a bounded helper call only for ambiguous messages.</summary>
-    public static async Task<RouteDecision> RouteAsync(IHelperModel client, string message,
-        string? lastAssistantText = null, CancellationToken ct = default, TimeSpan? timeout = null)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (TryRouteLocally(message) is { } local) return local;
-        if (!client.IsAvailable) return RouteWithoutModel(message);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(5));
-        try
-        {
-            var call = await client.CallToolAsync(SystemPrompt, BuildConversation(message, lastAssistantText),
-                [RouteTool], deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            return Interpret(call, message);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception)
-        {
-            return RouteWithoutModel(message);
-        }
-    }
-
-    public const string SystemPrompt =
-        "Classify new_message; call route exactly once. Do not answer it.\n" +
-        "act (default): requests to change, fix, add, adjust, test or run something, bug reports, complaints about " +
-        "something specific (spacing, layout, a broken flow), approvals, answers to the agent's questions, continuation. " +
-        "A feature request that says what to add and where is act even when it adds new UI, a column, a toolbar or a field; " +
-        "screenshots, links and examples make a request clearer, not unclear. Polite questions like 'can you fix X?' are act. " +
-        "Examples: add a column flagging overdue milestones, this spacing is annoying can we redesign it, " +
-        "arrange the permissions by menu, rename Save to Apply, run tests, implement the approved plan.\n" +
-        "plan: only when (a) the user asks for a plan, proposal or design before implementation, " +
-        "(b) the work is large and cross-cutting: a new subsystem such as authentication or billing, a migration, " +
-        "or a rewrite or re-architecture spanning many files, or (c) the target or desired result cannot be identified at all " +
-        "('make it better'). Size, the word new, or a missing detail the agent can reasonably choose never means plan.\n" +
-        "ask: only when the user seeks information, including yes/no questions, explanations, reviews or comparisons, with no requested changes. " +
-        "'Why is X slow? Fix it' is act. 'How do I fix X?' is ask. " +
-        "An acknowledgment followed by a question ('yes, why is it broken?') is ask, not approval to edit. " +
-        "Use last_agent_message only to resolve replies such as approvals or answers to questions. " +
-        "Never change sessions. When uncertain choose act.\n" +
-        PromptRules.DataOnly + "\n" +
-        PromptRules.CallOnly;
-
-    public static readonly ToolDefinition RouteTool = new()
-    {
-        Name = "route",
-        Description = "Pick the mode for the message. Keep it in the current session.",
-        Parameters =
-        [
-            new ToolParameter
-            {
-                Name = "intent",
-                Description = "the mode for the turn",
-                Required = true,
-                AllowedValues = ["ask", "plan", "act"],
-            },
-        ],
-    };
-
-    /// <summary>
-    /// The context block the model reads: the agent's last reply - its account of what
-    /// the session did - then the new message. Without a reply, only the message.
-    /// </summary>
-    public static string BuildConversation(string message, string? lastAssistantText)
-    {
-        var sb = new StringBuilder();
-
-        if (lastAssistantText is { Length: > 0 })
-        {
-            sb.AppendLine(PromptRules.Tag("last_agent_message", Clip(lastAssistantText, MaxAssistantChars)));
-        }
-
-        sb.Append(PromptRules.Tag("new_message", Clip(message, MaxMessageChars)));
-        return sb.ToString();
-    }
-
-    /// <summary>
-    /// The decision when the local rules are sure, null when a model should read the message. Sure means a go-ahead, an
-    /// explicit plan, work that is big, new or unclear (see <see cref="ScopeOfWork"/>), a plain question, or a short
-    /// single-purpose change request.
-    /// </summary>
-    public static RouteDecision? TryRouteLocally(string message)
-    {
-        var decision = Decide(message);
-        return decision.Confident ? decision : null;
-    }
-
-    /// <summary>
-    /// The decision when the model could not give one: the local rules' best reading. Plans come only from the
-    /// local rules, questions are asks, and everything else is act: a slow or failed helper must not turn
-    /// ordinary requests into plans.
-    /// </summary>
-    public static RouteDecision RouteWithoutModel(string message) =>
-        Assess(message) is { Confident: false, Intent: RouteIntent.Plan } weak ? weak with { Intent = RouteIntent.Act } : Assess(message);
-
-    /// <summary>
-    /// The local rules' reading of the message, including what they are unsure of: a weak plan (many changes in one long
-    /// message) is kept as a plan with <see cref="RouteDecision.Confident"/> false, for a model to confirm or overrule
-    /// through <see cref="Reconcile"/>.
-    /// </summary>
-    public static RouteDecision Assess(string message) => Decide(message);
-
-    private static RouteDecision Decide(string message)
+    public static RouteDecision RouteWithoutModel(string message)
     {
         var text = Normalize(message);
-        if (IsGoAhead(text)) return new(message, RouteIntent.Act, NewTopic: false, Confident: true);
-        if (IsPlanOnly(text)) return new(message, RouteIntent.Plan, NewTopic: false, Confident: true);
-
-        // A question that asks for nothing to change. Long text may hide a request inside pasted detail: the model reads it.
-        if (IsQuestion(text) && !IsChangeRequest(text))
-            return new(message, RouteIntent.Ask, NewTopic: false, Confident: text.Length <= MaxPureQuestionChars);
-
-        // Large subsystems, rewrites and migrations, and requests with no identifiable target always plan, unless the
-        // message is plainly a small fix that happens to mention one ("fix the typo in the migration script").
-        var stripped = Codale.Core.Agents.SessionTitles.StripFillers(text);
-        if ((LargeSubsystem().IsMatch(stripped) || SubstantialWork().IsMatch(stripped) || VagueRequest().IsMatch(stripped)) &&
-            !(CountWords(stripped) >= 3 && BoundedChange().IsMatch(stripped)) &&
-            !(ApprovedImplementation().IsMatch(stripped) && !AdditionalScope().IsMatch(stripped)))
+        var sentences = SentenceBreak().Split(text);
+        var readOnly = NoEdits().IsMatch(text);
+        if (sentences.Any(part => PlanRequest().IsMatch(RequestText(part))) ||
+            PlanFirst().IsMatch(text) || readOnly && DesignRequest().IsMatch(text))
             return new(message, RouteIntent.Plan, NewTopic: false, Confident: true);
 
-        if (ScopeOfWork(message) is { } scope)
-            return new(message, RouteIntent.Plan, NewTopic: false, Confident: scope.Strong);
+        if (readOnly || text.Length > 0 && sentences.All(part => string.IsNullOrWhiteSpace(part) || IsQuestion(part)) &&
+            !IsChangeRequest(sentences))
+            return new(message, RouteIntent.Ask, NewTopic: false, Confident: true);
 
-        // Act when it is short, single-purpose and starts like a change. Otherwise act is only a default.
-        var bounded = text.Length <= 200 && CountWords(text) <= 24 && IsChangeRequest(text) && !AmbiguousClause().IsMatch(text);
-        return new(message, RouteIntent.Act, NewTopic: false, Confident: bounded || RoutineWork().IsMatch(text));
+        if (sentences.Any(part => ProjectWideChange().IsMatch(RequestText(part))))
+            return new(message, RouteIntent.Plan, NewTopic: false, Confident: true);
+
+        var bounded = IsGoAhead(text) || text.Length <= 200 && CountWords(text) <= 24 &&
+            sentences.Count(part => !string.IsNullOrWhiteSpace(part)) == 1 &&
+            ChangeVerbPattern().IsMatch(RequestText(text));
+        return new(message, RouteIntent.Act, NewTopic: false, Confident: bounded);
     }
 
-    private const int MaxPureQuestionChars = 600;
-
-    /// <summary>
-    /// Plans that hold whatever the model says: an explicit plan request, work that is big, a new feature or too
-    /// unclear to act on.
-    /// </summary>
-    private static bool RequiresPlanning(string message)
-    {
-        if (IsPlanOnly(message)) return true;
-        if (IsQuestion(message) && !IsChangeRequest(message)) return false;
-        var text = Codale.Core.Agents.SessionTitles.StripFillers(message.Trim());
-        return (!ApprovedImplementation().IsMatch(text) || AdditionalScope().IsMatch(text)) && (LargeSubsystem().IsMatch(text) || SubstantialWork().IsMatch(text) || VagueRequest().IsMatch(text) ||
-               ScopeOfWork(message) is { Strong: true });
-    }
-
-    private static bool IsBoundedChange(string message)
-    {
-        var text = Codale.Core.Agents.SessionTitles.StripFillers(message.Trim());
-        return IsGoAhead(text) || ApprovedImplementation().IsMatch(text) || RoutineWork().IsMatch(text) ||
-            (CountWords(text) >= 3 && BoundedChange().IsMatch(text)) ||
-            (IsQuestion(text) && IsChangeRequest(text) && SentenceBreak().Split(text).Any(p => BoundedChange().IsMatch(p.Trim())));
-    }
-
-    private static bool IsPlanOnly(string message) =>
-        (ExplicitPlan().IsMatch(Codale.Core.Agents.SessionTitles.StripFillers(message.Trim())) &&
-            !ImplementationRequest().IsMatch(message)) ||
-        (NoEdits().IsMatch(message) && (PlanWord().IsMatch(message) || DesignWord().IsMatch(message))) ||
-        AskForPlan().IsMatch(message);
-
-    /// <summary>"give me a plan first", "plan before you implement": a plan requested anywhere in the message, not only at its start.</summary>
-    [GeneratedRegex(@"\b(?:give|write|draft|propose|prepare|make|create|show)\s+(?:me\s+)?(?:a|an|the)?\s*(?:implementation\s+)?(?:plan|proposal)\b|\bplan\s+(?:first|before)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex AskForPlan();
-
-    /// <summary>With "don't edit yet", a proposal for a design or approach is a plan.</summary>
-    [GeneratedRegex(@"\b(?:design|approach|outline|strategy)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex DesignWord();
-
-    /// <summary>
-    /// A model's classification checked against the local rules. A confident local decision stands. Otherwise the
-    /// model's plan is kept unless the message is a bounded change, and its ask has to be earned: the message must
-    /// read as a question and ask for no change.
-    /// </summary>
-    public static RouteDecision Reconcile(RouteDecision local, RouteIntent model)
-    {
-        if (local.Confident) return local;
-        var intent = model;
-        // A plan needs substance: a few words, or one short bounded change, is not worth interrupting for.
-        var words = CountWords(Normalize(local.Text));
-        if (intent == RouteIntent.Plan && (words < 5 || (words <= 24 && IsBoundedChange(local.Text)))) intent = RouteIntent.Act;
-        if (intent == RouteIntent.Ask && (IsChangeRequest(local.Text) || !IsQuestion(local.Text))) intent = RouteIntent.Act;
-        return local with { Intent = intent, Confident = true };
-    }
-
-    /// <summary>
-    /// Turns the model's call into a decision for the message as typed, distrusting it
-    /// wherever it could hurt. Only explicit user actions control session boundaries.
-    /// </summary>
-    public static RouteDecision Interpret(ToolCall? call, string original)
-    {
-        if (call is null || call.Tool != RouteTool.Name)
-        {
-            return RouteWithoutModel(original);
-        }
-
-        var intent = call.GetString("intent")?.Trim().ToLowerInvariant() switch
-        {
-            "ask" => RouteIntent.Ask,
-            "plan" => RouteIntent.Plan,
-            "act" => RouteIntent.Act,
-            _ => RouteWithoutModel(original).Intent,
-        };
-
-        if (RequiresPlanning(original)) intent = RouteIntent.Plan;
-        // The model leans plan on anything that sounds like a feature; work the local
-        // rules recognise as bounded goes straight to implementation.
-        else if (intent == RouteIntent.Plan && !PlanWord().IsMatch(original) && IsBoundedChange(original)) intent = RouteIntent.Act;
-        if (AcknowledgementPrefix().IsMatch(original.Trim()) &&
-            IsQuestion(original) && !IsChangeRequest(original)) intent = RouteIntent.Ask;
-
-        // A small model leans ask, and an ask turn refuses every edit, so ask has to be
-        // earned: the message must read as a question and carry no change request. A
-        // statement ("the header is ugly"), a go-ahead or a question mixed with a
-        // request falls back to the local decision, which is act unless it must plan.
-        if (intent == RouteIntent.Ask && (IsChangeRequest(original) || !IsQuestion(original)))
-        {
-            intent = RouteWithoutModel(original).Intent;
-        }
-
-        return new RouteDecision(original, intent, NewTopic: false);
-    }
+    private static string RequestText(string text) =>
+        SessionTitles.StripFillers(LeadIn().Replace(StripListMarker().Replace(text.Trim(), ""), ""));
 
     /// <summary>
     /// True when the message leans on what came before: a go-ahead, a reply opening
@@ -320,138 +111,133 @@ public static partial class MessageRouting
     [GeneratedRegex(@"[\p{L}\p{N}_]+")]
     private static partial Regex WordPattern();
 
-    /// <summary>
-    /// True when the message, past its politeness ("can you", "let's", "please"), opens
-    /// with a verb that changes something. "How do I make..." opens with "how" and stays a question.
-    /// </summary>
-    public static bool IsChangeRequest(string message)
+    /// <summary>Checks for requested work, including a change following a question.</summary>
+    private static bool IsChangeRequest(IEnumerable<string> sentences)
     {
-        if (IsGoAhead(message.Trim()))
+        foreach (var part in sentences)
         {
-            return true;
-        }
+            var request = RequestText(part);
+            if (ChangeVerbPattern().IsMatch(request)) return true;
 
-        // Any sentence or line can carry the request: "why is it slow? speed it up".
-        foreach (var part in SentenceBreak().Split(message))
-        {
-            if (part.Length > 0 && ChangeVerbPattern().IsMatch(Codale.Core.Agents.SessionTitles.StripFillers(LeadIn().Replace(part.Trim(), ""))))
-            {
+            var instructional = InstructionalQuestion().IsMatch(request);
+            if (ClauseBreak().Split(part).Skip(1).Any(clause =>
+                (!instructional || DirectedRequest().IsMatch(clause)) && ChangeVerbPattern().IsMatch(RequestText(clause))))
                 return true;
-            }
-
-            // "investigate the crash and fix it": the request can follow an "and" in the same sentence. A question
-            // keeps its own conjunctions ("how do I add and remove items?").
-            if (part.Length > 0 && !message.TrimEnd().EndsWith('?') && !QuestionOpener().IsMatch(Codale.Core.Agents.SessionTitles.StripFillers(part.Trim())))
-            {
-                var clauses = ClauseBreak().Split(part);
-                for (var i = 1; i < clauses.Length; i++)
-                {
-                    if (ChangeVerbPattern().IsMatch(Codale.Core.Agents.SessionTitles.StripFillers(clauses[i].Trim()))) return true;
-                }
-            }
         }
-
         return false;
     }
 
-    /// <summary>
-    /// True when the message opens with an interrogative or an explain-style verb.
-    /// A question mark alone does not make a request read-only. Anything else - a statement, a
-    /// complaint, a wish - is not something an ask turn should take.
-    /// </summary>
-    public static bool IsQuestion(string message)
+    /// <summary>Checks for a clear request for information. Short suggestions and reactions stay in the main chat.</summary>
+    private static bool IsQuestion(string message)
     {
-        var text = AcknowledgementPrefix().Replace(PolitenessPattern().Replace(message.Trim(), ""), "");
-        return QuestionOpener().IsMatch(text) || QuestionOpener().IsMatch(Codale.Core.Agents.SessionTitles.StripFillers(text)) || YesNoQuestion().IsMatch(text);
-    }
-
-    [GeneratedRegex(@"[.!?;,\r\n]+\s*")]
-    private static partial Regex SentenceBreak();
-
-    [GeneratedRegex(
-        @"^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead|do it|proceed|continue|try again|retry|sounds good|looks good|lgtm|approved?)[\s,.!]*(?:and\s+)?)+[.!]*$",
-        RegexOptions.IgnoreCase)]
-    private static partial Regex GoAheadPattern();
-
-    [GeneratedRegex(@"^((please|pls|plz|hey|hmm+|well|so)\b[\s,.!]*)+", RegexOptions.IgnoreCase)]
-    private static partial Regex PolitenessPattern();
-
-    [GeneratedRegex(
-        @"^(also|and|plus|then|again|still|instead|but|actually|nope|no|not|wait|" +
-        @"it|its|it's|that|thats|that's|this|these|those|there|here|same|one more|another|" +
-        @"try again|retry|undo|revert|redo)\b",
-        RegexOptions.IgnoreCase)]
-    private static partial Regex FollowUpOpener();
-
-    [GeneratedRegex(
-        @"\b(still|again|as well|you just|you did|you made|you changed|you added|you wrote|your last|" +
-        @"previous|earlier|last change|same issue|same problem)\b",
-        RegexOptions.IgnoreCase)]
-    private static partial Regex BackReference();
-
-    /// <summary>
-    /// Information-seeking openers. "investigate", "check" and "look into" are not here: they usually lead to a fix.
-    /// </summary>
-    [GeneratedRegex(
-        @"^(?:what|whats|what's|why|how|where|when|which|who|whom|whose|" +
-        @"explain|describe|tell\s+me|walk\s+me|summari[sz]e|review|compare|list|find\s+out|check\s+whether|check\s+if|i\s+wonder|(?:i\s+)?(?:want|need|would\s+like|'d\s+like)\s+to\s+know|any\s+(?:idea|way|suggestion)s?)\b",
-        RegexOptions.IgnoreCase)]
-    private static partial Regex QuestionOpener();
-
-    [GeneratedRegex(@"^(?:is|are|was|were|does|did|can|could|should|would|will|has|have|am|do)\s+[\p{L}\p{N}_]+\b", RegexOptions.IgnoreCase)]
-    private static partial Regex YesNoQuestion();
-
-    private static string Clip(string text, int max)
-    {
-        text = text.ReplaceLineEndings(" ").Trim();
-        return text.Length <= max ? text : TextClip.Truncate(text, max).TrimEnd() + "…";
+        var text = LeadIn().Replace(PolitenessPattern().Replace(message.Trim(), ""), "");
+        return InformationRequest().IsMatch(RequestText(text)) ||
+            text.EndsWith('?') && YesNoQuestion().IsMatch(text) && !PoliteRequest().IsMatch(text);
     }
 
     [GeneratedRegex(
         @"^(make|add|fix|change|update|create|remove|delete|rename|refactor|implement|move|replace|improve|" +
         @"redesign|rework|redo|rewrite|build|write|set|use|convert|clean|tweak|adjust|restyle|style|polish|" +
-        @"do\s+(?:the\s+same|that|this|it)|apply|have\s+(?:a|an|the|some|another|different|more)|group|sort|filter|display|combine|reorder|highlight|colou?rize|expand|collapse|show(?!\s+me)|optimi[sz]e|speed it up|speed up|simplify|extract|split|merge|install|upgrade|bump|commit|push|run|test|debug|deploy|" +
+        @"do\s+(?:a|an|the|that|this|it)|apply|have\s+(?:a|an|the|some|another|different|more)|group|sort|filter|display|combine|reorder|highlight|colou?rize|expand|collapse|show(?!\s+me)|optimi[sz]e|speed it up|speed up|simplify|extract|split|merge|install|upgrade|bump|commit|push|run|test|debug|deploy|" +
         @"enable|disable|turn|hide|put|drop|revert|undo|reset|generate|migrate|port|wire|hook|support|" +
         @"allow|prevent|stop|handle|translate|format|resize|center|align|color|colour)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex ChangeVerbPattern();
 
-    [GeneratedRegex(@"\b(and|but|then|instead|unless|except|before|after|first|yet|don't|do not|without)\b|[,;:]|[.!?]\s+\S", RegexOptions.IgnoreCase)]
-    private static partial Regex AmbiguousClause();
+    [GeneratedRegex(@"(?<=[.!?])(?=\s)|[;\r\n]+")]
+    private static partial Regex SentenceBreak();
 
-    [GeneratedRegex(@"^(plan\b|(?:write|create|draft|propose)\s+(?:(?:a|an|the)\s+)?(?:implementation\s+)?(?:plan|proposal)\b)", RegexOptions.IgnoreCase)]
-    private static partial Regex ExplicitPlan();
+    [GeneratedRegex(@"\s+(?:and|then|also|plus|but)\s+|,\s*")]
+    private static partial Regex ClauseBreak();
 
-    [GeneratedRegex(@"^(?:yes|yep|yeah|sure)\s*[,!:]\s*", RegexOptions.IgnoreCase)]
-    private static partial Regex AcknowledgementPrefix();
+    [GeneratedRegex(@"^\s*(?:[-*]\s+|\d+[.)]\s+)")]
+    private static partial Regex StripListMarker();
 
-    [GeneratedRegex(@"\b(implement|build|fix|apply|execute|make|edit|write code)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ImplementationRequest();
+    [GeneratedRegex(@"^(?:(?:good|great|nice|perfect|ok(?:ay)?|yes|yep|sure|alright|next(?: is| up)?|then|also|now|first|and|so|well|thanks?|but)\b[\s,:-]*)+", RegexOptions.IgnoreCase)]
+    private static partial Regex LeadIn();
 
-    [GeneratedRegex(@"\b(do not|don't|dont)\s+(edit|implement|modify)(?:\s+(yet|anything|any files|the code))?(?=\s*(?:[;,.!?]|$))|\bno\s+(edits|implementation)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead|do it|proceed|continue|try again|retry|sounds good|looks good|lgtm|approved?)[\s,.!]*(?:and\s+)?)+[.!]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex GoAheadPattern();
+
+    [GeneratedRegex(@"^((please|pls|plz|hey|hmm+|well|so)\b[\s,.!]*)+", RegexOptions.IgnoreCase)]
+    private static partial Regex PolitenessPattern();
+
+    [GeneratedRegex(@"^(?:also|and|plus|then|again|still|instead|but|actually|nope|no|not|wait|it|its|it's|that|thats|that's|this|these|those|there|here|same|one more|another|try again|retry|undo|revert|redo)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FollowUpOpener();
+
+    [GeneratedRegex(@"\b(?:still|again|as well|you just|you did|you made|you changed|you added|you wrote|your last|previous|earlier|last change|same issue|same problem)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex BackReference();
+
+    [GeneratedRegex(
+        @"^(?:(?:what(?!\s+about\b)|why(?!\s+not\b)|how(?!\s+about\b)|where|when|which|who|whom|whose)\s+\w|" +
+        @"what(?:'s|s)\s+\w|(?:explain|describe|show\s+me\s+(?:how|where|why|what)|tell\s+me|walk\s+me|summari[sz]e|review|compare|list|find\s+out|check\s+(?:whether|if)|i\s+wonder|know\s+(?:whether|if|why|how|what|where|when|which|who)|any\s+idea\s+why)\s+\w)",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex InformationRequest();
+
+    [GeneratedRegex(@"^(?:is|are|was|were|does|did|can|could|should|would|will|has|have|am|do)\s+\w+\b", RegexOptions.IgnoreCase)]
+    private static partial Regex YesNoQuestion();
+
+    [GeneratedRegex(@"^(?:(?:can|could|would|will)\s+(?:you|we)|(?:should|shall)\s+we|(?:would|could)\s+it\s+be\s+possible\s+to)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PoliteRequest();
+
+    [GeneratedRegex(@"^(?:how\s+(?:do|can|would|should)\s+(?:i|we|you)|(?:explain|describe|show\s+me|tell\s+me)\s+how)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex InstructionalQuestion();
+
+    [GeneratedRegex(@"^\s*(?:(?:can|could|would|will)\s+(?:you|we)\s+|please\s+|then\s+|let['’]?s\s+)", RegexOptions.IgnoreCase)]
+    private static partial Regex DirectedRequest();
+
+    [GeneratedRegex(
+        @"^(?:before\s+(?:editing|implementing|coding|writing\s+code),\s*)?" +
+        @"(?:plan\s+(?:the|a|an|this|that|out|how|and|first|before)\b|" +
+        @"(?:give|write|draft|propose|prepare|make|create|show|revise|outline)\s+(?:me\s+)?(?:(?:a|an|the|your)\s+)?" +
+        @"(?:(?:implementation|migration|deployment|rollout)\s+)?(?:plan|proposal)" +
+        @"(?=\s*(?:[.!?]|$)|\s+(?:for|to|of|on|that|with|before|first|and|then)\b))",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex PlanRequest();
+
+    [GeneratedRegex(@"(?:[,;]\s*|\bbut\s+)plan\s+(?:first|before\s+(?:editing|implementing|coding))\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PlanFirst();
+
+    [GeneratedRegex(@"(?:^|[,;.!?\r\n]|\b(?:and|but)\b)\s*(?:please\s+)?(?:(?:do\s+not|don['’]?t)\s+(?:edit|modify|change|implement|write\s+code)(?:\s+(?:anything|any\s+files|the\s+code|yet|at\s+all))*|no\s+(?:edits|changes|implementation)(?:\s+yet)?)(?=\s*(?:[.,;!?\r\n]|$))", RegexOptions.IgnoreCase)]
     private static partial Regex NoEdits();
 
-    [GeneratedRegex(@"\b(plan|proposal)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex PlanWord();
+    [GeneratedRegex(@"\b(?:propose|draft|outline|sketch)\s+(?:(?:a|an|the)\s+)?(?:design|approach|strategy)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DesignRequest();
 
-    [GeneratedRegex(@"\b(rewrite|rearchitect|re-architect|overhaul|migrat\w*|architecture|major changes?|large[- ]scale|across (?:all|multiple|every)|entire (?:app|application|system|project|codebase)|whole (?:app|application|system|project|codebase))\b", RegexOptions.IgnoreCase)]
-    private static partial Regex SubstantialWork();
+    private const string ProjectAreas = @"(?:services?|modules?|projects?|applications?)";
 
-    [GeneratedRegex(@"\bnew (?:subsystem|system|module|service)\b|\b(?:add|build|create|implement|introduce|support)\s+(?:(?:a|an|the|complete|full|new)\s+)*(?:features?\s+(?:for\s+)?)?(?:authentication|authorization|user accounts?|payments?|billing|subscriptions?|offline support|multi-?tenan\w*)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex LargeSubsystem();
+    [GeneratedRegex(
+        @"^(?:re-?write|re-?architect|overhaul|refactor|redesign|convert|restructure|migrate|port|move|run\s+(?:a|the)\s+migration)\b" +
+        @"(?:\s+(?:all|every)\s+" + ProjectAreas + @"|.*\b(?:(?:whole|entire)\s+" +
+        @"(?:app(?:lication)?|project|system|backend|frontend|code\s?base)|all\s+functionality|across\s+(?:all|every)\s+(?:" +
+        ProjectAreas + @"|files)))\b",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex ProjectWideChange();
 
-    [GeneratedRegex(@"^(?:make (?:it|this|everything|the app) better|improve (?:it|this|everything|the app)|do whatever you think|whatever you think)[\s.!]*$|\b(?:not sure what|figure out what|requirements are unclear)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex VagueRequest();
+    /// <summary>The message as it is judged: IDE and browser wrappers, image markers, code fences and links removed.</summary>
+    private static string Normalize(string message)
+    {
+        var text = message;
+        text = IdeWrapper().Replace(text, " ");
+        text = CodeFence().Replace(text, " ");
+        text = InlineCode().Replace(text, "code");
+        text = ImageMarker().Replace(text, " ");
+        text = Link().Replace(text, "link");
+        return text.Trim();
+    }
 
-    [GeneratedRegex(@"^(?:implement|execute|apply|carry out)\s+(?:(?:the|this|that|approved|agreed)\s+)*plan\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ApprovedImplementation();
+    [GeneratedRegex(@"<(?<tag>ide_[a-z_]+|browser_instruction|system-reminder)>.*?</\k<tag>>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex IdeWrapper();
 
-    [GeneratedRegex(@"\b(?:and|also|plus|then)\s+(?:add|build|rewrite|migrate|refactor|implement|create|redesign)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex AdditionalScope();
+    [GeneratedRegex(@"```.*?(```|$)", RegexOptions.Singleline)]
+    private static partial Regex CodeFence();
 
-    [GeneratedRegex(@"^(?:commit|push|run|test|retry|revert|undo)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex RoutineWork();
+    [GeneratedRegex(@"`[^`\r\n]+`")]
+    private static partial Regex InlineCode();
 
-    [GeneratedRegex(@"^(?:fix|debug|rename|remove|delete|move|resize|center|align|color|colour|hide|disable|enable|format|tweak|adjust)\b|^(?:add|write|create)\s+(?:(?:a|an|the|status|unit|integration|regression)\s+)*(?:column|label|tooltip|log|logging|test|tests)\b|^(?:make|set|change|update)\b.*\b(?:blue|red|green|black|white|font|width|height|padding|margin|label|text|colour|color)\b|^(?:build|compile)\s+(?:the\s+)?(?:project|solution|release|package|tests)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex BoundedChange();
+    [GeneratedRegex(@"\[(?:Image|File|Attachment)\s*#?\d*\]", RegexOptions.IgnoreCase)]
+    private static partial Regex ImageMarker();
+
+    [GeneratedRegex(@"https?://\S+")]
+    private static partial Regex Link();
 }

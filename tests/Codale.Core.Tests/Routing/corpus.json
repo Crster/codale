@@ -1,123 +1,123 @@
 [
  {
   "text": "implement login form",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add a login page",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add user authentication",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "create a signup flow with email verification",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "build a dashboard for sales",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "build an admin panel",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add dark mode support",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add search to the app",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "create a settings page",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "implement a checkout flow",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add payment integration with stripe",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add real-time notifications",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "support multiple languages",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add an export to pdf feature",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "make a todo app",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "create a snake game",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add a shopping cart",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add role based access control",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "create an api for orders",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add oauth login with google",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "implement a drag and drop kanban board",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add undo and redo",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add a chat feature",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "implement file uploads with progress and resumable chunks",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "lets add a comments system to the posts",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "I want to create a blog with an admin area",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "make the app better",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "improve the performance of the app",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "clean up the codebase",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "work on the current code and check if it still needs improvement",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "refactor the whole project to use hooks",
@@ -125,11 +125,11 @@
  },
  {
   "text": "migrate from rest to graphql",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "rewrite the backend in go",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "convert the entire app to typescript",
@@ -141,7 +141,7 @@
  },
  {
   "text": "port the old module into the new service",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "write a plan for adding caching",
@@ -161,83 +161,83 @@
  },
  {
   "text": "create a nextjs project with the same functionality as the old server and client so it is one project",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "implement an add directory feature for both providers with a toolbar button, permissions and temporary attachment",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "I want a dashboard report for the admin showing one row per product and how its landing pages perform",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "redesign the whole onboarding experience to be more useful",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "remove the old indexer and implement a workspace index of keywords and function bodies so search is exact",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "lets add a notification center",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add two factor authentication",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "build an invoice generator",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "create an onboarding wizard",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add offline support",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add a leaderboard with weekly resets",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "set up continuous deployment for the project",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add subscription billing with plans and trials",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "make it work on mobile",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "improve the whole ui",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add multi user collaboration",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "build a plugin system",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "create a recommendation engine for products",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "lets build the reporting module",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "add an activity feed with filtering and pagination",
-  "label": "plan"
+  "label": "act"
  },
  {
   "text": "how does the auth middleware work?",
@@ -674,5 +674,157 @@
  {
   "text": "align the labels with the inputs",
   "label": "act"
+ },
+ {
+  "text": "rewrite the entire backend application in Go",
+  "label": "plan"
+ },
+ {
+  "text": "migrate the database across all services",
+  "label": "plan"
+ },
+ {
+  "text": "what about dark mode?",
+  "label": "act"
+ },
+ {
+  "text": "why not add retry logic?",
+  "label": "act"
+ },
+ {
+  "text": "can you take care of the header?",
+  "label": "act"
+ },
+ {
+  "text": "how does the worker work, and can you fix the retry policy?",
+  "label": "act"
+ },
+ {
+  "text": "next lets fix the auto ask and plan detection. make it less sensitive only detect absolute neccessity that also work without the smart model or decision models",
+  "label": "act"
+ },
+ {
+  "text": "could you take a look at why the side panel jumps when it opens?",
+  "label": "act"
+ },
+ {
+  "text": "should we put the preview next to the editor?",
+  "label": "act"
+ },
+ {
+  "text": "could you do a quick cleanup of the import block?",
+  "label": "act"
+ },
+ {
+  "text": "add a plan button so people can save an outline",
+  "label": "act"
+ },
+ {
+  "text": "write a plan parser that accepts comments",
+  "label": "act"
+ },
+ {
+  "text": "rename the rollout plan to draft-plan.md",
+  "label": "act"
+ },
+ {
+  "text": "implement only section 2 of the plan; do not touch the CLI",
+  "label": "act"
+ },
+ {
+  "text": "the deployment plan is already approved, go ahead and apply it",
+  "label": "act"
+ },
+ {
+  "text": "rewrite the tooltip copy throughout the onboarding screens",
+  "label": "act"
+ },
+ {
+  "text": "migrate only the audit log index to the new cluster",
+  "label": "act"
+ },
+ {
+  "text": "fix the error when a migration targets the entire system",
+  "label": "act"
+ },
+ {
+  "text": "what causes the list to jump? take care of it too",
+  "label": "act"
+ },
+ {
+  "text": "explain how retries work, then fix the timeout handling",
+  "label": "act"
+ },
+ {
+  "text": "how does the parser handle a line with no fields? I need it to skip blank lines",
+  "label": "act"
+ },
+ {
+  "text": "why do exports fail?\n\n- add a regression test\n- fix the null value handling",
+  "label": "act"
+ },
+ {
+  "text": "How are cron expressions validated? [File #1]",
+  "label": "ask"
+ },
+ {
+  "text": "Can you check whether the test covers empty input?",
+  "label": "ask"
+ },
+ {
+  "text": "Please explain how I can add and remove filters.",
+  "label": "ask"
+ },
+ {
+  "text": "Does the approval dialog have a keyboard shortcut?",
+  "label": "ask"
+ },
+ {
+  "text": "Which job writes the export file? Where does it save it?",
+  "label": "ask"
+ },
+ {
+  "text": "Could you tell me which packages in the workspace depend on the editor?",
+  "label": "ask"
+ },
+ {
+  "text": "Trace the request and report where the status changes. Do not edit anything.",
+  "label": "ask"
+ },
+ {
+  "text": "How would a rewrite of the entire frontend change bundle size?",
+  "label": "ask"
+ },
+ {
+  "text": "Can you give me an implementation plan for keyboard shortcuts?",
+  "label": "plan"
+ },
+ {
+  "text": "Before editing, outline a plan for reconnecting after errors.",
+  "label": "plan"
+ },
+ {
+  "text": "First give me a rollout plan for the schema change.",
+  "label": "plan"
+ },
+ {
+  "text": "Please don't edit yet. Sketch an approach for the routing refactor.",
+  "label": "plan"
+ },
+ {
+  "text": "Fix the reconnect logic, but plan first.",
+  "label": "plan"
+ },
+ {
+  "text": "Rewrite the entire frontend in TypeScript.",
+  "label": "plan"
+ },
+ {
+  "text": "Migrate every service to the new message bus.",
+  "label": "plan"
+ },
+ {
+  "text": "Refactor the whole codebase to use the shared client.",
+  "label": "plan"
  }
 ]

@@ -18,13 +18,13 @@ public sealed class BrowserTab
 {
     private readonly TextBlock _title = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 200 };
 
-    public BrowserTab(BrowserProject? project, string? agentKey, string? agentLabel, Color? agentColor, bool isPrivate)
+    public BrowserTab(BrowserProject? project, string? agentKey, string? agentLabel, Color? agentColor, string? privateProfileName)
     {
         Project = project;
         AgentKey = agentKey;
         AgentLabel = agentLabel;
         AgentColor = agentColor;
-        PrivateProfileName = isPrivate ? $"private-{Guid.NewGuid():N}" : null;
+        PrivateProfileName = privateProfileName;
 
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (agentColor is { } dot)
@@ -86,6 +86,8 @@ public sealed class BrowserTab
     /// <summary>True once the tab was closed; async work that resumes afterwards must stop touching it.</summary>
     public bool IsClosed { get; private set; }
 
+    internal int NavigationVersion { get; set; }
+
     public string Url => View.CoreWebView2?.Source ?? "about:blank";
 
     public string Title => View.CoreWebView2?.DocumentTitle is { Length: > 0 } title ? title
@@ -106,7 +108,7 @@ public sealed class BrowserTab
         ToolTipService.SetToolTip(Item, tooltip);
     }
 
-    public void Dispose()
+    internal void Dispose(bool deletePrivateProfile)
     {
         if (IsClosed) return;
         IsClosed = true;
@@ -114,7 +116,7 @@ public sealed class BrowserTab
 
         try
         {
-            if (PrivateProfileName is { } name && View.CoreWebView2?.Profile is { IsInPrivateModeEnabled: true } profile &&
+            if (deletePrivateProfile && PrivateProfileName is { } name && View.CoreWebView2?.Profile is { IsInPrivateModeEnabled: true } profile &&
                 profile.ProfileName == name)
                 profile.Delete();
         }

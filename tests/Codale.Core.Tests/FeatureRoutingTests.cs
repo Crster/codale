@@ -10,14 +10,23 @@ public sealed class FeatureRoutingTests
     private static readonly FeatureInfo[] Both = [Login, Dashboard];
 
     [Fact]
-    public void Plan_intent_is_preserved_when_smart_history_is_enabled()
+    public void Explicit_planning_is_preserved_when_smart_history_picks_another_mode()
     {
-        var decision = FeatureRouting.Interpret(Call("dash1", intent: "plan"),
-            "redesign the dashboard architecture across all files", Both, "login1");
+        var decision = FeatureRouting.Interpret(Call("dash1", intent: "act"),
+            "give me a plan for redesigning the dashboard", Both, "login1");
 
         Assert.Equal(RouteIntent.Plan, decision.Route.Intent);
         Assert.Equal(FeatureAction.Switch, decision.Action);
         Assert.Equal("dash1", decision.FeatureId);
+    }
+
+    [Fact]
+    public void A_feature_redirect_cannot_force_a_plan()
+    {
+        var decision = FeatureRouting.Interpret(Call("dash1", intent: "plan"), "add a dashboard filter", Both, "login1");
+
+        Assert.Equal(RouteIntent.Act, decision.Route.Intent);
+        Assert.Equal(FeatureAction.Switch, decision.Action);
     }
 
     private static ToolCall Call(string feature, string? name = null, string intent = "act")

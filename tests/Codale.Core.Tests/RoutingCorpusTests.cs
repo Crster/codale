@@ -22,7 +22,8 @@ public sealed class RoutingCorpusTests(ITestOutputHelper output)
     {
         "plan" => RouteIntent.Plan,
         "ask" => RouteIntent.Ask,
-        _ => RouteIntent.Act,
+        "act" => RouteIntent.Act,
+        _ => throw new InvalidDataException($"Unknown routing label '{label}'."),
     };
 
     private static IReadOnlyList<Row> Load(string path) => JsonSerializer.Deserialize<List<Row>>(File.ReadAllText(path), Options)!;
@@ -35,7 +36,7 @@ public sealed class RoutingCorpusTests(ITestOutputHelper output)
         return Path.Combine(root.FullName, "tests", "Codale.Core.Tests", "Routing", "corpus.json");
     }
 
-    private (double Accuracy, double Interrupted, double PlanRecall, double AskRecall) Score(string name, IReadOnlyList<Row> rows)
+    private (IReadOnlyList<string> Misses, double Interrupted) Score(string name, IReadOnlyList<Row> rows)
     {
         var matrix = new Dictionary<(RouteIntent Expected, RouteIntent Actual), int>();
         var misses = new List<string>();
@@ -58,23 +59,21 @@ public sealed class RoutingCorpusTests(ITestOutputHelper output)
         output.WriteLine("expected \\ got    act  plan   ask");
         foreach (var e in new[] { RouteIntent.Act, RouteIntent.Plan, RouteIntent.Ask })
             output.WriteLine($"{e,-14} {matrix.GetValueOrDefault((e, RouteIntent.Act)),5} {matrix.GetValueOrDefault((e, RouteIntent.Plan)),5} {matrix.GetValueOrDefault((e, RouteIntent.Ask)),5}");
-        // Messages the local rules would only plan with a model's confirmation: invisible above, where nobody confirms them.
-        var weakPlans = rows.Where(r => MessageRouting.Assess(r.Text) is { Intent: RouteIntent.Plan, Confident: false }).ToList();
-        output.WriteLine($"unsure plans (a model decides): {weakPlans.Count(r => r.Label == "plan")} of the plan prompts, {weakPlans.Count(r => r.Label == "act")} of the act prompts");
         output.WriteLine($"accuracy={correct / (double)rows.Count:P0}  plain changes interrupted={interrupted:P1}  plan recall={Rate(RouteIntent.Plan):P0}  ask recall={Rate(RouteIntent.Ask):P0}");
         misses.ForEach(output.WriteLine);
-        return (correct / (double)rows.Count, interrupted, Rate(RouteIntent.Plan), Rate(RouteIntent.Ask));
+        return (misses, interrupted);
     }
 
     [Fact]
-    public void Local_routing_sends_big_or_unclear_work_to_plan_questions_to_ask_and_leaves_changes_alone()
+    public void Every_checked_in_prompt_routes_as_labelled()
     {
-        var (accuracy, interrupted, planRecall, askRecall) = Score("corpus", Load(CorpusPath()));
-        // Floors: raise as routing improves, never lower to make a change pass.
-        Assert.True(interrupted <= 0.03, $"plain changes interrupted: {interrupted:P1}");
-        Assert.True(planRecall >= 0.80, $"plan recall: {planRecall:P0}");
-        Assert.True(askRecall >= 0.85, $"ask recall: {askRecall:P0}");
-        Assert.True(accuracy >= 0.90, $"accuracy: {accuracy:P0}");
+        var rows = Load(CorpusPath());
+        Assert.True(rows.Select(row => row.Text).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 100);
+        foreach (var intent in Enum.GetValues<RouteIntent>())
+            Assert.Contains(rows, row => Parse(row.Label) == intent);
+
+        var (misses, _) = Score("corpus", rows);
+        Assert.True(misses.Count == 0, string.Join(Environment.NewLine, misses));
     }
 
     [Fact]
@@ -82,7 +81,7 @@ public sealed class RoutingCorpusTests(ITestOutputHelper output)
     {
         var path = Environment.GetEnvironmentVariable("CODALE_ROUTING_CORPUS");
         if (string.IsNullOrWhiteSpace(path)) return;
-        var (_, interrupted, _, _) = Score("your corpus", Load(path));
+        var (_, interrupted) = Score("your corpus", Load(path));
         Assert.True(interrupted <= 0.05, $"plain changes interrupted: {interrupted:P1}");
     }
 }

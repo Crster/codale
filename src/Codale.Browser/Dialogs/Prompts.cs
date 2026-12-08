@@ -21,11 +21,12 @@ internal static class Prompts
     }
 
     /// <summary>Shows any dialog once the one before it has closed.</summary>
-    public static async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, XamlRoot root)
+    public static async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, XamlRoot root, Func<bool>? canShow = null)
     {
         await Gate.WaitAsync();
         try
         {
+            if (canShow?.Invoke() == false) return ContentDialogResult.None;
             dialog.XamlRoot = root;
             return await dialog.ShowAsync();
         }

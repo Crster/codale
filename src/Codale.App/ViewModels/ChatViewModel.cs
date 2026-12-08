@@ -4360,9 +4360,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                     return;
                 }
                 if (await TryApplyAutoConfigurationAsync(text, attachments)) return;
-                if (_autoAssessment?.Topic == "current" && _specialists.LastOrDefault() is { } pendingPlanner &&
-                    pendingPlanner.Session.Snapshot.Planner && !pendingPlanner.Session.Snapshot.HandedOff &&
-                    !pendingPlanner.Status.StartsWith("Stopped")) decision = decision with { Intent = RouteIntent.Plan };
                 if (decision.Intent is RouteIntent.Ask or RouteIntent.Plan)
                     await StartSpecialistAsync(text, attachments, decision.Intent, preparation.Token);
                 else

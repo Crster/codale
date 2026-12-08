@@ -11,159 +11,115 @@ public sealed class AutoRouterTests
 
     [Theory]
     [InlineData("rename Save to Apply", RouteIntent.Act)]
+    [InlineData("implement login form", RouteIntent.Act)]
     [InlineData("why does the login page redirect twice?", RouteIntent.Ask)]
-    [InlineData("create a snake game", RouteIntent.Plan)]
+    [InlineData("plan the login changes first", RouteIntent.Plan)]
+    [InlineData("migrate the database across all services", RouteIntent.Plan)]
     public async Task Clear_requests_use_local_routing_without_calling_a_provider(string text, RouteIntent intent)
     {
+        var calls = 0;
         var assessment = await AutoRouter.AssessLocalFirstAsync(text, new { }, AutoDecisions.Questions(),
-            (_, _, _) => throw new Exception("Decision must not run"),
-            (_, _, _) => throw new Exception("General must not run"), default);
-        Assert.Equal(intent, (assessment with { FreshTopic = true }).Intent);
+            (_, _, _) => { calls++; return Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(null); },
+            (_, _, _) => { calls++; return Task.FromResult<string?>(null); }, default);
+        Assert.Equal(0, calls);
+        Assert.Equal(intent, assessment.Intent);
         Assert.Equal("Local", assessment.Source);
     }
 
     [Fact]
-    public async Task Ambiguous_requests_still_use_the_provider()
+    public async Task The_request_to_fix_auto_ask_and_plan_stays_in_the_main_chat_with_models_off()
     {
-        const string text = "This is behaving strangely";
-        Assert.Null(MessageRouting.TryRouteLocally(text));
-        var calls = 0;
-        await AutoRouter.AssessLocalFirstAsync(text, new { }, AutoDecisions.Questions(),
-            (_, _, _) => { calls++; return Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(null); },
+        const string text = "next lets fix the auto ask and plan detection. make it less sensitive only detect absolute neccessity that also work without the smart model or decision models";
+        var assessment = await AutoRouter.AssessLocalFirstAsync(text, new { }, AutoDecisions.Questions(),
+            (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(null),
             (_, _, _) => Task.FromResult<string?>(null), default);
-        Assert.Equal(1, calls);
+
+        Assert.Equal(RouteIntent.Act, assessment.Intent);
+        Assert.Equal("Local", assessment.Source);
     }
 
     [Fact]
-    public async Task Decision_is_asked_even_when_local_rules_are_confident_and_valid_answers_win()
+    public async Task Decision_and_general_cannot_promote_an_ambiguous_request_to_ask_or_plan()
     {
-        var calls = 0;
-        var assessment = await AutoRouter.AssessAsync("rename Save to Apply", new { }, AutoDecisions.Questions(),
-            (_, questions, _) =>
+        var questions = SessionQuestions();
+        var assessment = await AutoRouter.AssessLocalFirstAsync("what about dark mode?", new { }, questions,
+            (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(new Dictionary<string, SmartDecision>
             {
-                calls++;
-                Assert.Equal(5, questions.Count);
-                return Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(new Dictionary<string, SmartDecision>
-                {
-                    ["kind"] = Choice("mixed"), ["hard"] = Choice("yes"), ["plan"] = Choice("no"),
-                    ["unclear"] = Choice("no"), ["configuration"] = Choice("both"),
-                });
-            }, (_, _, _) => throw new Exception("General must not run"), default);
-        Assert.Equal(1, calls);
-        Assert.Equal("mixed", assessment.Kind);
+                ["kind"] = Choice("question"), ["plan"] = Choice("yes"), ["hard"] = Choice("yes"), ["session"] = Choice("new"),
+            }),
+            (_, _, _) => Task.FromResult<string?>("""{"kind":{"choice":"question","confidence":1},"plan":{"choice":"yes","confidence":1},"configuration":{"choice":"none","confidence":1}}"""),
+            default);
+
         Assert.Equal(RouteIntent.Act, assessment.Intent);
-        Assert.Equal("both", assessment.Configuration);
-        Assert.Equal("Decision", assessment.Source);
+        Assert.Equal("new", assessment.Topic);
+        Assert.Equal(new[] { "configuration", "session" }, assessment.FieldSources.Keys.Order());
     }
 
     [Fact]
     public async Task Partial_answers_fall_back_per_field_without_overwriting_valid_decision_fields()
     {
-        var questions = AutoDecisions.Questions();
-        questions["session"] = SmartQuestion.Choice("topic", new Dictionary<string, string> { ["current"] = "here", ["new"] = "elsewhere" });
-        var assessment = await AutoRouter.AssessAsync("make it better", new { }, questions,
+        string? generalInput = null;
+        var assessment = await AutoRouter.AssessLocalFirstAsync("the header is ugly", new { }, SessionQuestions(),
             (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(new Dictionary<string, SmartDecision>
-            { ["kind"] = Choice("question"), ["session"] = Choice("current"), ["hard"] = Choice("no", .2) }),
+            { ["session"] = Choice("current"), ["configuration"] = Choice("configuration", .2) }),
             (_, input, _) =>
             {
-                using var parsed = JsonDocument.Parse(input);
-                var pending = parsed.RootElement.GetProperty("questions");
-                Assert.False(pending.TryGetProperty("kind", out _));
-                Assert.False(pending.TryGetProperty("session", out _));
-                return Task.FromResult<string?>("{\"hard\":{\"choice\":\"yes\",\"confidence\":0.9},\"unclear\":{\"choice\":\"invalid\",\"confidence\":1}}");
+                generalInput = input;
+                return Task.FromResult<string?>("""{"session":{"choice":"new","confidence":1},"configuration":{"choice":"both","confidence":0.9}}""");
             }, default);
-        // "make it better" is not a question: the model's "question" is overruled.
-        Assert.Equal(RouteIntent.Act, assessment.Intent);
-        Assert.True(assessment.Hard);
-        Assert.True(assessment.Unclear);
+
+        using var parsed = JsonDocument.Parse(generalInput!);
+        var pending = parsed.RootElement.GetProperty("questions");
+        Assert.Equal("configuration", Assert.Single(pending.EnumerateObject()).Name);
+        Assert.Equal("current", assessment.Topic);
+        Assert.Equal("both", assessment.Configuration);
         Assert.Equal("Decision", assessment.FieldSources["session"]);
-        Assert.Equal("General", assessment.FieldSources["hard"]);
-        Assert.Equal("Decision + General + Local", assessment.Source);
+        Assert.Equal("General", assessment.FieldSources["configuration"]);
+        Assert.Equal("Decision + General", assessment.Source);
     }
 
     [Fact]
     public async Task Provider_errors_and_malformed_general_output_fall_back_locally()
     {
-        var assessment = await AutoRouter.AssessAsync("fix the login redirect", new { }, AutoDecisions.Questions(),
+        var assessment = await AutoRouter.AssessLocalFirstAsync("the header is ugly", new { }, AutoDecisions.Questions(),
             (_, _, _) => throw new IOException("offline"), (_, _, _) => Task.FromResult<string?>("not json"), default);
         Assert.Equal(RouteIntent.Act, assessment.Intent);
         Assert.Equal("Local", assessment.Source);
     }
 
     [Fact]
-    public async Task Model_timeout_falls_through_but_user_cancellation_does_not()
+    public async Task Model_cancellation_falls_through_but_user_cancellation_does_not()
     {
-        var assessment = await AutoRouter.AssessAsync("why?", new { }, AutoDecisions.Questions(),
+        var assessment = await AutoRouter.AssessLocalFirstAsync("what about dark mode?", new { }, AutoDecisions.Questions(),
             (_, _, _) => throw new OperationCanceledException(), (_, _, _) => Task.FromResult<string?>(null), default);
-        Assert.Equal(RouteIntent.Ask, assessment.Intent);
+        Assert.Equal(RouteIntent.Act, assessment.Intent);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => AutoRouter.AssessAsync("why?", new { }, AutoDecisions.Questions(),
-            (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(null), (_, _, _) => Task.FromResult<string?>(null), cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await AutoRouter.AssessLocalFirstAsync("why?", new { }, AutoDecisions.Questions(),
+                (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(null), (_, _, _) => Task.FromResult<string?>(null), cancelled.Token));
     }
 
     [Fact]
     public async Task A_backend_that_ignores_cancellation_cannot_hold_routing_open()
     {
         var never = new TaskCompletionSource<IReadOnlyDictionary<string, SmartDecision>?>();
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var assessment = await AutoRouter.AssessAsync("why?", new { }, AutoDecisions.Questions(),
-            (_, _, _) => never.Task, (_, _, _) => Task.FromResult<string?>(null), default);
+        var assessment = await AutoRouter.AssessLocalFirstAsync("what about dark mode?", new { }, AutoDecisions.Questions(),
+            (_, _, _) => never.Task, (_, _, _) => Task.FromResult<string?>(null), default).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("Local", assessment.Source);
-        Assert.InRange(watch.Elapsed.TotalSeconds, 3.5, 7);
     }
-
-    [Theory]
-    [InlineData("can we implement login page", RouteIntent.Act)]
-    [InlineData("can you add a logout button to the header?", RouteIntent.Act)]
-    [InlineData("could we fix the login redirect", RouteIntent.Act)]
-    [InlineData("Handoff: the settings page is half done.\nNext steps:\n- wire the Save button\n- add validation\nAny questions?", RouteIntent.Act)]
-    [InlineData("why does the login page redirect twice?", RouteIntent.Ask)]
-    [InlineData("how does the session store work?", RouteIntent.Ask)]
-    public async Task A_model_question_must_read_as_a_pure_question(string text, RouteIntent expected)
-    {
-        var assessment = await AutoRouter.AssessAsync(text, new { }, AutoDecisions.Questions(),
-            (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(new Dictionary<string, SmartDecision>
-            {
-                ["kind"] = Choice("question"), ["hard"] = Choice("no"), ["plan"] = Choice("no"),
-                ["unclear"] = Choice("no"), ["configuration"] = Choice("none"),
-            }), (_, _, _) => Task.FromResult<string?>(null), default);
-        Assert.Equal(expected, assessment.Intent);
-    }
-
-    [Theory]
-    [InlineData("question", true, true, true, true, RouteIntent.Ask)]
-    [InlineData("mixed", true, false, false, false, RouteIntent.Act)]
-    [InlineData("action", true, true, false, false, RouteIntent.Act)]
-    [InlineData("action", true, false, true, true, RouteIntent.Act)]
-    [InlineData("action", true, true, true, false, RouteIntent.Plan)]
-    [InlineData("action", true, true, false, true, RouteIntent.Plan)]
-    [InlineData("action", false, true, true, true, RouteIntent.Act)]
-    public void Only_a_fresh_topic_that_needs_a_plan_and_is_hard_or_unclear_plans(string kind, bool fresh, bool plan, bool hard, bool unclear, RouteIntent expected) =>
-        Assert.Equal(expected, new AutoAssessment { Kind = kind, FreshTopic = fresh, Hard = hard, NeedsPlan = plan, Unclear = unclear }.Intent);
-
-    [Theory]
-    [InlineData("create an snake game")]
-    [InlineData("create a snake game")]
-    public async Task A_broad_new_build_is_planned_even_when_the_model_says_not_hard(string text)
-    {
-        var assessment = await AutoRouter.AssessAsync(text, new { }, AutoDecisions.Questions(),
-            (_, _, _) => Task.FromResult<IReadOnlyDictionary<string, SmartDecision>?>(new Dictionary<string, SmartDecision>
-            {
-                ["kind"] = Choice("action"), ["hard"] = Choice("no"), ["plan"] = Choice("no"),
-                ["unclear"] = Choice("no"), ["configuration"] = Choice("none"),
-            }), (_, _, _) => Task.FromResult<string?>(null), default);
-        Assert.Equal(RouteIntent.Plan, (assessment with { FreshTopic = true }).Intent);
-    }
-
-    [Fact]
-    public void A_new_topic_counts_as_fresh() =>
-        Assert.Equal(RouteIntent.Plan, new AutoAssessment { Topic = "new", NeedsPlan = true, Hard = true }.Intent);
 
     [Theory]
     [InlineData("I prefer a compact layout", "preference")]
     [InlineData("configure the default model", "configuration")]
     [InlineData("Always use the default model", "both")]
     public void Local_configuration_and_preferences_are_independent_of_action_routing(string text, string expected) =>
-        Assert.Equal(expected, AutoAssessment.Local(text).Configuration);
+        Assert.Equal(expected, AutoAssessment.Local(MessageRouting.RouteWithoutModel(text)).Configuration);
+
+    private static Dictionary<string, SmartQuestion> SessionQuestions()
+    {
+        var questions = AutoDecisions.Questions();
+        questions["session"] = SmartQuestion.Choice("topic", new Dictionary<string, string> { ["current"] = "here", ["new"] = "elsewhere" });
+        return questions;
+    }
 }

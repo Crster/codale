@@ -28,7 +28,7 @@ public static class SmartFeatureSettings
         (General, "General", "Commit messages, session names, search keywords", "Flash model"),
         (Completion, "Auto Complete", "Editor suggestions from FIM or chat models · also used by composer and shell", "Completion model"),
         (Embedding, "Embedding", "Vectors for indexing and search", "Embedding model"),
-        (Decision, "Decision", "Fast classifier for auto mode and command risk · uses General when off", "Decision model"),
+        (Decision, "Decision", "Fast classifier for session routing and command risk · uses General when off", "Decision model"),
     ];
 
     /// <summary>Roles that never fall back to the profile's Flash (chat) model: each needs a model of its own kind.</summary>

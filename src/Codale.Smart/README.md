@@ -19,7 +19,7 @@ A listed model is not proof that an endpoint supports FIM, embeddings or decisio
 
 ## Routing and completion
 
-Auto mode chooses Ask, Plan or Act. Local rules handle clear cases; configured classification can resolve uncertain cases. Session routing can hold a prompt and offer to move it to an existing conversation, start a new conversation, or send it in the current one. Routing tests are offline by default; the live corpus has a separate `CODALE_ROUTING_LIVE_TESTS` opt-in.
+Auto mode uses local rules to choose Ask, Plan, or Act. Optional model classification can help with session routing and configuration preferences. Session routing can hold a prompt and offer to move it to an existing conversation, start a new conversation, or send it in the current one. Routing tests are offline by default; the live corpus has a separate `CODALE_ROUTING_LIVE_TESTS` opt-in.
 
 Auto Complete uses the explicitly selected code model. OpenRouter instruct models receive an insertion request through `POST /chat/completions`, with a raw document and `<CURSOR>` marker, capped at 96 generated tokens. Editor requests can include project types and member signatures. Editor ghost text is restricted to the remaining line or one statement on an empty line.
 
