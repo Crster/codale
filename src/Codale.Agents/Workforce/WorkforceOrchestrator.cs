@@ -22,6 +22,11 @@ public sealed record WorkforceManagerSaid(string Text) : WorkforceEvent;
 /// <summary>A specialist started a task the manager (or the schedule) handed it.</summary>
 public sealed record WorkforceDelegated(string AgentId, string Task, int TaskId = 0) : WorkforceEvent;
 
+/// <summary>
+/// The manager took the human's waiting messages (by the ids they were sent with) into its turn, in the order sent.
+/// </summary>
+public sealed record WorkforceMessagesTaken(IReadOnlyList<long> Ids) : WorkforceEvent;
+
 /// <summary>A task waits for its agent, or for another agent that changes files, to finish first.</summary>
 public sealed record WorkforceQueued(string AgentId, int TaskId, string Task) : WorkforceEvent;
 
@@ -102,7 +107,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
     private abstract record InboxItem;
 
-    private sealed record HumanItem(string Text, IReadOnlyList<TurnAttachment> Attachments) : InboxItem;
+    /// <summary>A message from the human. <paramref name="Id"/> is the sender's own, so it can follow or take back the message; 0 when untracked.</summary>
+    private sealed record HumanItem(string Text, IReadOnlyList<TurnAttachment> Attachments, long Id = 0) : InboxItem;
 
     private sealed record ReportsItem(IReadOnlyList<WorkforceTaskReport> Reports) : InboxItem;
 
@@ -187,7 +193,23 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     /// Gives the human's message to the manager, now or as soon as it finishes its turn: it never waits for the team.
     /// The task completes when the team next has nothing left to do. Never throws.
     /// </summary>
-    public Task SendAsync(string text, IReadOnlyList<TurnAttachment>? attachments = null) => Post(new HumanItem(text, attachments ?? []));
+    /// <param name="id">The sender's id for the message: <see cref="WorkforceMessagesTaken"/> names it when the manager reads it, and <see cref="Withdraw"/> takes it back until then.</param>
+    public Task SendAsync(string text, IReadOnlyList<TurnAttachment>? attachments = null, long id = 0) => Post(new HumanItem(text, attachments ?? [], id));
+
+    /// <summary>
+    /// Takes back a message the manager has not read yet. False when it already has (or the message is unknown).
+    /// </summary>
+    public bool Withdraw(long id)
+    {
+        bool removed;
+        lock (_gate)
+        {
+            removed = id != 0 && _inbox.RemoveAll(item => item is HumanItem human && human.Id == id) > 0;
+        }
+
+        if (removed) UpdateBusy();
+        return removed;
+    }
 
     private Task Post(InboxItem item)
     {
@@ -231,6 +253,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 notes = [.. _notes];
                 _notes.Clear();
             }
+
+            if (items.OfType<HumanItem>().Where(h => h.Id != 0).Select(h => h.Id).ToArray() is { Length: > 0 } taken)
+                Raise(new WorkforceMessagesTaken(taken));
 
             await ManagerTurnAsync(items, notes, ct);
         }
@@ -338,7 +363,6 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 }
 
                 // Spillover coding for a read-only role runs on that agent's own lane, beside the agents that change files.
-                // The designer's edit task is the same switch: it carries out its plan on its edit effort.
                 var writes = delegation.Writes && role.EditsWhenAsked;
                 var lane = LaneOf(role);
                 var previous = _lanes.GetValueOrDefault(lane) ?? Task.CompletedTask;
@@ -402,13 +426,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     private async Task<WorkforceTurn> RunSpecialistAsync(WorkforceRole role, string task, int taskId, CancellationToken ct, bool writes, string? effort)
     {
         Raise(new WorkforceDelegated(role.Id, task, taskId));
-        var (starting, header) = (writes, role.PlansThenEdits) switch
-        {
-            (true, true) => ("Starting the edit", WorkforceProtocol.DesignEditHeader),
-            (false, true) => ("Planning the design", WorkforceProtocol.DesignPlanHeader),
-            (true, false) => ("Starting a coding task", WorkforceProtocol.OverflowHeader),
-            _ => ("Starting", "[Task from the Manager]"),
-        };
+        var (starting, header) = writes
+            ? ("Starting a coding task", WorkforceProtocol.OverflowHeader)
+            : ("Starting", "[Task from the Manager]");
         Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, starting, task));
         var prompt = WorkforceProtocol.WithMemory(task, Recall(role.Id, task), header);
         IReadOnlyList<TurnAttachment> files;

@@ -271,23 +271,18 @@
                         Text="{x:Bind Agent.UsageText, Mode=OneWay}" />
                 </StackPanel>
 
-                <!--  How much of its account's plan is used, a ring per window (shared by every agent on that account).  -->
+                <!--  How much of its account's 5-hour window is used (shared by every agent on that account).  -->
                 <StackPanel
                     x:Name="Quota"
                     Grid.Column="4"
                     VerticalAlignment="Center"
                     Orientation="Horizontal"
-                    Spacing="10"
                     ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
                     Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
                     <views:QuotaRing
                         Caption="5h"
                         Value="{x:Bind Agent.Quota.FiveHour, Mode=OneWay, FallbackValue=0}"
                         Visibility="{x:Bind Agent.Quota.HasFiveHour, Mode=OneWay, FallbackValue=Collapsed}" />
-                    <views:QuotaRing
-                        Caption="{x:Bind Agent.Quota.LongCaption, Mode=OneWay, FallbackValue=''}"
-                        Value="{x:Bind Agent.Quota.LongWindow, Mode=OneWay, FallbackValue=0}"
-                        Visibility="{x:Bind Agent.Quota.HasLongWindow, Mode=OneWay, FallbackValue=Collapsed}" />
                 </StackPanel>
 
                 <FontIcon

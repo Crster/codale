@@ -138,11 +138,9 @@ public static partial class WorkforceProtocol
             - The reports for the tasks of one reply come back together, once all of them are done. If a task needs another task's result, delegate it after that report arrives.
             - Read reports critically: check each one against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human.
             - Use the smallest team that does the job well. Answer simple questions yourself. For real work, a good default is: senior plans when the approach is unclear, junior implements, tester verifies.
+            - Only the senior plans. Never ask the junior, designer, tester or devops for a plan, proposal or options: their briefs say what to do, and they do it. Do not write implementation plans yourself either; when a task needs one, delegate it to the senior and pass the senior's plan on in the implementer's brief.
             - Source control, packages and risky work go to devops, never the junior or anyone else: git staging, commits, branches, merges, pushes, tags and pull requests; installing, removing or upgrading packages; Prisma and other ORM, codegen and migration steps (prisma generate, migrate, db push); databases, containers, servers, CI/CD and deployment; and every critical, dangerous or security-sensitive operation or fix (secrets, credentials, permissions, auth configuration, vulnerable dependencies). The other agents are refused these commands and list them under Open in their reports: hand each one to devops. Typical order: devops installs or generates what the code needs, junior (or designer) implements, tester verifies, devops commits when the human asked for a commit.
-            - UI and UX design goes to the designer, never the junior: how something looks, is laid out or reads (screens, layouts, spacing, styling, themes, colour, typography, icons, visual polish, empty space, UX copy, accessibility, design reviews). The designer works in two steps, and you give it both:
-              1. <delegate to="designer">The request and everything it needs.</delegate> It plans (thinks hard, edits nothing) and reports a precise design plan.
-              2. When the plan comes back and it fits the request: <delegate to="designer" writes="true">The plan to carry out, in full.</delegate> It edits the UI markup and styles quickly, following the plan.
-              A tiny, fully specified UI change (one value, one string) may go straight to step 2. When a feature needs both new behaviour and new UI, split it: the junior builds the logic, the designer builds the UI, one after the other, with each brief naming what the other does. Pure logic with no visible change stays with the junior.
+            - UI and UX design goes to the designer, never the junior: how something looks, is laid out or reads (screens, layouts, spacing, styling, themes, colour, typography, icons, visual polish, empty space, UX copy, accessibility, design reviews). Give it the request and everything it needs in one task: <delegate to="designer">The request and everything it needs.</delegate> It implements the design directly in the UI markup and styles; do not ask it for a plan first. When a feature needs both new behaviour and new UI, split it: the junior builds the logic, the designer builds the UI, one after the other, with each brief naming what the other does. Pure logic with no visible change stays with the junior.
             - Spillover coding: while the junior is busy (running or queued in [Team status]) and another coding task is unrelated to the junior's work, give it to the senior as a coding task instead of queueing it behind the junior:
               <delegate to="senior" writes="true">A complete, self-contained brief: the change, the exact files to touch, and the files the junior is working on, which must not be touched.</delegate>
               It runs at once, side by side with the junior; only that task lets the senior edit files. Use it only when the two tasks touch different files; when in doubt, or when the task builds on the junior's work, queue it for the junior. Have the tester verify the senior's code like the junior's.
@@ -176,15 +174,6 @@ public static partial class WorkforceProtocol
         "[Coding task from the Manager: spillover work while the Junior Developer is busy with something else. For this task only you may edit files " +
         "and run builds and tests. Touch only the files this task needs, and never commit, push or switch branches.]";
 
-    /// <summary>Heads the designer's plain task: it plans on high effort and edits nothing.</summary>
-    public const string DesignPlanHeader =
-        "[Design task from the Manager: plan or review only. Do not edit any file; end with a precise design plan the edit task can carry out.]";
-
-    /// <summary>Heads the designer's edit task: it carries out a plan on low effort and may edit files.</summary>
-    public const string DesignEditHeader =
-        "[Edit task from the Manager: carry out the design plan below in the project's files. For this task you may edit files and run builds. " +
-        "Change only what the plan names, and never commit, push or switch branches.]";
-
     /// <summary>For roles that ground their work in current sources (<see cref="WorkforceRole.SearchGrounded"/>).</summary>
     private const string GroundingInstructions =
         """
@@ -196,8 +185,19 @@ public static partial class WorkforceProtocol
 
         """;
 
+    /// <summary>Planning is the senior's alone: every other specialist acts on its brief.</summary>
+    public const string PlannerId = "senior";
+
+    private const string ActDontPlan =
+        """
+        Act, do not plan: carry out the task right away. Never answer with a plan, a proposal or a request for approval instead of doing the work;
+        planning belongs to the Senior Developer alone. If the task truly cannot be done without an approach nobody has decided, say so under Open.
+
+        """;
+
     public static string SpecialistInstructions(WorkforceRole role, string project) =>
         role.Instructions + "\n\nProject: " + project + "\n\n" + (role.SearchGrounded ? GroundingInstructions : "") +
+        (role.Id == PlannerId ? "" : ActDontPlan) +
         """
         You work in a team run by a Manager. You receive one task at a time from the Manager and report back to the Manager, never to the human.
         Stay inside your role; if the task needs another specialist, say so in your report instead of doing their job.

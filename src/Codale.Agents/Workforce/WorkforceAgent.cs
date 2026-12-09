@@ -63,6 +63,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 if (_session is null)
                 {
                     var request = requestFor(Role);
+                    _askTools = AskToolsOf(request.McpServers);
                     // A different CLI or account cannot continue the earlier conversation.
                     // Hashed, since the environment can hold an endpoint's API key and this key is saved with the session.
                     var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
@@ -80,7 +81,8 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                         ResumeSessionId = _resumeId,
                         ClaudeSessionId = _resumeId is null ? Guid.NewGuid() : null,
                         PermissionMode = "manual",
-                        SystemPromptAppend = instructions,
+                        // The role's instructions, then how to use the tools the host gave it.
+                        SystemPromptAppend = request.SystemPromptAppend is { Length: > 0 } tools ? instructions + "\n\n" + tools : instructions,
                         DisallowedTools = string.Join(',', new[] { request.DisallowedTools, "Agent,Task" }.Where(s => !string.IsNullOrEmpty(s))),
                         PromptSuggestions = false,
                     });
@@ -198,9 +200,31 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         _roots = extraRoots;
     }
 
+    /// <summary>The full names (mcp__server__tool) of the tools the session's servers mark as asking the human first.</summary>
+    private IReadOnlySet<string> _askTools = new HashSet<string>();
+
+    private static HashSet<string> AskToolsOf(IReadOnlyList<McpServerSpec> servers) =>
+        new(servers.SelectMany(s => s.AskTools.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => McpServerSpec.PrefixOf(s.Name) + t.Trim())),
+            StringComparer.Ordinal);
+
+    /// <summary>
+    /// A tool that would ask the human in a chat (typing on the desktop, a page script, a phone shell): the role's trusted
+    /// ones run, the rest are refused, since nobody is here to answer. Null for every other tool.
+    /// </summary>
+    private ApprovalDecision? DecideAskTool(string name)
+    {
+        if (!_askTools.Contains(name)) return null;
+        var tool = name[(name.LastIndexOf("__", StringComparison.Ordinal) + 2)..];
+        if (Role.TrustedTools.Contains(tool) && !(Role.ReadOnly && !_mayWrite)) return ApprovalDecision.Allow();
+        return ApprovalDecision.Deny(
+            $"Not run: {tool} needs the human's approval in a chat, and your role does not use it unattended. " +
+            "Use screenshots and the safe tools instead, or list what you needed under Open in your report.");
+    }
+
     private ApprovalDecision Decide(ApprovalRequested approval)
     {
         var name = approval.ToolName;
+        if (DecideAskTool(name) is { } asked) return asked;
         if (name is "AskUserQuestion")
             return ApprovalDecision.Deny(Role.IsManager
                 ? "Ask the human in plain text in your reply instead; it ends your turn and they will answer."

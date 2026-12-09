@@ -675,6 +675,17 @@ public sealed partial class MultiAgentTab : UserControl
 
     private void OnScheduleOpening(object sender, object e) => ViewModel.RefreshSchedule();
 
+    /// <summary>A waiting message goes back into the composer to be changed and sent again.</summary>
+    private void OnEditQueuedClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: WorkforceQueuedMessage message } && ViewModel.EditQueued(message)) FocusInput();
+    }
+
+    private void OnRemoveQueuedClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: WorkforceQueuedMessage message }) ViewModel.RemoveQueued(message);
+    }
+
     private void OnCancelScheduledClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: string id }) ViewModel.CancelScheduled(id);

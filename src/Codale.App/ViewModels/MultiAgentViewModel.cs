@@ -277,6 +277,28 @@ public sealed class WorkforceScheduleItem(WorkforceScheduledTask task, string ag
     public string Task { get; } = task.Task.ReplaceLineEndings(" ");
 }
 
+/// <summary>
+/// A message you sent that the manager has not read yet: it waits above the composer, where it can still be edited or
+/// removed, and moves into the conversation when the manager takes it.
+/// </summary>
+public sealed class WorkforceQueuedMessage(long id, string text, IReadOnlyList<ComposerAttachment> attachments)
+{
+    public long Id { get; } = id;
+
+    public string Text { get; } = text;
+
+    public IReadOnlyList<ComposerAttachment> Attachments { get; } = attachments;
+
+    /// <summary>One line for the strip: the words, or the files when there are none.</summary>
+    public string Preview { get; } = text.Length > 0 ? text.ReplaceLineEndings(" ") : string.Join(", ", attachments.Select(a => a.Name));
+
+    public bool HasAttachments => Attachments.Count > 0;
+
+    public string AttachmentLabel => Attachments.Count == 1 ? "1 file" : $"{Attachments.Count} files";
+
+    public string Tip => Text.Length == 0 ? Preview : Attachments.Count == 0 ? Text : Text + "\n\nAttached: " + string.Join(", ", Attachments.Select(a => a.Name));
+}
+
 public enum WorkforceFeedKind
 {
     Human,
@@ -951,6 +973,52 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     /// <summary>Something changed that the wires or the tab icon show.</summary>
     public event EventHandler? ActivityChanged;
 
+    /// <summary>
+    /// Codale's browser, desktop and phone servers the role works with, among those the user's tool settings allow.
+    /// Each agent gets its own browser tab, kept when its CLI restarts.
+    /// </summary>
+    private IReadOnlyList<McpServerSpec> ToolServersFor(WorkforceRole role)
+    {
+        if (role.Tools == WorkforceTools.None) return [];
+        bool Wants(string name) => name switch
+        {
+            McpServerSettings.BrowserName => role.Tools.HasFlag(WorkforceTools.Browser),
+            McpServerSettings.ComputerName => role.Tools.HasFlag(WorkforceTools.Desktop),
+            McpServerSettings.PhoneName => role.Tools.HasFlag(WorkforceTools.Phone),
+            _ => false,
+        };
+
+        var tab = "workforce-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(_projectPath.ToLowerInvariant())))[..12] + "-" + role.Id;
+        return [.. _mcp.Servers().Where(s => Wants(s.Name)).Select(server => server.Name == McpServerSettings.BrowserName
+            ? server with
+            {
+                Env = new Dictionary<string, string>(server.Env ?? new Dictionary<string, string>())
+                {
+                    ["CODALE_BROWSER_SESSION"] = tab,
+                    ["CODALE_BROWSER_LABEL"] = role.Name,
+                },
+            }
+            : server)];
+    }
+
+    /// <summary>
+    /// How the tools behave in the team, where the chat's rules do not hold: nobody approves, so of the tools that would ask
+    /// only the role's trusted ones run, and Codale does not step aside on the desktop.
+    /// </summary>
+    private static string TeamToolNote(WorkforceRole role, IReadOnlyList<McpServerSpec> tools)
+    {
+        var asking = tools.SelectMany(s => s.AskTools).ToArray();
+        var trusted = asking.Where(role.TrustedTools.Contains).ToArray();
+        var refused = asking.Except(trusted).ToArray();
+        var note = "In this team nobody approves tool calls: " +
+            (trusted.Length > 0 ? "you may use " + string.Join(", ", trusted) + " unasked; " : "") +
+            (refused.Length > 0 ? string.Join(", ", refused) + " are refused for your role." : "every tool you have runs unasked.");
+        if (tools.Any(s => s.Name == McpServerSettings.ComputerName))
+            note += " On the desktop Codale does not minimize itself here: bring the window you need to the front before a screenshot, and never act in Codale's own window.";
+        return note;
+    }
+
     private AgentSessionRequest RequestFor(WorkforceRole role)
     {
         var item = Agent(role.Id);
@@ -961,6 +1029,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         environment[codex ? CodaleAccount.CodexVariable : CodaleAccount.ClaudeVariable] = CodaleAccount.ProfileHome(item.CliId, provider?.AccountId);
         var model = item.Model ?? (provider is { IsAccount: false } ? provider.ModelForTier("pro") : null);
         var roots = _extraRoots();
+        var tools = ToolServersFor(role);
         return new AgentSessionRequest
         {
             CliId = item.CliId,
@@ -968,8 +1037,10 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             Model = model,
             Effort = role.Effort,
             Environment = environment,
-            // The user's own MCP servers (asset generators, data tools) are part of each specialist's kit.
-            McpServers = role.IsManager ? [] : _mcp.ExtensionServers(out _),
+            // Codale's tools the role needs (browser, desktop, phone), then the user's own MCP servers (asset generators,
+            // data tools), which are part of each specialist's kit.
+            McpServers = role.IsManager ? [] : [.. tools, .. _mcp.ExtensionServers(out _)],
+            SystemPromptAppend = tools.Count > 0 && _mcp.Directive(tools) is { Length: > 0 } directive ? directive + " " + TeamToolNote(role, tools) : null,
             AdditionalDirectories = roots,
             AdditionalDirectoriesSource = _extraRoots,
             CodexFeatures = codex ? _mcp.CodexFeatures() : null,
@@ -985,15 +1056,17 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public void Send()
     {
         var text = Draft.Trim();
-        var files = Attachments.Select(a => a.ToTurnAttachment()).ToList();
+        var staged = Attachments.ToList();
+        var files = staged.Select(a => a.ToTurnAttachment()).ToList();
         if ((text.Length == 0 && files.Count == 0) || _disposed) return;
         Draft = "";
         Attachments.Clear();
         AttachmentNotice = "";
         var manager = Manager;
-        // The transcript keeps the names of the files sent with the words (the files themselves go to the agents).
-        var said = files.Count == 0 ? text : (text.Length == 0 ? "" : text + "\n\n") + "Attached: " + string.Join(", ", files.Select(f => f.Name));
-        Say(manager, WorkforceFeedKind.Human, "You", said, HumanId, HumanGlyph);
+        // It waits above the composer until the manager reads it, then moves into the conversation (MessagesTaken).
+        var queued = new WorkforceQueuedMessage(++_nextMessage, text, staged);
+        Queue.Add(queued);
+        UpdateQueue();
         _restTimer?.Stop();
         AddUsage(null, default, 0, 1);
         if (!IsBusy)
@@ -1006,13 +1079,92 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             }
         }
 
-        var reading = manager.IsWorking && manager.StatusText.StartsWith("Reading", StringComparison.Ordinal);
+        // Busy reading or answering: the message waits for it. Idle: it reads it now.
+        var waits = manager.IsWorking;
         manager.State = WorkforceAgentState.Working;
-        manager.StatusText = reading ? "Your message is next" : "Reading your message";
+        if (!waits) manager.StatusText = "Reading your message";
         IsBusy = true;
         Signal?.Invoke(HumanId, WorkforceRole.ManagerId);
         ActivityChanged?.Invoke(this, EventArgs.Empty);
-        _ = _orchestrator.SendAsync(text, files);
+        _ = _orchestrator.SendAsync(text, files, queued.Id);
+    }
+
+    private long _nextMessage;
+
+    /// <summary>Messages you sent that the manager has not read yet, oldest first.</summary>
+    public ObservableCollection<WorkforceQueuedMessage> Queue { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasQueue { get; set; }
+
+    [ObservableProperty]
+    public partial string QueueLabel { get; set; } = "";
+
+    private void UpdateQueue()
+    {
+        HasQueue = Queue.Count > 0;
+        QueueLabel = Queue.Count == 1 ? "1 message waiting for the manager" : $"{Queue.Count} messages waiting for the manager";
+    }
+
+    /// <summary>The manager read these: they leave the queue and join the conversation, in the order sent.</summary>
+    private void TakeFromQueue(IReadOnlyList<long> ids)
+    {
+        var manager = Manager;
+        foreach (var id in ids)
+        {
+            if (Queue.FirstOrDefault(q => q.Id == id) is not { } message) continue;
+            Queue.Remove(message);
+            // The transcript keeps the names of the files sent with the words (the files themselves go to the agents).
+            var said = message.Attachments.Count == 0 ? message.Text
+                : (message.Text.Length == 0 ? "" : message.Text + "\n\n") + "Attached: " + string.Join(", ", message.Attachments.Select(f => f.Name));
+            Say(manager, WorkforceFeedKind.Human, "You", said, HumanId, HumanGlyph);
+        }
+
+        UpdateQueue();
+    }
+
+    /// <summary>Takes a waiting message back before the manager reads it. False when it already has.</summary>
+    public bool RemoveQueued(WorkforceQueuedMessage message)
+    {
+        if (!_orchestrator.Withdraw(message.Id)) return false;
+        Queue.Remove(message);
+        UpdateQueue();
+        return true;
+    }
+
+    /// <summary>
+    /// Takes a waiting message back into the composer to change it: its words go before whatever you were writing, and
+    /// its files are staged again. False when the manager already read it.
+    /// </summary>
+    public bool EditQueued(WorkforceQueuedMessage message)
+    {
+        if (!RemoveQueued(message)) return false;
+        RestoreToComposer([message]);
+        return true;
+    }
+
+    /// <summary>Puts messages back into the composer (a stop dropped them, or you are editing one).</summary>
+    private void RestoreToComposer(IReadOnlyList<WorkforceQueuedMessage> messages)
+    {
+        if (messages.Count == 0) return;
+        // The words first: they hold each file's @mention, which the composer turns into a pill once the file is staged.
+        var parts = messages.Select(m => m.Text).Where(t => t.Length > 0).ToList();
+        if (Draft.Trim().Length > 0) parts.Add(Draft.Trim());
+        Draft = string.Join("\n\n", parts);
+        foreach (var file in messages.SelectMany(m => m.Attachments))
+        {
+            if (!Attachments.Any(a => string.Equals(a.Path, file.Path, StringComparison.OrdinalIgnoreCase)) && Attachments.Count < MaxAttachments)
+                Attachments.Add(file);
+        }
+    }
+
+    /// <summary>A stop or a fresh start forgets unread messages: they come back to the composer instead of being lost.</summary>
+    private void ReturnQueueToComposer()
+    {
+        var dropped = Queue.ToList();
+        Queue.Clear();
+        UpdateQueue();
+        RestoreToComposer(dropped);
     }
 
     /// <summary>The team has nothing left to do: the job's end, however many messages it took.</summary>
@@ -1033,7 +1185,11 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         ActivityChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public Task StopAsync() => _orchestrator.StopAsync();
+    public async Task StopAsync()
+    {
+        await _orchestrator.StopAsync();
+        ReturnQueueToComposer();
+    }
 
     #region Schedule
 
@@ -1071,6 +1227,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public async Task StartOverAsync()
     {
         await _orchestrator.ResetAsync();
+        ReturnQueueToComposer();
         _saveTimer?.Stop();
         HasFeed = false;
         await _saving.WaitAsync();
@@ -1160,6 +1317,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 }
                 // Raised after the send that started the next job is already shown: only a real end settles the tab.
                 else if (!_orchestrator.IsBusy) OnIdle();
+                break;
+            case WorkforceMessagesTaken taken:
+                TakeFromQueue(taken.Ids);
                 break;
             case WorkforceQueued queued:
                 var waiting = Agent(queued.AgentId);

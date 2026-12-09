@@ -315,9 +315,106 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+
+                <!--  Messages sent while the manager is busy: they wait here, oldest first, until it reads them.
+                      Until then each can be taken back to edit, or removed.  -->
+                <StackPanel
+                    Margin="0,0,0,6"
+                    Padding="0,0,0,8"
+                    BorderBrush="{ThemeResource ShellInputStrokeBrush}"
+                    BorderThickness="0,0,0,1"
+                    Spacing="4"
+                    Visibility="{x:Bind ViewModel.HasQueue, Mode=OneWay}">
+                    <StackPanel Margin="2,0,0,2" Orientation="Horizontal" Spacing="6">
+                        <FontIcon
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Glyph="&#xE823;" />
+                        <TextBlock
+                            FontSize="11.5"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind ViewModel.QueueLabel, Mode=OneWay}" />
+                    </StackPanel>
+                    <ScrollViewer MaxHeight="132" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{x:Bind ViewModel.Queue}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="4" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:WorkforceQueuedMessage">
+                                    <Grid
+                                        Padding="10,5,4,5"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                        ColumnSpacing="6"
+                                        CornerRadius="6"
+                                        ToolTipService.ToolTip="{x:Bind Tip}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            VerticalAlignment="Center"
+                                            FontSize="12.5"
+                                            MaxLines="1"
+                                            Text="{x:Bind Preview}"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <StackPanel
+                                            Grid.Column="1"
+                                            VerticalAlignment="Center"
+                                            Orientation="Horizontal"
+                                            Spacing="4"
+                                            Visibility="{x:Bind HasAttachments}">
+                                            <FontIcon
+                                                FontSize="11"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Glyph="&#xE723;" />
+                                            <TextBlock
+                                                FontSize="11"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{x:Bind AttachmentLabel}" />
+                                        </StackPanel>
+                                        <Button
+                                            Grid.Column="2"
+                                            Width="26"
+                                            Height="26"
+                                            Padding="0"
+                                            AutomationProperties.Name="Edit this message"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Click="OnEditQueuedClick"
+                                            Tag="{x:Bind}"
+                                            ToolTipService.ToolTip="Edit: take it back into the composer">
+                                            <FontIcon FontSize="12" Glyph="&#xE70F;" />
+                                        </Button>
+                                        <Button
+                                            Grid.Column="3"
+                                            Width="26"
+                                            Height="26"
+                                            Padding="0"
+                                            AutomationProperties.Name="Remove this message"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Click="OnRemoveQueuedClick"
+                                            Tag="{x:Bind}"
+                                            ToolTipService.ToolTip="Remove: the manager will not read it">
+                                            <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                        </Button>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </StackPanel>
+
                 <views:PillRichEditBox
                     x:Name="Input"
+                    Grid.Row="1"
                     MinHeight="44"
                     MaxHeight="220"
                     AcceptsReturn="True"
@@ -338,7 +435,7 @@
                     </views:PillRichEditBox.KeyboardAccelerators>
                 </views:PillRichEditBox>
 
-                <Grid Grid.Row="1" Margin="0,4,0,0" ColumnSpacing="2">
+                <Grid Grid.Row="2" Margin="0,4,0,0" ColumnSpacing="2">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
@@ -430,7 +527,7 @@
                         Click="OnSendClick"
                         CornerRadius="16"
                         Style="{StaticResource AccentButtonStyle}"
-                        ToolTipService.ToolTip="Send (Enter). While the team works, the manager reads it as soon as it is free.">
+                        ToolTipService.ToolTip="Send (Enter). While the manager is busy, it waits above until the manager is free.">
                         <FontIcon FontSize="14" Glyph="&#xE74A;" />
                     </Button>
                     <Grid
@@ -466,7 +563,7 @@
 
                 <!--  Attachments live in the text as pills; this says why a file was refused.  -->
                 <TextBlock
-                    Grid.Row="2"
+                    Grid.Row="3"
                     Margin="2,6,0,2"
                     FontSize="11.5"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"

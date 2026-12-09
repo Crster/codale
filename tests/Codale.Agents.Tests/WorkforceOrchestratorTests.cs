@@ -99,6 +99,44 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task Tools_that_would_ask_run_only_for_the_roles_that_need_them()
+    {
+        static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
+        var empty = Input("{}");
+        var factory = new ScriptedFactory((role, prompt) => role == "manager" && prompt.Contains("[Message from the human]")
+            ? "<delegate to=\"tester\">Test it.</delegate><delegate to=\"junior\">Build it.</delegate><delegate to=\"senior\">Review it.</delegate>" : "ok")
+        {
+            Approvals = role => role switch
+            {
+                "tester" => [("mcp__computer-use__computer_type", empty), ("mcp__phone-use__phone_install", empty), ("mcp__phone-use__phone_shell", empty),
+                    ("mcp__computer-use__computer_screenshot", empty)],
+                "junior" => [("mcp__browser-use__browser_evaluate", empty), ("mcp__computer-use__computer_type", empty)],
+                "senior" => [("mcp__browser-use__browser_evaluate", empty), ("mcp__browser-use__browser_screenshot", empty)],
+                _ => [],
+            },
+        };
+        AgentSessionRequest WithTools(WorkforceRole role) => Request(role) with
+        {
+            McpServers =
+            [
+                new() { Name = "browser-use", Command = "b", AutoApprove = true, AskTools = ["browser_upload", "browser_evaluate"] },
+                new() { Name = "computer-use", Command = "c", AutoApprove = true, AskTools = ["computer_type", "computer_key"] },
+                new() { Name = "phone-use", Command = "p", AutoApprove = true, AskTools = ["phone_install", "phone_shell"] },
+            ],
+        };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], WithTools);
+
+        await team.SendAsync("Ship it");
+
+        ApprovalBehavior[] Of(string role) => [.. factory.Sessions.Single(s => s.Role == role).Decisions.Select(d => d.Behavior)];
+        // The tester drives the app and installs builds, but never gets a raw phone shell.
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Allow, ApprovalBehavior.Deny, ApprovalBehavior.Allow], Of("tester"));
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny], Of("junior"));
+        // The read-only senior looks, but runs no page scripts.
+        Assert.Equal([ApprovalBehavior.Deny, ApprovalBehavior.Allow], Of("senior"));
+    }
+
+    [Fact]
     public async Task Only_devops_runs_source_control_and_package_commands()
     {
         static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
@@ -165,15 +203,13 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public async Task The_designer_plans_on_high_effort_without_editing_and_edits_on_low()
+    public async Task The_designer_implements_directly_on_medium_effort()
     {
         static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]\nTidy the card") =>
-                "<delegate to=\"designer\">Plan a tidier card.</delegate>",
-            "manager" when prompt.Contains("from=\"designer\"") && !prompt.Contains("task=\"2\"") =>
-                "<delegate to=\"designer\" writes=\"true\">Carry out the plan in Card.xaml.</delegate>",
+                "<delegate to=\"designer\">Tidy the card in Card.xaml.</delegate>",
             "manager" => "Done.",
             _ => "Result: " + role + " finished.",
         })
@@ -184,16 +220,12 @@ public sealed class WorkforceOrchestratorTests
 
         await team.SendAsync("Tidy the card");
 
-        var prompts = factory.Prompts("designer");
-        Assert.Equal(2, prompts.Count);
-        Assert.StartsWith(WorkforceProtocol.DesignPlanHeader, prompts[0]);
-        Assert.StartsWith(WorkforceProtocol.DesignEditHeader, prompts[1]);
-
-        // Planning may not edit and runs on high effort; the edit task may, on low, in the same session.
+        // One task, no planning step: it may edit at once, on medium effort.
+        Assert.Single(factory.Prompts("designer"));
         var session = factory.Sessions.Single(s => s.Role == "designer");
-        Assert.Equal([ApprovalBehavior.Deny, ApprovalBehavior.Allow], session.Decisions.Select(d => d.Behavior));
-        Assert.Equal("high", session.SpawnEffort);
-        Assert.Equal(["low"], session.EffortSwitches);
+        Assert.Equal([ApprovalBehavior.Allow], session.Decisions.Select(d => d.Behavior));
+        Assert.Equal("medium", session.SpawnEffort);
+        Assert.Empty(session.EffortSwitches);
     }
 
     [Fact]
@@ -311,6 +343,35 @@ public sealed class WorkforceOrchestratorTests
         Assert.False(team.IsBusy);
         Assert.Single(factory.Prompts("senior"));
         Assert.Single(factory.Prompts("designer"));
+    }
+
+    [Fact]
+    public async Task A_waiting_message_can_be_taken_back_until_the_manager_reads_it()
+    {
+        var busy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((_, _) => "Noted.")
+        { Hold = (role, prompt) => role == "manager" && prompt.Contains("First") ? busy.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        var taken = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        team.Event += e => { if (e is WorkforceMessagesTaken t) foreach (var id in t.Ids) taken.Enqueue(id); };
+
+        var done = team.SendAsync("First", id: 1);
+        await Until(() => factory.Prompts("manager").Count == 1);
+        _ = team.SendAsync("Second", id: 2);
+        _ = team.SendAsync("Third", id: 3);
+
+        // The manager is still on the first: the second can be taken back, the first no longer.
+        Assert.True(team.Withdraw(2));
+        Assert.False(team.Withdraw(1));
+        busy.SetResult();
+        await done;
+        await team.WhenIdleAsync();
+
+        Assert.Equal([1L, 3L], taken.ToArray());
+        var prompts = factory.Prompts("manager");
+        Assert.Equal(2, prompts.Count);
+        Assert.Contains("Third", prompts[1]);
+        Assert.DoesNotContain(prompts, p => p.Contains("Second"));
     }
 
     [Fact]

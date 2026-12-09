@@ -17,14 +17,8 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     /// </summary>
     public bool TakesOverflow { get; init; }
 
-    /// <summary>
-    /// A read-only role whose work comes in two kinds: a plain task plans (read-only, on <see cref="Effort"/>), and a task the
-    /// manager marks writes="true" carries out a plan (it may edit files, on <see cref="OverflowEffort"/>). The Designer.
-    /// </summary>
-    public bool PlansThenEdits { get; init; }
-
     /// <summary>A task the manager marked writes="true" lets this role edit files.</summary>
-    public bool EditsWhenAsked => TakesOverflow || PlansThenEdits;
+    public bool EditsWhenAsked => TakesOverflow;
 
     /// <summary>
     /// Grounds its work in current sources: live web search is on for it (Codex's default reads a cached index), and its
@@ -32,10 +26,22 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     /// </summary>
     public bool SearchGrounded { get; init; }
 
+    /// <summary>Codale's own tools the role works with (browser, desktop, phone: each takes screenshots), when the user allows them.</summary>
+    public WorkforceTools Tools { get; init; }
+
+    /// <summary>
+    /// Tools of Codale's servers that normally ask the human first (typing on the desktop, page scripts, installing an app on a
+    /// phone) which this role may run unasked, because its job needs them. Every other asking tool is refused: nobody is
+    /// there to approve it. Bare tool names, such as computer_type.
+    /// </summary>
+    public IReadOnlySet<string> TrustedTools { get; init; } = new HashSet<string>();
+
+    private static HashSet<string> Trust(params string[] tools) => new(tools, StringComparer.Ordinal);
+
     /// <summary>How long the model reasons before it acts. Fixed per role: it is not a setting.</summary>
     public string Effort { get; init; } = "low";
 
-    /// <summary>The effort for a task that edits files (<see cref="TakesOverflow"/>, <see cref="PlansThenEdits"/>); null keeps <see cref="Effort"/>.</summary>
+    /// <summary>The effort for a task that edits files (<see cref="TakesOverflow"/>); null keeps <see cref="Effort"/>.</summary>
     public string? OverflowEffort { get; init; }
 
     /// <summary>The effort for a turn: a spillover coding task, or the role's own work.</summary>
@@ -44,9 +50,9 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     public bool IsManager => Id == ManagerId;
 
     public static WorkforceRole Manager { get; } = new(ManagerId, "Manager", "Orchestrator",
-        "Talks to you, plans the job, routes work to the team and checks their reports.", "\uE716", Writes: false, ReadOnly: true,
+        "Talks to you, routes work to the team and checks their reports.", "\uE716", Writes: false, ReadOnly: true,
         "You are the Manager of a software team inside Codale and the only one who talks to the human. " +
-        "You plan, route and verify; you never do the specialists' work yourself. You may read files and search to understand a request, " +
+        "You route and verify; you never do the specialists' work yourself, and planning is the Senior Developer's job. You may read files and search to understand a request, " +
         "but you never edit files or run commands that change anything.")
     {
         Effort = "low",
@@ -69,6 +75,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
         {
             TakesOverflow = true,
             SearchGrounded = true,
+            Tools = WorkforceTools.Browser,
             Effort = "high",
             OverflowEffort = "low",
         },
@@ -81,18 +88,18 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             "security-sensitive are the DevOps engineer's job: such commands are refused for you. When your task needs one, finish the rest " +
             "and list it under Open in your report with the exact command, so the Manager hands it to DevOps.")
         {
+            Tools = WorkforceTools.Browser,
+            TrustedTools = Trust("browser_evaluate", "browser_upload"),
             Effort = "low",
         },
         new("designer", "Designer", "UI and UX design",
             "Owns UI and UX work: designs and builds screens, layouts, components' look and feel, styling, themes, spacing, typography, colour, " +
-            "icons and other visual assets, UX copy and accessibility, and reviews designs. Give it every UI or UX design task: it plans first, " +
-            "then carries out its plan in an edit task.", "\uE790", Writes: true, ReadOnly: true,
-            "You are the team's Designer and you own the user interface and the user experience. Your tasks come in two kinds. " +
-            "A design task (plan or review): study the UI and the request and write a precise design plan, without editing anything: every file " +
-            "and element to change, the layout and the exact values (sizes, spacing, colours, fonts, resources to reuse), each state, and the UX copy. " +
-            "It must be concrete enough to carry out without further thought. An edit task (marked as such): carry out the plan it gives, " +
-            "in the project's files, and nothing beyond it. " +
-            "In an edit task, do the design work yourself, in the project's files: " +
+            "icons and other visual assets, UX copy and accessibility, and reviews designs. Give it every UI or UX design task: it implements the " +
+            "design directly.", "\uE790", Writes: true, ReadOnly: false,
+            "You are the team's Designer and you own the user interface and the user experience. Act on the request: do not write a plan or ask " +
+            "for approval, implement the design right away. Make the design decisions yourself (layout, exact sizes, spacing, colours, fonts, " +
+            "resources to reuse, every state, the UX copy) and apply them directly. " +
+            "Do the design work yourself, in the project's files: " +
             "lay out screens and components in the project's UI markup and styles (for example XAML, HTML, CSS, JSX or templates), fix spacing, alignment, " +
             "hierarchy, colour, typography, theming, states (hover, focus, disabled, empty, loading, error) and responsive or adaptive behaviour, write and " +
             "polish UX copy, make the UI accessible (contrast, keyboard use, focus order, screen-reader names), and generate or prepare visual assets " +
@@ -100,11 +107,15 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             "conventions, and reuse its styles and components before adding new ones. Small view code that only serves the layout (code-behind that " +
             "arranges or shows elements) is yours too. Do not change application logic, data, services or view models beyond what a binding needs; " +
             "describe that work in your report for the Junior Developer. Build the project to confirm your changes compile, and describe how the result " +
-            "looks; never claim something looks right or works that you did not check. When asked for a review, give specific, actionable feedback.")
+            "looks; never claim something looks right or works that you did not check. When asked only for a review, give specific, actionable " +
+            "feedback instead of editing. Never commit, push or switch branches. " +
+            "Look at the UI, before and after your change: take screenshots with the browser tools for web UI, the desktop tools for a Windows app " +
+            "and the phone tools for a mobile app, and compare the result with the request.")
         {
-            PlansThenEdits = true,
-            Effort = "high",
-            OverflowEffort = "low",
+            Tools = WorkforceTools.Browser | WorkforceTools.Desktop | WorkforceTools.Phone,
+            // Opening the app and moving through it to see each screen and state.
+            TrustedTools = Trust("browser_evaluate", "computer_open", "computer_type", "computer_key", "computer_close_window"),
+            Effort = "medium",
         },
         new("tester", "Tester", "Testing and security",
             "Runs and writes tests, security-tests the work and suggests more tests.", "\uEBE8", Writes: true, ReadOnly: false,
@@ -112,8 +123,13 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             "and review the change for security problems (injection, auth, secrets, unsafe input handling, dependency risks). " +
             "Report every failure with the exact command and output, and suggest further tests worth adding. Fix only test code; report product bugs for the Junior Developer " +
             "and security problems for the DevOps engineer. Installing test tools or packages, source control and database steps are DevOps work: list " +
-            "what you need under Open instead of running it.")
+            "what you need under Open instead of running it. Exercise UI flows end to end with the browser, desktop or phone tools, and attach " +
+            "what a screenshot shows when it proves a failure.")
         {
+            Tools = WorkforceTools.Browser | WorkforceTools.Desktop | WorkforceTools.Phone,
+            // Driving the app under test end to end: forms, uploads, keyboard, and installing a fresh build on a device.
+            TrustedTools = Trust("browser_evaluate", "browser_upload", "computer_open", "computer_type", "computer_key", "computer_close_window",
+                "phone_install", "phone_uninstall", "phone_clear_data", "phone_push"),
             Effort = "low",
         },
         new(DevOpsId, "DevOps", "Source control, databases, servers and deployment",
@@ -137,9 +153,14 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             "say how to roll back. " +
             "You are trusted with secrets: use them to connect, but never print passwords, tokens, keys or full connection strings in your report, and never " +
             "commit them. Stay read-only unless the brief explicitly asks for a change; never drop or truncate data, delete resources, restart production " +
-            "services or deploy to production without that explicit instruction. Report exactly what you ran and what changed, with the commands' output.")
+            "services or deploy to production without that explicit instruction. Commands that can destroy work or reach production (force-push, history " +
+            "rewrites, deleting remote branches, terraform apply or destroy, kubectl changes, publishing a package, pruning containers, edits outside " +
+            "the project) are refused automatically, because nobody is here to approve them: prepare everything else, then list the exact command " +
+            "under Open so the human can run it. Report exactly what you ran and what changed, with the commands' output.")
         {
             SearchGrounded = true,
+            Tools = WorkforceTools.Browser,
+            TrustedTools = Trust("browser_evaluate"),
             Effort = "medium",
         },
     ];
@@ -157,6 +178,22 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
         if (string.Equals(id, LegacyDatabaseId, StringComparison.OrdinalIgnoreCase)) id = DevOpsId;
         return All.FirstOrDefault(role => string.Equals(role.Id, id, StringComparison.OrdinalIgnoreCase));
     }
+}
+
+/// <summary>Codale's own tool servers a team member is given (when the user's tool settings allow them).</summary>
+[Flags]
+public enum WorkforceTools
+{
+    None = 0,
+
+    /// <summary>Codale Browser: navigate, snapshot, screenshot and exercise web pages.</summary>
+    Browser = 1,
+
+    /// <summary>The Windows desktop: screenshots of native apps, and pointer control.</summary>
+    Desktop = 2,
+
+    /// <summary>Android devices and emulators: screenshots and UI control.</summary>
+    Phone = 4,
 }
 
 /// <summary>
