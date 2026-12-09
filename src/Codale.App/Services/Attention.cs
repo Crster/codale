@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security;
 
+using Windows.ApplicationModel;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
@@ -59,7 +60,7 @@ internal static class Attention
 
             var document = new XmlDocument();
             document.LoadXml(xml);
-            ToastNotificationManager.CreateToastNotifier().Show(new ToastNotification(document)
+            ToastNotificationManager.CreateToastNotifier(AppInfo.Current.AppUserModelId).Show(new ToastNotification(document)
             {
                 // A question nobody answered in an hour is stale; the flash already said it.
                 ExpirationTime = DateTimeOffset.Now.AddHours(1),

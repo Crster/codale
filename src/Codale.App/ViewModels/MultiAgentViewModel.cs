@@ -973,6 +973,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     /// <summary>Something changed that the wires or the tab icon show.</summary>
     public event EventHandler? ActivityChanged;
 
+    /// <summary>The manager just said something to the human, live (never for restored history, reports or status).</summary>
+    public event EventHandler? ManagerReplied;
+
     /// <summary>
     /// Codale's browser, desktop and phone servers the role works with, among those the user's tool settings allow.
     /// Each agent gets its own browser tab, kept when its CLI restarts.
@@ -1283,6 +1286,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             case WorkforceManagerSaid said:
                 Say(manager, WorkforceFeedKind.Manager, manager.Role.Name, said.Text, manager.Role.Id, manager.Role.Glyph);
                 Signal?.Invoke(WorkforceRole.ManagerId, HumanId);
+                ManagerReplied?.Invoke(this, EventArgs.Empty);
                 break;
             case WorkforceDelegated delegated:
                 var to = Agent(delegated.AgentId);

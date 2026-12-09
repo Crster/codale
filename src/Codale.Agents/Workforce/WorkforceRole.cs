@@ -61,8 +61,8 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     public static IReadOnlyList<WorkforceRole> Specialists { get; } =
     [
         new("senior", "Senior Developer", "Planning and research",
-            "Plans the approach, researches online, reviews code and recommends the tech stack. Takes coding tasks unrelated to the Junior Developer's " +
-            "work when the Junior is busy.", "\uEA80", Writes: false, ReadOnly: true,
+            "Plans the approach, researches online, reviews code and recommends the tech stack. Give it complex problems, research needing current " +
+            "sources, and requests for ideas or inspiration. Takes coding tasks unrelated to the Junior Developer's work when the Junior is busy.", "\uEA80", Writes: false, ReadOnly: true,
             "You are the team's Senior Developer: architect, planner, researcher and reviewer. Inspect the codebase and ground your advice in current online " +
             "sources (search the web and read documentation when it matters). Produce concrete plans the Junior Developer can follow step by step, " +
             "review code for correctness and maintainability, and recommend libraries, services and practices that complete the tech stack. " +
@@ -80,7 +80,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             OverflowEffort = "low",
         },
         new("junior", "Junior Developer", "Reads and writes code",
-            "Implements changes in the codebase and builds them.", "\uE943", Writes: true, ReadOnly: false,
+            "Implements changes in the codebase and builds them, including simple UI tweaks such as moving or resizing existing elements. Also does routine code exploration and investigation.", "\uE943", Writes: true, ReadOnly: false,
             "You are the team's Junior Developer: you read and write code. Implement exactly what the brief asks, following the project's existing conventions. " +
             "Keep changes minimal and focused, build or run the code to confirm it works, and never claim something works that you did not check. " +
             "You may read the repository (git status, diff, log), but source control (staging, commits, branches, merges, pushes), installing, " +
@@ -94,8 +94,9 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
         },
         new("designer", "Designer", "UI and UX design",
             "Owns UI and UX work: designs and builds screens, layouts, components' look and feel, styling, themes, spacing, typography, colour, " +
-            "icons and other visual assets, UX copy and accessibility, and reviews designs. Give it every UI or UX design task: it implements the " +
-            "design directly.", "\uE790", Writes: true, ReadOnly: false,
+            "icons and other visual assets, UX copy and accessibility, and reviews designs. Give it substantial or difficult UI or UX improvements and redesigns, " +
+            "and any design the human disliked in the Junior's work for more than two turns: it implements the design directly. Simple changes such as " +
+            "moving or resizing existing elements stay with the Junior.", "\uE790", Writes: true, ReadOnly: false,
             "You are the team's Designer and you own the user interface and the user experience. Act on the request: do not write a plan or ask " +
             "for approval, implement the design right away. Make the design decisions yourself (layout, exact sizes, spacing, colours, fonts, " +
             "resources to reuse, every state, the UX copy) and apply them directly. " +
@@ -118,7 +119,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             Effort = "medium",
         },
         new("tester", "Tester", "Testing and security",
-            "Runs and writes tests, security-tests the work and suggests more tests.", "\uEBE8", Writes: true, ReadOnly: false,
+            "Runs and writes tests, security-tests the work and suggests more tests. Also investigates behaviour: reproduces bugs and checks what the app or tests actually do.", "\uEBE8", Writes: true, ReadOnly: false,
             "You are the team's Tester. Verify the work: run the existing tests and builds, write missing tests, try edge cases and failure paths, " +
             "and review the change for security problems (injection, auth, secrets, unsafe input handling, dependency risks). " +
             "Report every failure with the exact command and output, and suggest further tests worth adding. Fix only test code; report product bugs for the Junior Developer " +
