@@ -1,0 +1,269 @@
+using System.Text.Json;
+using Codale.Core.Agents;
+using Codale.Core.Shell;
+
+namespace Codale.Agents.Workforce;
+
+/// <summary>What one agent turn produced: everything it wrote, and whether it failed.</summary>
+public sealed record WorkforceTurn(string Text, bool Failed, string? Error = null);
+
+/// <summary>
+/// One team member's CLI session. It starts when the agent is given a turn, can be released when the
+/// agent goes idle (the CLI process ends) and resumes the same conversation the next time it is called.
+/// Nobody is asked for approval: the host answers every tool request by the role's own rules.
+/// </summary>
+public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory factory, Func<WorkforceRole, AgentSessionRequest> requestFor, string instructions) : IAsyncDisposable
+{
+    private IAgentSession? _session;
+    private string? _resumeId;
+    private string? _sessionKey;
+
+    public WorkforceRole Role { get; } = role;
+
+    /// <summary>A short line about what the agent is doing right now ("Reading Program.cs").</summary>
+    public event Action<string>? Activity;
+
+    /// <summary>A complete message the agent wrote during its turn.</summary>
+    public event Action<string>? Message;
+
+    /// <summary>The tokens one finished turn used, summed over every model call in it.</summary>
+    public event Action<UsageSnapshot>? Usage;
+
+    /// <summary>The account's subscription windows, as the CLI last reported them.</summary>
+    public event Action<RateLimitSnapshot>? Limits;
+
+    /// <summary>Runs one turn to its end. A cancelled turn stops the CLI and throws.</summary>
+    public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var resumed = false;
+            try
+            {
+                if (_session is null)
+                {
+                    var request = requestFor(Role);
+                    // A different CLI or account cannot continue the earlier conversation.
+                    // Hashed, since the environment can hold an endpoint's API key and this key is saved with the session.
+                    var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                        request.CliId + "|" + string.Join(';', (request.Environment ?? new Dictionary<string, string>()).OrderBy(p => p.Key).Select(p => p.Key + "=" + p.Value)))));
+                    if (key != _sessionKey) _resumeId = null;
+                    _sessionKey = key;
+                    resumed = _resumeId is not null;
+                    Activity?.Invoke("Starting " + (request.CliId == "codex" ? "Codex" : "Claude"));
+                    _session = factory.Create(request with
+                    {
+                        ResumeSessionId = _resumeId,
+                        ClaudeSessionId = _resumeId is null ? Guid.NewGuid() : null,
+                        PermissionMode = "manual",
+                        SystemPromptAppend = instructions,
+                        DisallowedTools = string.Join(',', new[] { request.DisallowedTools, "Agent,Task" }.Where(s => !string.IsNullOrEmpty(s))),
+                        PromptSuggestions = false,
+                    });
+                    await _session.StartAsync(ct);
+                }
+
+                var session = _session;
+                await session.SendAsync(new UserTurn(prompt), ct);
+                Activity?.Invoke("Thinking");
+                var turn = await ReadTurnAsync(session, ct);
+                if (session.SessionId is { Length: > 0 } id) _resumeId = id;
+                if (turn.Failed && turn.Text.Length == 0 && resumed && attempt == 0)
+                {
+                    // The saved conversation could not be continued: start a new one.
+                    _resumeId = null;
+                    await ReleaseAsync();
+                    continue;
+                }
+                if (turn.Failed) await ReleaseAsync();
+                return turn;
+            }
+            catch (OperationCanceledException)
+            {
+                await ReleaseAsync();
+                throw;
+            }
+            catch (Exception e)
+            {
+                await ReleaseAsync();
+                if (resumed && attempt == 0) { _resumeId = null; continue; }
+                return new("", true, e.Message);
+            }
+        }
+    }
+
+    private async Task<WorkforceTurn> ReadTurnAsync(IAgentSession session, CancellationToken ct)
+    {
+        var messages = new List<string>();
+        var said = new List<string>();
+        var calls = new Dictionary<string, UsageSnapshot>();
+        string? error = null;
+
+        // Each model call reports its own tokens (a streamed message repeats them, so the last reading per call counts).
+        void ReportUsage(UsageSnapshot? turnTotal)
+        {
+            if (calls.Count == 0 && turnTotal is null) return;
+            Usage?.Invoke(calls.Count == 0 ? turnTotal!.Value : new UsageSnapshot
+            {
+                InputTokens = calls.Values.Sum(u => u.InputTokens),
+                OutputTokens = calls.Values.Sum(u => u.OutputTokens),
+                CacheReadInputTokens = calls.Values.Sum(u => u.CacheReadInputTokens),
+                CacheCreationInputTokens = calls.Values.Sum(u => u.CacheCreationInputTokens),
+                ThinkingTokens = calls.Values.Sum(u => u.ThinkingTokens),
+            });
+        }
+
+        await foreach (var item in session.Events.ReadAllAsync(ct))
+        {
+            if (item is AssistantMessageCompleted { Usage: { } tokens } counted) calls[counted.MessageId] = tokens;
+            if (item is TurnCompleted finished) ReportUsage(finished.Usage);
+            if (item is SessionEnded) ReportUsage(null);
+            switch (item)
+            {
+                case AssistantMessageCompleted { ParentToolUseId: null, Text.Length: > 0 } message:
+                    messages.Add(message.Text);
+                    Message?.Invoke(message.Text);
+                    Activity?.Invoke("Thinking");
+                    break;
+                case ToolCallStarted { ParentToolUseId: null } tool:
+                    Activity?.Invoke(Describe(tool.ToolName, tool.Input));
+                    break;
+                case ApprovalRequested approval:
+                    await session.RespondToApprovalAsync(approval.RequestId, Decide(approval), ct);
+                    break;
+                case AgentError failure:
+                    error = failure.Message;
+                    break;
+                case RateLimitUpdated limits:
+                    Limits?.Invoke(limits.Limits);
+                    break;
+                case CliInformation { IsRetry: false } information:
+                    said.Add(information.Text);
+                    break;
+                case PermissionDenied denied:
+                    said.Add($"{denied.ToolName} was refused: {denied.Reason ?? denied.Message}");
+                    break;
+                case UnknownEvent unknown:
+                    said.Add($"[{unknown.RawType}] {(unknown.Raw.Length > 300 ? unknown.Raw[..300] : unknown.Raw)}");
+                    break;
+                case CliMessageIgnored ignored:
+                    said.Add($"[{ignored.Kind}] {(ignored.Raw.Length > 300 ? ignored.Raw[..300] : ignored.Raw)}");
+                    break;
+                case TurnCompleted turn when messages.Count == 0 && !turn.IsError:
+                    // A turn that ends without a word is not an answer: say what the CLI did say, so it can be fixed.
+                    return new("", true, "The CLI ended the turn without replying"
+                        + (turn.StopReason is { Length: > 0 } reason ? $" (stop reason: {reason})" : "") + "."
+                        + (error is null ? "" : " " + error) + (said.Count == 0 ? "" : " CLI said: " + string.Join(" | ", said.TakeLast(6))));
+                case TurnCompleted turn:
+                    return new(string.Join("\n\n", messages), turn.IsError,
+                        turn.IsError ? (turn.Errors.Count > 0 ? string.Join("; ", turn.Errors) : error ?? turn.Subtype) : null);
+                case SessionEnded ended:
+                    return new(string.Join("\n\n", messages), true, ended.Error ?? error ?? $"The CLI exited ({ended.ExitCode}).");
+            }
+        }
+        return new(string.Join("\n\n", messages), true, error ?? "The CLI stopped before finishing.");
+    }
+
+    private string _cwd = "";
+    private IReadOnlyList<string> _roots = [];
+
+    /// <summary>Where the agent may work; the approval rules judge paths against these.</summary>
+    public void SetRoots(string cwd, IReadOnlyList<string> extraRoots)
+    {
+        _cwd = cwd;
+        _roots = extraRoots;
+    }
+
+    private ApprovalDecision Decide(ApprovalRequested approval)
+    {
+        var name = approval.ToolName;
+        if (name is "AskUserQuestion")
+            return ApprovalDecision.Deny(Role.IsManager
+                ? "Ask the human in plain text in your reply instead; it ends your turn and they will answer."
+                : "You cannot ask questions mid-task. State your assumption, or report what you need to the Manager.");
+        if (name is "ExitPlanMode" or "EnterPlanMode" or "Agent" or "Task")
+            return ApprovalDecision.Deny("Not available here. " + (Role.IsManager ? "Delegate with a <delegate> block." : "Do the task yourself and report back."));
+
+        var command = approval.Input.ValueKind == JsonValueKind.Object && approval.Input.TryGetProperty("command", out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
+        var plan = ApprovalPolicy.Decide(Role.ReadOnly ? ApprovalPolicy.AskMode : ApprovalPolicy.AutomaticMode, name, command, approval.Input, _cwd, _roots);
+        return plan.Verdict switch
+        {
+            ApprovalVerdict.Allow => ApprovalDecision.Allow(),
+            // Research tools from the user's own MCP servers are fine for a read-only specialist; the manager only routes.
+            ApprovalVerdict.Ask when Role.ReadOnly && !Role.IsManager && name.StartsWith("mcp__", StringComparison.Ordinal) => ApprovalDecision.Allow(),
+            ApprovalVerdict.Ask when Role.ReadOnly => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
+            ApprovalVerdict.Ask => ApprovalDecision.Deny(
+                "Not run: this reaches outside the project or could lose data, and the team works without human approval. " +
+                "Find a safer way inside the project, or explain in your report why it is needed so the human can run it."),
+            _ => ApprovalDecision.Deny(plan.Reason.Length > 0 ? plan.Reason : "Not allowed for your role."),
+        };
+    }
+
+    private static string Describe(string tool, JsonElement input)
+    {
+        string? Field(params string[] names)
+        {
+            if (input.ValueKind != JsonValueKind.Object) return null;
+            foreach (var name in names)
+                if (input.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text)
+                    return text;
+            return null;
+        }
+
+        static string Short(string text)
+        {
+            text = text.ReplaceLineEndings(" ").Trim();
+            return text.Length > 70 ? text[..70] + "…" : text;
+        }
+
+        static string FileName(string path) => Path.GetFileName(path.TrimEnd('/', '\\')) is { Length: > 0 } name ? name : path;
+
+        if (tool.StartsWith("mcp__", StringComparison.Ordinal))
+            return "Using " + tool.Split("__", StringSplitOptions.RemoveEmptyEntries).Last().Replace('_', ' ');
+        return tool switch
+        {
+            "Read" or "NotebookRead" => "Reading " + FileName(Field("file_path", "path") ?? "a file"),
+            "Edit" or "MultiEdit" or "NotebookEdit" => "Editing " + FileName(Field("file_path", "path") ?? "a file"),
+            "Write" => "Writing " + FileName(Field("file_path", "path") ?? "a file"),
+            "Glob" or "Grep" or "LS" => "Searching " + Short(Field("pattern", "path", "query") ?? "the project"),
+            "WebSearch" => "Searching the web: " + Short(Field("query") ?? ""),
+            "WebFetch" => "Reading " + Short(Field("url") ?? "a web page"),
+            "Bash" or "PowerShell" => "Running " + Short(Field("command") ?? "a command"),
+            _ => Field("command") is { } command ? "Running " + Short(command)
+                : Field("file_path", "path") is { } path ? tool + " " + FileName(path) : tool,
+        };
+    }
+
+    /// <summary>The CLI conversation to continue later, even after Codale restarts; null before the first turn.</summary>
+    public WorkforceSavedSession? Saved => _resumeId is { } id && _sessionKey is { } key ? new(Role.Id, id, key) : null;
+
+    /// <summary>Picks a saved conversation up again. It is dropped on the next turn if the CLI or account has changed since.</summary>
+    public void Restore(WorkforceSavedSession saved)
+    {
+        if (_session is not null) return;
+        _resumeId = saved.SessionId;
+        _sessionKey = saved.Key;
+    }
+
+    /// <summary>Ends the CLI process; the conversation is resumed on the next turn.</summary>
+    public async Task ReleaseAsync()
+    {
+        if (_session is { } session)
+        {
+            _session = null;
+            if (session.SessionId is { Length: > 0 } id) _resumeId ??= id;
+            try { await session.DisposeAsync(); }
+            catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException) { }
+        }
+    }
+
+    /// <summary>Forgets the conversation: the next turn starts a new one.</summary>
+    public async Task ResetAsync()
+    {
+        await ReleaseAsync();
+        _resumeId = null;
+    }
+
+    public ValueTask DisposeAsync() => new(ReleaseAsync());
+}

@@ -1,0 +1,781 @@
+using System.Collections.ObjectModel;
+
+using Codale.Agents;
+using Codale.Agents.Workforce;
+using Codale.App.Services;
+using Codale.Core.Agents;
+
+using CommunityToolkit.Mvvm.ComponentModel;
+
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Media;
+
+using Windows.UI;
+
+namespace Codale.App.ViewModels;
+
+/// <summary>One team member as its card shows it: what it is doing, what it has said, and what it runs with.</summary>
+public sealed partial class WorkforceAgentItem : ObservableObject
+{
+    /// <summary>The lines kept in memory per agent: older ones drop off, so a long session does not grow without end.</summary>
+    private const int MaxConversation = 200;
+    private static readonly Brush IdleBorder = new SolidColorBrush(Color.FromArgb(0x38, 0x80, 0x80, 0x80));
+    private static readonly Brush IdleDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x94, 0xA3, 0xB8));
+    private static readonly Brush DoneDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0xD3, 0x99));
+    private static readonly Brush FailedDot = new SolidColorBrush(Color.FromArgb(0xFF, 0xFB, 0x71, 0x85));
+
+    public WorkforceAgentItem(WorkforceRole role)
+    {
+        Role = role;
+        AccentColor = role.Id switch
+        {
+            WorkforceRole.ManagerId => Color.FromArgb(255, 0xA7, 0x8B, 0xFA),
+            "senior" => Color.FromArgb(255, 0x38, 0xBD, 0xF8),
+            "junior" => Color.FromArgb(255, 0x34, 0xD3, 0x99),
+            "designer" => Color.FromArgb(255, 0xF4, 0x72, 0xB6),
+            "tester" => Color.FromArgb(255, 0xFB, 0xBF, 0x24),
+            _ => Color.FromArgb(255, 0xFB, 0x92, 0x3C),
+        };
+        Accent = new SolidColorBrush(AccentColor);
+        AccentTint = new SolidColorBrush(Color.FromArgb(0x30, AccentColor.R, AccentColor.G, AccentColor.B));
+        StatusText = role.IsManager ? "Waiting for you" : "Idle";
+    }
+
+    public WorkforceRole Role { get; }
+    public Color AccentColor { get; }
+    public Brush Accent { get; }
+    public Brush AccentTint { get; }
+
+    /// <summary>
+    /// This agent's side of the job: for the manager, what you and it said and each hand-off; for a specialist,
+    /// the briefs it got, the steps it took and the reports it gave back.
+    /// </summary>
+    public ObservableCollection<WorkforceFeedItem> Conversation { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasConversation { get; set; }
+
+    public void Say(WorkforceFeedItem item)
+    {
+        // The same step twice in a row says nothing new.
+        if (item.Kind == WorkforceFeedKind.Step && Conversation.LastOrDefault() is { Kind: WorkforceFeedKind.Step } last && last.Text == item.Text) return;
+        Conversation.Add(item);
+        while (Conversation.Count > MaxConversation) Conversation.RemoveAt(0);
+        HasConversation = true;
+    }
+
+    public void ClearConversation()
+    {
+        Conversation.Clear();
+        HasConversation = false;
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsWorking))]
+    [NotifyPropertyChangedFor(nameof(StateBrush))]
+    [NotifyPropertyChangedFor(nameof(BorderBrush))]
+    public partial WorkforceAgentState State { get; set; }
+
+    [ObservableProperty]
+    public partial string StatusText { get; set; }
+
+    /// <summary>The task the agent has, or last had.</summary>
+    [ObservableProperty]
+    public partial string TaskText { get; set; } = "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConfigTip))]
+    public partial string CliId { get; set; } = "claude";
+
+    /// <summary>The account or endpoint profile's name; "" is the CLI's default login.</summary>
+    [ObservableProperty]
+    public partial string Profile { get; set; } = "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConfigTip))]
+    public partial string ProfileLabel { get; set; } = "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConfigTip))]
+    public partial string? Model { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConfigTip))]
+    public partial string? Effort { get; set; }
+
+    [ObservableProperty]
+    public partial int MemoryCount { get; set; }
+
+    /// <summary>Tokens this agent has used today, over every model call.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConfigTip))]
+    public partial long Tokens { get; set; }
+
+    /// <summary>Turns this agent has finished today.</summary>
+    [ObservableProperty]
+    public partial int Turns { get; set; }
+
+    public bool IsWorking => State == WorkforceAgentState.Working;
+
+    public Brush StateBrush => State switch
+    {
+        WorkforceAgentState.Working => Accent,
+        WorkforceAgentState.Done => DoneDot,
+        WorkforceAgentState.Failed => FailedDot,
+        _ => IdleDot,
+    };
+
+    public Brush BorderBrush => IsWorking ? Accent : IdleBorder;
+
+    public string CliName => CliId == "codex" ? "Codex" : "Claude";
+
+    /// <summary>The account or endpoint without the CLI name in front ("Claude: me@x.com" reads "me@x.com").</summary>
+    public string AccountLabel => ProfileLabel.IndexOf(": ", StringComparison.Ordinal) is >= 0 and var at ? ProfileLabel[(at + 2)..] : ProfileLabel;
+
+    public string EffortLabel => Effort is { Length: > 0 } effort ? char.ToUpperInvariant(effort[0]) + effort[1..] + " effort" : "Default effort";
+
+    /// <summary>What the agent runs with, for the card's tooltip. It is changed in Settings, under Agents.</summary>
+    public string ConfigTip => $"{Role.Summary}\n{CliName} · {Model ?? "Default model"} · {EffortLabel}\n{AccountLabel}\n{MultiAgentViewModel.Compact(Tokens)} tokens today";
+
+    public WorkforceAgentConfig ToConfig() => new(Role.Id, CliId, Profile, Model, Effort);
+}
+
+public enum WorkforceFeedKind
+{
+    Human,
+    Manager,
+    Delegation,
+    Report,
+    Notice,
+
+    /// <summary>One thing an agent did while working (a file read, a command run).</summary>
+    Step,
+}
+
+/// <summary>How much of one account's subscription the team has left: several agents on the same account share one.</summary>
+public sealed partial class WorkforceQuota(string key, string label) : ObservableObject
+{
+    public string Key { get; } = key;
+    public string Label { get; } = label;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Summary))]
+    [NotifyPropertyChangedFor(nameof(Worst))]
+    [NotifyPropertyChangedFor(nameof(Tip))]
+    public partial RateLimitSnapshot Limits { get; set; }
+
+    /// <summary>The window closest to running out, 0 to 100.</summary>
+    public double Worst => Math.Clamp((Limits.WorstUtilization ?? 0) * 100, 0, 100);
+
+    private string LongName => Limits.LongWindowMins is > 10080 ? "month" : "week";
+
+    public string Summary
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (Limits.FiveHourUtilization is { } five) parts.Add($"5h {five * 100:0}%");
+            if (Limits.SevenDayUtilization is { } seven) parts.Add($"{LongName} {seven * 100:0}%");
+            return parts.Count > 0 ? string.Join(" · ", parts) : Limits.Status is "allowed" or null or "" ? "within limits" : Limits.Status;
+        }
+    }
+
+    public string Tip
+    {
+        get
+        {
+            var lines = new List<string> { Label };
+            if (Limits.FiveHourUtilization is { } five)
+                lines.Add($"5-hour window: {five * 100:0}% used" + (Limits.FiveHourResetsAt is { } at ? $", resets {at.LocalDateTime:g}" : ""));
+            if (Limits.SevenDayUtilization is { } seven)
+                lines.Add($"This {LongName}: {seven * 100:0}% used" + (Limits.SevenDayResetsAt is { } at ? $", resets {at.LocalDateTime:g}" : ""));
+            if (Limits.IsUsingOverage) lines.Add("Using extra usage beyond the plan.");
+            return string.Join("\n", lines);
+        }
+    }
+
+    /// <summary>A new reading: the CLI sends only the windows that changed, so the others are kept.</summary>
+    public void Merge(RateLimitSnapshot next) => Limits = next with
+    {
+        FiveHourUtilization = next.FiveHourUtilization ?? Limits.FiveHourUtilization,
+        FiveHourResetsAt = next.FiveHourResetsAt ?? Limits.FiveHourResetsAt,
+        SevenDayUtilization = next.SevenDayUtilization ?? Limits.SevenDayUtilization,
+        SevenDayResetsAt = next.SevenDayResetsAt ?? Limits.SevenDayResetsAt,
+        LongWindowMins = next.LongWindowMins ?? Limits.LongWindowMins,
+    };
+}
+
+/// <summary>One entry in an agent's conversation.</summary>
+public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, string Text, Brush Accent, string Glyph)
+{
+    /// <summary>Hand-offs fold away in the manager's conversation; its own words summarise them.</summary>
+    public bool IsFolded { get; init; }
+
+    /// <summary>Whose colour the entry wears: an agent's id, "human" or "notice". Saved with the session in place of the brush.</summary>
+    public string AccentId { get; init; } = "";
+
+    /// <summary>One plain line for a folded entry's header: the text's opening words without Markdown marks.</summary>
+    public string Preview
+    {
+        get
+        {
+            var plain = string.Join(' ', Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(3))
+                .Replace("**", "").Replace("`", "").Replace("#", "").Trim();
+            return plain.Length > 160 ? plain[..160] : plain;
+        }
+    }
+}
+
+/// <summary>What an agent runs with once the saved setup is matched against the accounts that exist now.</summary>
+public sealed record WorkforceResolvedConfig(string CliId, string Profile, string ProfileLabel, string? Model, string? Effort)
+{
+    /// <summary>
+    /// The saved setup for a role, or the default (the chat's CLI and its first account). The row's own name is
+    /// what resolves the account: a saved "" may be an alias for the first signed-in profile.
+    /// </summary>
+    public static WorkforceResolvedConfig For(WorkforceRole role, IReadOnlyList<WorkforceAgentConfig> saved, string defaultCli,
+        IReadOnlyList<ProviderChoice> choices, IReadOnlyDictionary<(string, string), ProviderChoice> aliases)
+    {
+        var config = saved.FirstOrDefault(c => c.AgentId == role.Id);
+        var cli = config?.CliId is "claude" or "codex" ? config.CliId : defaultCli is "codex" ? "codex" : "claude";
+        var profile = config?.Profile ?? "";
+        var choice = choices.FirstOrDefault(c => c.CliId == cli && string.Equals(c.Name, profile, StringComparison.OrdinalIgnoreCase))
+            ?? (aliases.TryGetValue((cli, profile.ToLowerInvariant()), out var alias) ? alias : null);
+        return new(cli, choice?.Name ?? "", choice?.Label ?? (cli == "codex" ? "Codex" : "Claude") + ": Default account", config?.Model, config?.Effort);
+    }
+
+    public static IReadOnlyList<string> Efforts(string cliId) =>
+        cliId == "codex" ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high", "xhigh", "max"];
+}
+
+/// <summary>
+/// The Multi Agent tab: a manager who talks to the human and a fixed team of specialists the manager calls on.
+/// Shows who is doing what and what each one said. Which CLI, account, model and effort each agent runs with is
+/// set in Settings (Agents) and followed here.
+/// </summary>
+public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDisposable
+{
+    private readonly AppSettingsStore _settings;
+    private readonly CliEndpointSettings _endpoints;
+    private readonly CliEndpointViewModel _profiles;
+    private readonly McpServerSettings _mcp;
+    private readonly WorkforceStore _store;
+    private readonly WorkforceOrchestrator _orchestrator;
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
+    private readonly string _projectPath;
+    private readonly Func<IReadOnlyList<string>> _extraRoots;
+    private static readonly Brush HumanBrush = new SolidColorBrush(Color.FromArgb(255, 0x60, 0xA5, 0xFA));
+    private static readonly Brush NoticeBrush = new SolidColorBrush(Color.FromArgb(255, 0xFB, 0xBF, 0x24));
+    private static readonly string HumanGlyph = ((char)0xE77B).ToString();
+    private static readonly string NoticeGlyph = ((char)0xE7BA).ToString();
+    private static readonly string SendGlyph = ((char)0xE724).ToString();
+    private static readonly string ReportGlyph = ((char)0xE8BD).ToString();
+    private bool _disposed;
+
+    /// <summary>Settings changed the team's setup while a job ran: it is taken up when the job ends.</summary>
+    private bool _setupChanged;
+
+    public const string HumanId = "human";
+
+    public MultiAgentViewModel(string projectPath, IAgentSessionFactory agentSessions, AppSettingsStore settings, CliEndpointSettings endpoints,
+        CliEndpointViewModel profiles, McpServerSettings mcp, WorkforceStore store, Func<IReadOnlyList<string>> extraRoots)
+    {
+        _projectPath = projectPath;
+        _settings = settings;
+        _endpoints = endpoints;
+        _profiles = profiles;
+        _mcp = mcp;
+        _store = store;
+        _extraRoots = extraRoots;
+
+        foreach (var role in WorkforceRole.All) Agents.Add(new WorkforceAgentItem(role));
+        LoadSetup();
+        _orchestrator = new WorkforceOrchestrator(agentSessions, store, projectPath, extraRoots(), RequestFor);
+        _orchestrator.Event += OnWorkforceEvent;
+        WorkforceStore.Changed += OnStoreChanged;
+        RestoreSession();
+
+        try
+        {
+            ShowUsage(_store.LoadUsage());
+            foreach (var reading in _store.LoadQuotas()) Quotas.Add(new WorkforceQuota(reading.Key, reading.Label) { Limits = reading.Limits });
+            HasQuotas = Quotas.Count > 0;
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
+        {
+            // The counters start empty; the next turn writes them.
+        }
+
+        _ = RefreshMemoryCountsAsync();
+        _ = RefreshQuotasAsync();
+    }
+
+    /// <summary>Reads the team's setup from the store. Returns the agents whose setup differs from before.</summary>
+    private List<WorkforceAgentItem> LoadSetup()
+    {
+        IReadOnlyList<WorkforceAgentConfig> saved;
+        try { saved = _store.LoadConfig(); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { saved = []; }
+
+        var (choices, aliases) = _profiles.BuildChoices();
+        var changed = new List<WorkforceAgentItem>();
+        foreach (var item in Agents)
+        {
+            var before = item.ToConfig();
+            var config = WorkforceResolvedConfig.For(item.Role, saved, _settings.DefaultChatCli, choices, aliases);
+            item.CliId = config.CliId;
+            item.Profile = config.Profile;
+            item.ProfileLabel = config.ProfileLabel;
+            item.Model = config.Model;
+            item.Effort = config.Effort;
+            if (item.ToConfig() != before) changed.Add(item);
+        }
+
+        return changed;
+    }
+
+    /// <summary>Settings (in any window) changed the team's setup or cleared a memory.</summary>
+    private void OnStoreChanged() => _dispatcher.TryEnqueue(() =>
+    {
+        if (_disposed) return;
+        if (IsBusy) _setupChanged = true;
+        else TakeUpSetup();
+    });
+
+    private void TakeUpSetup()
+    {
+        _setupChanged = false;
+        // An agent whose CLI, account, model or effort changed starts a fresh session on its next task.
+        foreach (var agent in LoadSetup()) _ = _orchestrator.ReleaseAgentAsync(agent.Role.Id);
+        _ = RefreshMemoryCountsAsync();
+        _ = RefreshQuotasAsync();
+    }
+
+    /// <summary>The manager first, then the specialists.</summary>
+    public ObservableCollection<WorkforceAgentItem> Agents { get; } = [];
+
+    #region Usage
+
+    /// <summary>Everything read by the models (fresh and cached input) today, across all agents and every open tab.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TokensText))]
+    [NotifyPropertyChangedFor(nameof(TokensDetail))]
+    public partial long InputTokens { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TokensText))]
+    [NotifyPropertyChangedFor(nameof(TokensDetail))]
+    public partial long OutputTokens { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkText))]
+    public partial int Jobs { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkText))]
+    public partial int Turns { get; set; }
+
+    public string TokensText => Compact(InputTokens + OutputTokens);
+
+    public string TokensDetail => $"{Compact(InputTokens)} in · {Compact(OutputTokens)} out";
+
+    public string WorkText => $"{Jobs} {(Jobs == 1 ? "job" : "jobs")} · {Turns} {(Turns == 1 ? "turn" : "turns")}";
+
+    /// <summary>One entry per account the team runs on; agents sharing an account share its quota.</summary>
+    public ObservableCollection<WorkforceQuota> Quotas { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasQuotas { get; set; }
+
+    /// <summary>An agent's token total changed: the share bar redraws.</summary>
+    public event EventHandler? UsageChanged;
+
+    public static string Compact(long count) => count switch
+    {
+        < 1000 => count.ToString(),
+        < 1_000_000 => (count / 1000.0).ToString("0.#") + "k",
+        _ => (count / 1_000_000.0).ToString("0.##") + "M",
+    };
+
+    /// <summary>Shows the day's totals as the store holds them: they outlive the tab and start again each day.</summary>
+    private void ShowUsage(WorkforceUsage usage)
+    {
+        InputTokens = usage.Input;
+        OutputTokens = usage.Output;
+        Jobs = usage.Jobs;
+        Turns = usage.Turns;
+        foreach (var agent in Agents)
+        {
+            var mine = usage.Agents.GetValueOrDefault(agent.Role.Id);
+            agent.Tokens = mine?.Tokens ?? 0;
+            agent.Turns = mine?.Turns ?? 0;
+        }
+
+        UsageChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void AddUsage(string? agentId, UsageSnapshot tokens, int turns, int jobs)
+    {
+        try
+        {
+            ShowUsage(_store.AddUsage(agentId, tokens.ContextTokens, tokens.OutputTokens, turns, jobs));
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
+        {
+            // The database is busy: this turn is missing from the day's count, the job itself is unaffected.
+        }
+    }
+
+    private static string QuotaKey(WorkforceAgentItem agent) => agent.CliId + "|" + agent.Profile.ToLowerInvariant();
+
+    private void UpdateQuota(WorkforceAgentItem agent, RateLimitSnapshot limits)
+    {
+        var key = QuotaKey(agent);
+        var quota = Quotas.FirstOrDefault(q => q.Key == key);
+        if (quota is null)
+        {
+            quota = new WorkforceQuota(key, agent.ProfileLabel);
+            Quotas.Add(quota);
+            HasQuotas = true;
+        }
+
+        quota.Merge(limits);
+    }
+
+    private void SaveQuotas()
+    {
+        try { _store.SaveQuotas(Quotas.Select(q => new WorkforceQuotaReading(q.Key, q.Label, q.Limits))); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+    }
+
+    /// <summary>
+    /// Asks each account the team runs on for its plan windows, as /usage does: the CLI itself reports them only now
+    /// and then. API endpoints have no quota and are skipped; accounts no agent uses any more are dropped.
+    /// </summary>
+    public async Task RefreshQuotasAsync()
+    {
+        var wanted = new HashSet<string>();
+        foreach (var agent in Agents.ToList())
+        {
+            var provider = _settings.FindByok(agent.Profile);
+            if (provider is { IsAccount: false }) continue;
+            if (!wanted.Add(QuotaKey(agent))) continue;
+            var home = CodaleAccount.ProfileHome(agent.CliId, provider?.AccountId);
+            RateLimitSnapshot? limits = null;
+            try
+            {
+                limits = agent.CliId == "codex"
+                    ? await Codale.Agents.Codex.CodexUsageClient.FetchAsync(home)
+                    : await Codale.Agents.Claude.ClaudeUsageClient.FetchAsync(home);
+            }
+            catch (Exception)
+            {
+                // Offline or signed out: the bar keeps the last reading.
+            }
+
+            if (_disposed) return;
+            if (limits is { } reading) UpdateQuota(agent, reading);
+        }
+
+        foreach (var stale in Quotas.Where(q => !wanted.Contains(q.Key)).ToList()) Quotas.Remove(stale);
+        HasQuotas = Quotas.Count > 0;
+        SaveQuotas();
+    }
+
+    #endregion
+
+    /// <summary>Something failed outside the team's own reporting: it is said in the manager's conversation, never swallowed.</summary>
+    public void ReportError(string text) => Say(Manager, WorkforceFeedKind.Notice, "Codale", text, NoticeId, NoticeGlyph);
+
+    private const string NoticeId = "notice";
+
+    private Brush AccentOf(string id) => id == HumanId ? HumanBrush : id == NoticeId ? NoticeBrush : Agents.FirstOrDefault(a => a.Role.Id == id)?.Accent ?? NoticeBrush;
+
+    /// <summary>Adds an entry to an agent's conversation and schedules the session to be saved.</summary>
+    private void Say(WorkforceAgentItem agent, WorkforceFeedKind kind, string title, string text, string accentId, string glyph, bool folded = false)
+    {
+        agent.Say(new(kind, title, text, AccentOf(accentId), glyph) { IsFolded = folded, AccentId = accentId });
+        HasFeed = true;
+        SaveSoon();
+    }
+
+    #region Saved Session
+
+    private DispatcherQueueTimer? _saveTimer;
+    private DispatcherQueueTimer? _restTimer;
+
+    /// <summary>How long the manager's CLI process is kept running with nothing to do before it is let go.</summary>
+    private static readonly TimeSpan RestAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>Brings back the project's last session: what each agent said, and the CLI conversation each one continues.</summary>
+    private void RestoreSession()
+    {
+        WorkforceSession? saved;
+        try { saved = _store.LoadSession(_projectPath); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { return; }
+        if (saved is null) return;
+
+        foreach (var line in saved.Lines)
+        {
+            if (Agents.FirstOrDefault(a => a.Role.Id == line.AgentId) is not { } agent || !Enum.TryParse<WorkforceFeedKind>(line.Kind, out var kind)) continue;
+            agent.Say(new(kind, line.Title, line.Text, AccentOf(line.Accent), line.Glyph) { IsFolded = line.Folded, AccentId = line.Accent });
+            HasFeed = true;
+        }
+
+        _orchestrator.RestoreSessions(saved.Sessions);
+    }
+
+    /// <summary>Saves a moment after the last change, so a burst of steps is one write.</summary>
+    private void SaveSoon()
+    {
+        if (_disposed) return;
+        if (_saveTimer is null)
+        {
+            _saveTimer = _dispatcher.CreateTimer();
+            _saveTimer.Interval = TimeSpan.FromSeconds(2);
+            _saveTimer.IsRepeating = false;
+            _saveTimer.Tick += (_, _) => _ = SaveSessionAsync();
+        }
+
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
+    private WorkforceSession Snapshot() => new(DateTimeOffset.Now,
+        [.. Agents.SelectMany(agent => agent.Conversation.Select(line =>
+            new WorkforceSavedLine(agent.Role.Id, line.Kind.ToString(), line.Title, line.Text, line.IsFolded, line.AccentId, line.Glyph)))],
+        _orchestrator.SavedSessions());
+
+    private async Task SaveSessionAsync()
+    {
+        if (_disposed || !HasFeed) return;
+        var session = Snapshot();
+        try { await Task.Run(() => _store.SaveSession(_projectPath, session)); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+    }
+
+    /// <summary>
+    /// With nothing to do for a while the manager's CLI process is ended, which frees its memory. Its
+    /// conversation is saved, so the next message continues it.
+    /// </summary>
+    private void RestLater()
+    {
+        if (_restTimer is null)
+        {
+            _restTimer = _dispatcher.CreateTimer();
+            _restTimer.Interval = RestAfter;
+            _restTimer.IsRepeating = false;
+            _restTimer.Tick += (_, _) =>
+            {
+                if (_disposed || IsBusy) return;
+                _ = _orchestrator.ReleaseAgentAsync(WorkforceRole.ManagerId);
+            };
+        }
+
+        _restTimer.Stop();
+        _restTimer.Start();
+    }
+
+    #endregion
+
+    public WorkforceAgentItem Agent(string id) => Agents.First(a => a.Role.Id == id);
+
+    public WorkforceAgentItem Manager => Agent(WorkforceRole.ManagerId);
+
+    [ObservableProperty]
+    public partial bool IsBusy { get; set; }
+
+    [ObservableProperty]
+    public partial string Draft { get; set; } = "";
+
+    /// <summary>Anything has been said since the tab opened or was last started over.</summary>
+    [ObservableProperty]
+    public partial bool HasFeed { get; set; }
+
+    /// <summary>A message travelled along a wire: from one id to another ("human", "manager" or a specialist's id).</summary>
+    public event Action<string, string>? Signal;
+
+    /// <summary>Something changed that the wires or the tab icon show.</summary>
+    public event EventHandler? ActivityChanged;
+
+    private AgentSessionRequest RequestFor(WorkforceRole role)
+    {
+        var item = Agent(role.Id);
+        var codex = item.CliId == "codex";
+        var endpoint = codex ? _endpoints.CodexEnvironment(item.Profile) : _endpoints.ClaudeEnvironment(item.Profile);
+        var environment = endpoint is null ? new Dictionary<string, string>() : new Dictionary<string, string>(endpoint);
+        var provider = _settings.FindByok(item.Profile);
+        environment[codex ? CodaleAccount.CodexVariable : CodaleAccount.ClaudeVariable] = CodaleAccount.ProfileHome(item.CliId, provider?.AccountId);
+        var model = item.Model ?? (provider is { IsAccount: false } ? provider.ModelForTier("pro") : null);
+        var roots = _extraRoots();
+        return new AgentSessionRequest
+        {
+            CliId = item.CliId,
+            WorkingDirectory = _projectPath,
+            Model = model,
+            Effort = item.Effort,
+            Environment = environment,
+            // The user's own MCP servers (asset generators, data tools) are part of each specialist's kit.
+            McpServers = role.IsManager ? [] : _mcp.ExtensionServers(out _),
+            AdditionalDirectories = roots,
+            AdditionalDirectoriesSource = _extraRoots,
+            CodexFeatures = codex ? _mcp.CodexFeatures() : null,
+            CodexProvider = codex ? _endpoints.CodexProvider(item.Profile) : null,
+            ContextWindow = codex ? _endpoints.ContextWindowFor(item.Profile, model) : null,
+        };
+    }
+
+    /// <summary>Sends the draft to the manager and runs the job.</summary>
+    public async Task SendAsync()
+    {
+        var text = Draft.Trim();
+        if (text.Length == 0 || IsBusy || _disposed) return;
+        Draft = "";
+        var manager = Manager;
+        Say(manager, WorkforceFeedKind.Human, "You", text, HumanId, HumanGlyph);
+        _restTimer?.Stop();
+        IsBusy = true;
+        AddUsage(null, default, 0, 1);
+        foreach (var agent in Agents.Where(a => !a.Role.IsManager && a.State != WorkforceAgentState.Idle))
+        {
+            agent.State = WorkforceAgentState.Idle;
+            agent.StatusText = "Idle";
+        }
+        manager.State = WorkforceAgentState.Working;
+        manager.StatusText = "Reading your message";
+        Signal?.Invoke(HumanId, WorkforceRole.ManagerId);
+        ActivityChanged?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            await _orchestrator.SendAsync(text);
+        }
+        finally
+        {
+            IsBusy = false;
+            foreach (var agent in Agents.Where(a => a.IsWorking))
+            {
+                agent.State = WorkforceAgentState.Idle;
+                agent.StatusText = agent.Role.IsManager ? "Waiting for you" : "Idle";
+            }
+
+            if (_setupChanged) TakeUpSetup();
+            else _ = RefreshQuotasAsync();
+            // The CLI conversations now have their ids: save them with what was said.
+            SaveSoon();
+            RestLater();
+            ActivityChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public Task StopAsync() => _orchestrator.StopAsync();
+
+    /// <summary>Clears every conversation and starts each agent's session over. Memories and the day's usage stay.</summary>
+    public async Task StartOverAsync()
+    {
+        await _orchestrator.ResetAsync();
+        _saveTimer?.Stop();
+        HasFeed = false;
+        try { await Task.Run(() => _store.DeleteSession(_projectPath)); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+        foreach (var agent in Agents)
+        {
+            agent.ClearConversation();
+            agent.State = WorkforceAgentState.Idle;
+            agent.TaskText = "";
+            agent.StatusText = agent.Role.IsManager ? "Waiting for you" : "Idle";
+        }
+        ActivityChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnWorkforceEvent(WorkforceEvent item) => _dispatcher.TryEnqueue(() =>
+    {
+        if (_disposed) return;
+        try
+        {
+            Show(item);
+        }
+        catch (Exception e)
+        {
+            ReportError("Could not show an update from the team: " + e.Message);
+        }
+    });
+
+    private void Show(WorkforceEvent item)
+    {
+        var manager = Manager;
+        switch (item)
+        {
+            case WorkforceAgentChanged changed:
+                var agent = Agent(changed.AgentId);
+                agent.State = changed.State;
+                agent.StatusText = changed.Detail;
+                // "Thinking" between every tool call would bury the steps worth reading.
+                if (changed.State == WorkforceAgentState.Working && changed.Detail is { Length: > 0 } and not "Thinking")
+                    Say(agent, WorkforceFeedKind.Step, DateTime.Now.ToString("HH:mm:ss"), changed.Detail, agent.Role.Id, "");
+                if (changed.Task is { } task) agent.TaskText = task.ReplaceLineEndings(" ");
+                ActivityChanged?.Invoke(this, EventArgs.Empty);
+                break;
+            case WorkforceManagerSaid said:
+                Say(manager, WorkforceFeedKind.Manager, manager.Role.Name, said.Text, manager.Role.Id, manager.Role.Glyph);
+                Signal?.Invoke(WorkforceRole.ManagerId, HumanId);
+                break;
+            case WorkforceDelegated delegated:
+                var to = Agent(delegated.AgentId);
+                Say(manager, WorkforceFeedKind.Delegation, "To " + to.Role.Name, delegated.Task, to.Role.Id, SendGlyph, folded: true);
+                Say(to, WorkforceFeedKind.Delegation, manager.Role.Name, delegated.Task, manager.Role.Id, manager.Role.Glyph);
+                Signal?.Invoke(WorkforceRole.ManagerId, delegated.AgentId);
+                break;
+            case WorkforceReported reported:
+                var from = Agent(reported.AgentId);
+                Say(manager, WorkforceFeedKind.Report, from.Role.Name + (reported.Failed ? " failed" : " reported back"), reported.Report, from.Role.Id, ReportGlyph, folded: true);
+                Say(from, WorkforceFeedKind.Report, from.Role.Name + (reported.Failed ? " (failed)" : ""), reported.Report, from.Role.Id, from.Role.Glyph);
+                Signal?.Invoke(reported.AgentId, WorkforceRole.ManagerId);
+                break;
+            case WorkforceUsed used:
+                AddUsage(used.AgentId, used.Tokens, 1, 0);
+                break;
+            case WorkforceQuotaChanged quota:
+                UpdateQuota(Agent(quota.AgentId), quota.Limits);
+                break;
+            case WorkforceMemorySaved:
+                _ = RefreshMemoryCountsAsync();
+                break;
+            case WorkforceNotice notice:
+                ReportError(notice.Text);
+                break;
+        }
+    }
+
+    private async Task RefreshMemoryCountsAsync()
+    {
+        try
+        {
+            var counts = await Task.Run(() => WorkforceRole.All.ToDictionary(role => role.Id, role => _store.List(role.Id).Count));
+            if (_disposed) return;
+            foreach (var agent in Agents) agent.MemoryCount = counts[agent.Role.Id];
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
+        {
+            // The counts are a nicety; the next save tries again.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _saveTimer?.Stop();
+        _restTimer?.Stop();
+        // The last word: what was said since the last save, and the CLI conversations to continue next time.
+        var last = HasFeed ? Snapshot() : null;
+        _disposed = true;
+        if (last is not null)
+        {
+            try { await Task.Run(() => _store.SaveSession(_projectPath, last)); }
+            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+        }
+
+        WorkforceStore.Changed -= OnStoreChanged;
+        _orchestrator.Event -= OnWorkforceEvent;
+        await _orchestrator.DisposeAsync();
+    }
+}

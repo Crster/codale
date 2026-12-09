@@ -1,0 +1,326 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  The Multi Agent tab: nothing but the team's cards. The manager sits in the centre with the specialists
+  on either side, and the human's input box at the bottom. One card at a time is grown and shows its
+  agent's conversation (the manager's, to begin with); clicking another card grows that one instead.
+  A canvas behind the cards draws the wires a request travels along: input -> manager -> specialists, and back.
+-->
+<UserControl
+    x:Class="Codale.App.Views.MultiAgentTab"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    xmlns:views="using:Codale.App.Views"
+    xmlns:vm="using:Codale.App.ViewModels"
+    Loaded="OnLoaded"
+    Unloaded="OnUnloaded">
+
+    <UserControl.Resources>
+        <!--  The typing surface, as in a chat's composer: nothing but text and placeholder, so the card is the input.  -->
+        <Style x:Key="ComposerTextBox" TargetType="TextBox">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            <Setter Property="PlaceholderForeground" Value="{ThemeResource TextFillColorTertiaryBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="4,10" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Grid x:Name="RootGrid">
+                            <ScrollViewer
+                                x:Name="ContentElement"
+                                Margin="{TemplateBinding Padding}"
+                                AutomationProperties.AccessibilityView="Raw"
+                                HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                                HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}"
+                                IsTabStop="False"
+                                VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                                VerticalScrollMode="{TemplateBinding ScrollViewer.VerticalScrollMode}"
+                                ZoomMode="Disabled" />
+                            <TextBlock
+                                x:Name="PlaceholderTextContentPresenter"
+                                Margin="{TemplateBinding Padding}"
+                                Foreground="{TemplateBinding PlaceholderForeground}"
+                                IsHitTestVisible="False"
+                                Text="{TemplateBinding PlaceholderText}"
+                                TextAlignment="{TemplateBinding TextAlignment}"
+                                TextWrapping="{TemplateBinding TextWrapping}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid x:Name="Board" Padding="20,18,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <canvas:CanvasControl
+            x:Name="Wires"
+            Grid.RowSpan="3"
+            Margin="-20,-18,-20,-16"
+            Draw="OnWiresDraw"
+            IsHitTestVisible="False" />
+
+        <!--  What the team has used today, and how much of each account's quota is gone.  -->
+        <Border
+            Padding="14,6,6,6"
+            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="10">
+            <Grid ColumnSpacing="18">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    ToolTipService.ToolTip="Tokens every agent has used today, in every project: everything the models read (including cached input) plus everything they wrote. The count starts again each day.">
+                    <FontIcon
+                        FontSize="13"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE9D9;" />
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="15"
+                        FontWeight="SemiBold"
+                        Text="{x:Bind ViewModel.TokensText, Mode=OneWay}" />
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                        <Run Text="tokens today ·" />
+                        <Run Text="{x:Bind ViewModel.TokensDetail, Mode=OneWay}" />
+                    </TextBlock>
+                </StackPanel>
+
+                <TextBlock
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{x:Bind ViewModel.WorkText, Mode=OneWay}" />
+
+                <!--  Each agent's share of the tokens, in its own colour.  -->
+                <Grid
+                    Grid.Column="2"
+                    Height="8"
+                    MaxWidth="520"
+                    VerticalAlignment="Center">
+                    <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" />
+                    <Grid x:Name="ShareBar" CornerRadius="4" />
+                </Grid>
+
+                <ItemsControl
+                    Grid.Column="3"
+                    VerticalAlignment="Center"
+                    ItemsSource="{x:Bind ViewModel.Quotas}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="16" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkforceQuota">
+                            <StackPanel
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
+                                <TextBlock
+                                    MaxWidth="170"
+                                    VerticalAlignment="Center"
+                                    FontSize="12"
+                                    Text="{x:Bind Label}"
+                                    TextTrimming="CharacterEllipsis" />
+                                <ProgressBar
+                                    Width="64"
+                                    VerticalAlignment="Center"
+                                    Maximum="100"
+                                    Value="{x:Bind Worst, Mode=OneWay}" />
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="{x:Bind Summary, Mode=OneWay}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <StackPanel
+                    Grid.Column="4"
+                    Orientation="Horizontal"
+                    Spacing="2">
+                    <Button
+                        Click="OnStartOverClick"
+                        IsEnabled="{x:Bind ViewModel.HasFeed, Mode=OneWay}"
+                        Style="{StaticResource ShellIconButton}"
+                        ToolTipService.ToolTip="Start over: clear every conversation and start each agent fresh. Memories and today's usage are kept.">
+                        <FontIcon FontSize="13" Glyph="&#xE72C;" />
+                    </Button>
+                    <Button
+                        Click="OnAgentSettingsClick"
+                        Style="{StaticResource ShellIconButton}"
+                        ToolTipService.ToolTip="Agent settings: each agent's CLI, account, model, effort and memory">
+                        <FontIcon FontSize="13" Glyph="&#xE713;" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!--  The team. The columns' and rows' sizes are set in code: the grown card's are the large ones.  -->
+        <Grid
+            x:Name="Team"
+            Grid.Row="1"
+            Margin="0,14,0,26"
+            ColumnSpacing="46">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="LeftColumn" Width="*" />
+                <ColumnDefinition x:Name="CentreColumn" Width="2.4*" />
+                <ColumnDefinition x:Name="RightColumn" Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Grid x:Name="LeftSide" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition MinHeight="92" />
+                    <RowDefinition MinHeight="92" />
+                </Grid.RowDefinitions>
+                <views:WorkforceAgentCard x:Name="SeniorCard" Toggled="OnCardToggled" />
+                <views:WorkforceAgentCard
+                    x:Name="JuniorCard"
+                    Grid.Row="1"
+                    Toggled="OnCardToggled" />
+            </Grid>
+
+            <views:WorkforceAgentCard
+                x:Name="ManagerCard"
+                Grid.Column="1"
+                Toggled="OnCardToggled" />
+
+            <Grid
+                x:Name="RightSide"
+                Grid.Column="2"
+                RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition MinHeight="92" />
+                    <RowDefinition MinHeight="92" />
+                    <RowDefinition MinHeight="92" />
+                </Grid.RowDefinitions>
+                <views:WorkforceAgentCard x:Name="DesignerCard" Toggled="OnCardToggled" />
+                <views:WorkforceAgentCard
+                    x:Name="TesterCard"
+                    Grid.Row="1"
+                    Toggled="OnCardToggled" />
+                <views:WorkforceAgentCard
+                    x:Name="DatabaseCard"
+                    Grid.Row="2"
+                    Toggled="OnCardToggled" />
+            </Grid>
+        </Grid>
+
+        <!--  The human's input, the start of every wire: the same composer card as a chat's prompt.  -->
+        <Border
+            x:Name="InputBox"
+            Grid.Row="2"
+            Padding="12,8,8,6"
+            Background="{ThemeResource ShellInputBackgroundBrush}"
+            BorderBrush="{ThemeResource ShellInputStrokeBrush}"
+            BorderThickness="1"
+            CornerRadius="10"
+            Tapped="OnComposerTapped">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBox
+                    x:Name="Input"
+                    MinHeight="44"
+                    MaxHeight="220"
+                    AcceptsReturn="True"
+                    GotFocus="OnInputFocusChanged"
+                    IsSpellCheckEnabled="False"
+                    KeyboardAcceleratorPlacementMode="Hidden"
+                    LostFocus="OnInputFocusChanged"
+                    PlaceholderText="Tell the manager what you want done"
+                    ScrollViewer.VerticalScrollBarVisibility="Auto"
+                    Style="{StaticResource ComposerTextBox}"
+                    Text="{x:Bind ViewModel.Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    TextWrapping="Wrap">
+                    <!--  An accelerator, not KeyDown: a multiline TextBox takes Enter before KeyDown reaches a handler.
+                          Shift+Enter does not match and falls through to the normal new line.  -->
+                    <TextBox.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="Enter" Invoked="OnEnterAccelerator" />
+                    </TextBox.KeyboardAccelerators>
+                </TextBox>
+
+                <Grid Grid.Row="1" Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        Margin="4,0,0,0"
+                        VerticalAlignment="Center"
+                        FontSize="11.5"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Text="Enter to send · Shift+Enter for a new line"
+                        TextTrimming="CharacterEllipsis" />
+
+                    <Button
+                        Grid.Column="1"
+                        Width="32"
+                        Height="32"
+                        Padding="0"
+                        AutomationProperties.Name="Send to the manager"
+                        Click="OnSendClick"
+                        CornerRadius="16"
+                        Style="{StaticResource AccentButtonStyle}"
+                        ToolTipService.ToolTip="Send (Enter)"
+                        Visibility="{x:Bind Not(ViewModel.IsBusy), Mode=OneWay}">
+                        <FontIcon FontSize="14" Glyph="&#xE74A;" />
+                    </Button>
+                    <Grid Grid.Column="1" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
+                        <Border
+                            Width="32"
+                            Height="32"
+                            Background="#CD5C5C"
+                            CornerRadius="16"
+                            IsHitTestVisible="False"
+                            Opacity="0.85" />
+                        <Button
+                            Width="32"
+                            Height="32"
+                            Padding="0"
+                            AutomationProperties.Name="Stop the team"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Click="OnStopClick"
+                            CornerRadius="16"
+                            ToolTipService.ToolTip="Stop the team">
+                            <Rectangle
+                                Width="10"
+                                Height="10"
+                                Fill="{ThemeResource TextFillColorPrimaryBrush}"
+                                RadiusX="1"
+                                RadiusY="1" />
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

@@ -56,7 +56,7 @@ public sealed partial class SettingsPanel : UserControl
 
     }
 
-    public void InitializeServices(SmartExperienceHost smart, IAgentSessionFactory agentSessions, AppSettingsStore settings, KeyboardShortcuts shortcuts, SyntaxSelection syntax, IWindowOwner owner, AgentExtensionSettings extensions)
+    public void InitializeServices(SmartExperienceHost smart, IAgentSessionFactory agentSessions, AppSettingsStore settings, KeyboardShortcuts shortcuts, SyntaxSelection syntax, IWindowOwner owner, AgentExtensionSettings extensions, Codale.Settings.WorkforceStore workforce)
     {
         _owner = owner;
         _settings = settings;
@@ -65,10 +65,13 @@ public sealed partial class SettingsPanel : UserControl
         _smart = smart;
         _agentSessions = agentSessions;
         _extensions = extensions;
+        _workforce = workforce;
         Reload();
     }
 
     public void ShowAccountSetup() => TabNavAi.IsChecked = true;
+
+    public void ShowAgents() => TabNavAgents.IsChecked = true;
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);
 
@@ -143,13 +146,14 @@ public sealed partial class SettingsPanel : UserControl
 
     private void OnCategoryTabChanged(object sender, RoutedEventArgs e)
     {
-        if (SectionGeneral is null || SectionAi is null || SectionEditor is null || SectionTerminal is null || SectionGitShortcuts is null || SectionExtensions is null)
+        if (SectionGeneral is null || SectionAi is null || SectionEditor is null || SectionTerminal is null || SectionGitShortcuts is null || SectionExtensions is null || SectionAgents is null)
         {
             return;
         }
 
         SectionGeneral.Visibility = TabNavGeneral.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SectionAi.Visibility = TabNavAi.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SectionAgents.Visibility = TabNavAgents.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SectionEditor.Visibility = TabNavEditor.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SectionTerminal.Visibility = TabNavTerminal.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SectionGitShortcuts.Visibility = TabNavGitShortcuts.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -162,6 +166,7 @@ public sealed partial class SettingsPanel : UserControl
 
         (PageTitle.Text, PageSubtitle.Text) =
             TabNavAi.IsChecked == true ? ("AI Providers", "Accounts, models and Smart features.")
+            : TabNavAgents.IsChecked == true ? ("Agents", "The Multi Agent team: what each agent runs on, and what it has learned.")
             : TabNavEditor.IsChecked == true ? ("Editor", "How code is shown and edited.")
             : TabNavTerminal.IsChecked == true ? ("Terminal", "Shell, font and scrollback for terminal tabs.")
             : TabNavGitShortcuts.IsChecked == true ? ("Keyboard Shortcuts", "Click a shortcut, then press the new keys.")
@@ -169,6 +174,7 @@ public sealed partial class SettingsPanel : UserControl
             : ("General", "Appearance, folders and the chat.");
 
         if (TabNavExtensions.IsChecked == true && _extensions is not null) RefreshExtensions();
+        if (TabNavAgents.IsChecked == true && _workforce is not null) RefreshAgents();
     }
 
     private void OnAppSettingsChanged(object? sender, EventArgs e)

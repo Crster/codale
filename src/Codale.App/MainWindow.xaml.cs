@@ -43,7 +43,7 @@ public sealed partial class MainWindow : Window, IWindowOwner
     {
         _services = services;
         InitializeComponent();
-        SettingsHost.InitializeServices(services.Smart, services.AgentSessions, services.Settings, services.Shortcuts, services.Syntax, this, new(services.Database));
+        SettingsHost.InitializeServices(services.Smart, services.AgentSessions, services.Settings, services.Shortcuts, services.Syntax, this, new(services.Database), new Codale.Settings.WorkforceStore(services.Database));
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -300,6 +300,13 @@ public sealed partial class MainWindow : Window, IWindowOwner
     {
         SetSettingsOpen(true);
         SettingsHost.ShowAccountSetup();
+    }
+
+    /// <summary>Opens Settings on Agents, where the Multi Agent team is set up.</summary>
+    public void OpenAgentSettings()
+    {
+        SetSettingsOpen(true);
+        SettingsHost.ShowAgents();
     }
 
     private void OnSettingsBackdropTapped(object sender, TappedRoutedEventArgs e) => SetSettingsOpen(false);

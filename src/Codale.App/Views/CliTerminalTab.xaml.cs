@@ -30,7 +30,14 @@ public sealed partial class CliTerminalTab : UserControl, ITerminalHost
 
         Terminal.Response += (_, text) => _ = _viewModel?.WriteAsync(text);
         Terminal.SubmitRewriter = line => _viewModel?.AgentSession is not null ? _viewModel.RewriteSubmitted(line) : null;
-        Terminal.Resized += (_, size) => _viewModel?.Resize((short)size.Cols, (short)size.Rows);
+        // Claude Code on Windows reads a clipboard image on Alt+V, the other CLIs on Ctrl+V.
+        Terminal.AttachmentPasteKeys = () => _viewModel?.AgentSession?.TerminalCli?.Id switch
+        {
+            null => null,
+            "claude" => "\x1bv",
+            _ => "\x16",
+        };
+        Terminal.Resized +=(_, size) => _viewModel?.Resize((short)size.Cols, (short)size.Rows);
         Terminal.LinkActivated += (_, link) => LinkActivated?.Invoke(this, link);
         Terminal.TitleChanged += (_, title) => SessionPanel.ObserveTerminalTitle(title);
         Terminal.LineSubmitted += OnLineSubmitted;

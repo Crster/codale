@@ -32,6 +32,9 @@ public sealed partial class WorkspacePage : Page
     /// <summary>Every open chat tab, one conversation each; they all keep running in the background.</summary>
     private readonly List<ChatTabEntry> _chatTabs = [];
     private SearchTab? _searchTab;
+    private MultiAgentTab? _multiAgentTab;
+    private TabViewItem? _multiAgentTabItem;
+    private FontIcon? _multiAgentIcon;
     private TabViewItem? _searchTabItem;
 
     /// <summary>The one centre diff tab; every git diff request replaces its contents.</summary>
@@ -363,6 +366,9 @@ public sealed partial class WorkspacePage : Page
                 break;
             case "codex":
                 await OpenChatOrOfferInstallAsync("codex");
+                break;
+            case "multiagent":
+                OpenMultiAgentTab();
                 break;
             case "terminal":
                 OpenTerminalTab();
@@ -1298,6 +1304,60 @@ public sealed partial class WorkspacePage : Page
         var entry = CreateEditorTab(isPreview: false);
         SelectTab(entry.Item);
         entry.Tab.StartNewFile();
+    }
+
+    /// <summary>
+    /// The Multi Agent tab: one per window, since the team is one workforce and two jobs in the
+    /// same project would edit over each other. Its icon pulses while the team works.
+    /// </summary>
+    private void OpenMultiAgentTab()
+    {
+        if (_multiAgentTab is null)
+        {
+            var team = ViewModel.OpenMultiAgent();
+            _multiAgentTab = new MultiAgentTab { ViewModel = team };
+            _multiAgentTab.SettingsRequested += (_, _) => _window?.OpenAgentSettings();
+            var icon = _multiAgentIcon = new FontIcon { FontSize = 12, Glyph = ((char)0xE716).ToString(), VerticalAlignment = VerticalAlignment.Center };
+            team.PropertyChanged += OnMultiAgentPropertyChanged;
+            _multiAgentTabItem = new TabViewItem
+            {
+                IsClosable = true,
+                Header = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Children = { icon, new TextBlock { Text = "Multi Agent", VerticalAlignment = VerticalAlignment.Center } },
+                },
+                Content = _multiAgentTab,
+            };
+            AddTab(_multiAgentTabItem);
+            UpdateEmptyState();
+        }
+
+        SelectTab(_multiAgentTabItem);
+        _multiAgentTab.FocusInput();
+    }
+
+    private void OnMultiAgentPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MultiAgentViewModel.IsBusy) && _multiAgentIcon is { } icon && sender is MultiAgentViewModel team)
+        {
+            Pulse.SetIsActive(icon, team.IsBusy);
+        }
+    }
+
+    private void CloseMultiAgentTab()
+    {
+        if (ViewModel.MultiAgent is { } team)
+        {
+            team.PropertyChanged -= OnMultiAgentPropertyChanged;
+        }
+
+        _multiAgentTab?.Close();
+        _multiAgentTab = null;
+        _multiAgentTabItem = null;
+        _multiAgentIcon = null;
+        _ = ViewModel.CloseMultiAgentAsync();
     }
 
     private void OpenSearchTab()
@@ -2248,6 +2308,10 @@ public sealed partial class WorkspacePage : Page
         {
             running.Add($"Command: {busyTerminal.Terminal.CommandName ?? "terminal"}");
         }
+        else if (ReferenceEquals(args.Item, _multiAgentTabItem) && ViewModel.MultiAgent is { IsBusy: true })
+        {
+            running.Add("Multi Agent: the team is working");
+        }
 
         if (running.Count > 0 && !_closeTabConfirmed)
         {
@@ -2304,6 +2368,10 @@ public sealed partial class WorkspacePage : Page
         {
             _searchTab = null;
             _searchTabItem = null;
+        }
+        else if (ReferenceEquals(args.Item, _multiAgentTabItem))
+        {
+            CloseMultiAgentTab();
         }
     }
 
