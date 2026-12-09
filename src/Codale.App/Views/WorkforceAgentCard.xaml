@@ -1,0 +1,299 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  One team member on the Multi Agent board. Small, it says who the agent is and what it is doing.
+  Clicked, it grows and shows the agent's conversation: what it was asked, what it did, what it answered.
+-->
+<UserControl
+    x:Class="Codale.App.Views.WorkforceAgentCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:views="using:Codale.App.Views"
+    xmlns:vm="using:Codale.App.ViewModels">
+
+    <UserControl.Resources>
+        <!--  Something said: a brief, a report, your message, the manager's answer, a notice.  -->
+        <DataTemplate x:Key="BubbleTemplate" x:DataType="vm:WorkforceFeedItem">
+            <Grid Margin="0,7" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border
+                    Width="26"
+                    Height="26"
+                    VerticalAlignment="Top"
+                    Background="{StaticResource DetailSurfaceBrush}"
+                    CornerRadius="13">
+                    <FontIcon
+                        FontSize="12"
+                        Foreground="{x:Bind Accent}"
+                        Glyph="{x:Bind Glyph}" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Foreground="{x:Bind Accent}"
+                        Text="{x:Bind Title}" />
+                    <views:MarkdownView BaseFontSize="13.5" Markdown="{x:Bind Text}" />
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+
+        <!--  A hand-off in the manager's conversation: folded, since the manager's own words summarise it.  -->
+        <DataTemplate x:Key="FoldedTemplate" x:DataType="vm:WorkforceFeedItem">
+            <Expander
+                Margin="36,3,0,3"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                Background="{StaticResource AssistantCardBrush}">
+                <Expander.Header>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon
+                            FontSize="12"
+                            Foreground="{x:Bind Accent}"
+                            Glyph="{x:Bind Glyph}" />
+                        <TextBlock
+                            Grid.Column="1"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="{x:Bind Accent}"
+                            Text="{x:Bind Title}" />
+                        <TextBlock
+                            Grid.Column="2"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            MaxLines="1"
+                            Text="{x:Bind Preview}"
+                            TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Expander.Header>
+                <views:MarkdownView BaseFontSize="13" Markdown="{x:Bind Text}" />
+            </Expander>
+        </DataTemplate>
+
+        <!--  One thing the agent did while working.  -->
+        <DataTemplate x:Key="StepTemplate" x:DataType="vm:WorkforceFeedItem">
+            <Grid Margin="36,2,0,2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Ellipse
+                    Width="5"
+                    Height="5"
+                    VerticalAlignment="Center"
+                    Fill="{x:Bind Accent}"
+                    Opacity="0.8" />
+                <TextBlock
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    FontFamily="Cascadia Mono, Consolas"
+                    FontSize="11"
+                    LineHeight="16"
+                    LineStackingStrategy="BlockLineHeight"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="{x:Bind Title}" />
+                <TextBlock
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    LineHeight="16"
+                    LineStackingStrategy="BlockLineHeight"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    MaxLines="2"
+                    Text="{x:Bind Text}"
+                    TextTrimming="CharacterEllipsis"
+                    TextWrapping="Wrap" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Border
+        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+        BorderBrush="{x:Bind Agent.BorderBrush, Mode=OneWay}"
+        BorderThickness="1"
+        CornerRadius="10"
+        PointerCanceled="OnPointerLeft"
+        PointerEntered="OnPointerEntered"
+        PointerExited="OnPointerLeft"
+        Tapped="OnTapped">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!--  The hover wash, under the content: only a small card is one big button.  -->
+            <Border
+                x:Name="Wash"
+                Grid.RowSpan="2"
+                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                CornerRadius="9"
+                IsHitTestVisible="False"
+                Opacity="0" />
+
+            <!--  Who it is and what it is doing. Clicking here grows the card, or shrinks it again.  -->
+            <StackPanel
+                x:Name="Header"
+                Padding="12,12,12,10"
+                Spacing="8"
+                ToolTipService.ToolTip="{x:Bind Agent.ConfigTip, Mode=OneWay}">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border
+                        Width="34"
+                        Height="34"
+                        VerticalAlignment="Top"
+                        Background="{x:Bind Agent.AccentTint}"
+                        CornerRadius="17">
+                        <FontIcon
+                            views:Pulse.IsActive="{x:Bind Agent.IsWorking, Mode=OneWay}"
+                            FontSize="16"
+                            Foreground="{x:Bind Agent.Accent}"
+                            Glyph="{x:Bind Agent.Role.Glyph}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock
+                            FontSize="13.5"
+                            FontWeight="SemiBold"
+                            Text="{x:Bind Agent.Role.Name}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            FontSize="11.5"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind Agent.Role.Title}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <FontIcon
+                        x:Name="GrowHint"
+                        Grid.Column="2"
+                        Margin="0,3,0,0"
+                        VerticalAlignment="Top"
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE740;"
+                        Opacity="0" />
+                </Grid>
+
+                <Grid ColumnSpacing="7">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse
+                        Width="8"
+                        Height="8"
+                        VerticalAlignment="Center"
+                        Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
+                    <TextBlock
+                        Grid.Column="1"
+                        FontSize="12"
+                        MaxLines="1"
+                        Text="{x:Bind Agent.StatusText, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis" />
+                    <StackPanel
+                        Grid.Column="2"
+                        VerticalAlignment="Center"
+                        Opacity="0.8"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
+                        <FontIcon
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Glyph="&#xE82D;" />
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+
+            <!--  Small: the task it has, or last had.  -->
+            <TextBlock
+                x:Name="TaskLine"
+                Grid.Row="1"
+                Margin="12,0,12,10"
+                FontSize="11.5"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                IsHitTestVisible="False"
+                Text="{x:Bind Agent.TaskText, Mode=OneWay}"
+                TextTrimming="CharacterEllipsis"
+                TextWrapping="Wrap" />
+
+            <!--  Grown: its conversation.  -->
+            <Grid
+                x:Name="Talk"
+                Grid.Row="1"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Visibility="Collapsed">
+                <ListView
+                    x:Name="TalkList"
+                    Padding="14,4,14,10"
+                    IsItemClickEnabled="False"
+                    SelectionMode="None">
+                    <!--  Older lines live in the workspace's database; they are read back a page at a time.  -->
+                    <ListView.Header>
+                        <HyperlinkButton
+                            Margin="0,4,0,2"
+                            Padding="6,2"
+                            HorizontalAlignment="Center"
+                            Click="OnShowEarlierClick"
+                            Content="Show earlier"
+                            FontSize="12"
+                            Visibility="{x:Bind Agent.HasEarlier, Mode=OneWay}" />
+                    </ListView.Header>
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel VerticalAlignment="Bottom" ItemsUpdatingScrollMode="KeepLastItemInView" />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
+                    <ListView.ItemContainerStyle>
+                        <Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="MinHeight" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="IsTabStop" Value="False" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
+                <StackPanel
+                    MaxWidth="380"
+                    Margin="20"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="8"
+                    Visibility="{x:Bind Not(Agent.HasConversation), Mode=OneWay}">
+                    <FontIcon
+                        FontSize="26"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Glyph="{x:Bind Agent.Role.Glyph}" />
+                    <TextBlock
+                        x:Name="EmptyTitle"
+                        HorizontalAlignment="Center"
+                        FontSize="14"
+                        FontWeight="SemiBold" />
+                    <TextBlock
+                        x:Name="EmptyText"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

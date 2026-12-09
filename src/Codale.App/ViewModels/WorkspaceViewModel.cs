@@ -25,6 +25,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     private readonly ISmartDecider _decider;
     private readonly IProjectCommandService _commands;
     private readonly CommandHistory _commandHistory;
+    private readonly ApplicationDatabase _database;
 
 
     /// <summary>The project's features: the history every chat in the window shares.</summary>
@@ -38,6 +39,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     public WorkspaceViewModel(string projectPath, IAgentSessionFactory agentSessions, IGitRepositoryFactory gitRepositories, SmartExperienceHost smart, ISmartDecider decider, IProjectCommandService commands, IWorkspaceDataFactory workspaceData, ICliHistoryReaderFactory cliHistory, ApplicationDatabase database, CommandHistory commandHistory, KeyboardShortcuts shortcuts, SyntaxSelection syntax, LinkedWorkspaces? linkedWorkspaces = null)
     {
         _agentSessions = agentSessions;
+        _database = database;
         CliHistory = cliHistory;
         Shortcuts = shortcuts;
         Syntax = syntax;
@@ -261,6 +263,23 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     /// A chat to start something new in: the one in front when it holds nothing yet,
     /// else a new one - opening a session never ends another that is still going.
     /// </summary>
+    /// <summary>The Multi Agent tab's team, one per window; null until the tab is first opened.</summary>
+    public MultiAgentViewModel? MultiAgent { get; private set; }
+
+    /// <summary>The team for the Multi Agent tab: its memory and settings live in the global application database.</summary>
+    public MultiAgentViewModel OpenMultiAgent() => MultiAgent ??= new MultiAgentViewModel(ProjectPath, _agentSessions, Smart.Settings, _endpoints,
+        CliEndpoint, _mcp, new WorkforceStore(_database), () => ExtraFolders.Folders);
+
+    /// <summary>The Multi Agent tab closed: its job stops and every agent's CLI ends.</summary>
+    public async Task CloseMultiAgentAsync()
+    {
+        if (MultiAgent is { } team)
+        {
+            MultiAgent = null;
+            await team.DisposeAsync();
+        }
+    }
+
     /// <summary>
     /// A chat with nothing in it yet: the one in front when it holds nothing and runs the
     /// wanted CLI, else the first blank unconnected one that does, else a new one.
@@ -473,6 +492,11 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
                     list.Add($"Chat: {chat.TabTitle}");
                 }
 
+            }
+
+            if (MultiAgent is { IsBusy: true })
+            {
+                list.Add("Multi Agent: the team is working");
             }
 
             list.AddRange(RunningCommands.Select(t => $"Command: {t.CommandName ?? "terminal"}"));
@@ -1129,6 +1153,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
         CliEndpoint.Dispose();
         McpTools.Dispose();
         FolderServers.Dispose();
+        await CloseMultiAgentAsync();
         foreach (var chat in Chats)
         {
             chat.TurnFinished -= OnTurnFinished;

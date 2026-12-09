@@ -1,0 +1,167 @@
+using Codale.Agents.Workforce;
+
+namespace Codale.Settings.Tests;
+
+public sealed class WorkforceStoreTests
+{
+    private const string Shop = @"C:\work\shop";
+    private const string Blog = @"C:\work\blog";
+
+    /// <summary>A store whose workspace databases live under the test's own folder, one per project.</summary>
+    private static WorkforceStore Store(ApplicationDatabase database, string root) =>
+        new(database, project => Path.Combine(root, "workspaces", Path.GetFileName(project.TrimEnd('\\', '/')).ToLowerInvariant()));
+
+    private static void InTemp(Action<string> test)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codale-workforce-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            test(root);
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public void Global_memory_follows_an_agent_everywhere_and_project_memory_stays_in_its_workspace() => InTemp(root =>
+    {
+        using (var database = new ApplicationDatabase(root))
+        {
+            var store = Store(database, root);
+            Assert.NotNull(store.Save("junior", "Build command", "Run dotnet build before reporting.", Shop, WorkforceMemoryScope.Global));
+            Assert.NotNull(store.Save("junior", "Build command", "Run dotnet build -c Debug before reporting.", Blog, WorkforceMemoryScope.Global));
+            Assert.NotNull(store.Save("junior", "Shop layout", "Handlers live in src/Api.", Shop, WorkforceMemoryScope.Project));
+            Assert.NotNull(store.Save("tester", "Flaky test", "Retry the socket test once.", Shop, WorkforceMemoryScope.Global));
+            Assert.Null(store.Save("database", "Password", "password=hunter2secretvalue", Shop, WorkforceMemoryScope.Project));
+            store.SaveConfig([new("manager", "codex", "work", "gpt-5", "high")]);
+        }
+
+        // A second open is another session of the app: everything is still there.
+        using var reopened = new ApplicationDatabase(root);
+        var later = Store(reopened, root);
+        var junior = Assert.Single(later.List("junior"));
+        Assert.Equal("Run dotnet build -c Debug before reporting.", junior.Text);
+        Assert.Equal(("blog", WorkforceMemoryScope.Global), (junior.Project, junior.Scope));
+        var layout = Assert.Single(later.List("junior", Shop));
+        Assert.Equal(WorkforceMemoryScope.Project, layout.Scope);
+        Assert.Empty(later.List("junior", Blog));
+        Assert.Equal((1, 1, 0), (later.Count("junior"), later.Count("junior", Shop), later.Count("junior", Blog)));
+
+        // A task in the shop sees both its project's notes and the global ones; in the blog, only the global ones.
+        Assert.Equal(["Shop layout", "Build command"], later.Recall("junior", Shop, "where are the handlers", 5).Select(n => n.Title));
+        Assert.Equal(["Build command"], later.Recall("junior", Blog, "anything", 5).Select(n => n.Title));
+        Assert.Single(later.Recall("tester", Shop, "socket test fails", 5));
+        Assert.Empty(later.List("database", Shop));
+        Assert.Equal(new WorkforceAgentConfig("manager", "codex", "work", "gpt-5", "high"), Assert.Single(later.LoadConfig()));
+
+        later.Clear("junior");
+        Assert.Empty(later.List("junior"));
+        Assert.Single(later.List("junior", Shop));
+        later.Clear("junior", Shop);
+        Assert.Empty(later.List("junior", Shop));
+        Assert.Single(later.List("tester"));
+    });
+
+    [Fact]
+    public void Recall_prefers_related_notes_over_recent_ones() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        var store = Store(database, root);
+        for (var i = 0; i < 12; i++) store.Save("senior", "Note " + i, "Something unrelated number " + i, Shop, WorkforceMemoryScope.Global);
+        store.Save("senior", "Payments", "The payments module talks to Stripe through a queue.", Shop, WorkforceMemoryScope.Project);
+
+        var recalled = store.Recall("senior", Shop, "change how payments are sent", 3);
+
+        Assert.Equal("Payments", recalled[0].Title);
+        Assert.True(recalled.Count <= 3);
+    });
+
+    [Fact]
+    public void Usage_adds_up_across_opens() => InTemp(root =>
+    {
+        using (var database = new ApplicationDatabase(root))
+        {
+            var store = Store(database, root);
+            store.AddUsage(null, 0, 0, 0, 1);
+            store.AddUsage("senior", 1000, 50, 1, 0);
+        }
+
+        using var reopened = new ApplicationDatabase(root);
+        var usage = Store(reopened, root).AddUsage("senior", 500, 25, 1, 0);
+        Assert.Equal((1500L, 75L, 1, 2), (usage.Input, usage.Output, usage.Jobs, usage.Turns));
+        Assert.Equal(new WorkforceAgentUsage(1575, 2), usage.Agents["senior"]);
+    });
+
+    [Fact]
+    public void A_session_is_written_line_by_line_to_its_workspace_and_read_back_a_page_at_a_time() => InTemp(root =>
+    {
+        using (var database = new ApplicationDatabase(root))
+        {
+            var store = Store(database, root);
+            store.AppendLines(Shop, [.. Enumerable.Range(1, 30).Select(i => new WorkforceSavedLine("manager", "Manager", "Manager", "line " + i, false, "manager", "") { Seq = i })]);
+            store.AppendLines(Shop, [new WorkforceSavedLine("senior", "Report", "Senior Developer", new string('x', 20000), false, "senior", "") { Seq = 31 }]);
+            store.SaveCliSessions(Shop, [new("manager", "session-1", "KEY")]);
+        }
+
+        using var reopened = new ApplicationDatabase(root);
+        var later = Store(reopened, root);
+
+        // The newest lines first, then earlier pages before the oldest one shown.
+        var recent = later.RecentLines(Shop, "manager", 10);
+        Assert.Equal(Enumerable.Range(21, 10).Select(i => "line " + i), recent.Select(l => l.Text));
+        var earlier = later.LinesBefore(Shop, "manager", recent[0].Seq, 15);
+        Assert.Equal(Enumerable.Range(6, 15).Select(i => "line " + i), earlier.Select(l => l.Text));
+        Assert.Equal(5, later.LinesBefore(Shop, "manager", earlier[0].Seq, 15).Count);
+        Assert.True(Assert.Single(later.RecentLines(Shop, "senior", 10)).Text.Length < 13000);
+        Assert.Equal(new WorkforceSavedSession("manager", "session-1", "KEY"), Assert.Single(later.LoadCliSessions(Shop)));
+
+        // Another project has its own, empty session.
+        Assert.Empty(later.RecentLines(Blog, "manager", 10));
+        Assert.Empty(later.LoadCliSessions(Blog));
+
+        later.DeleteSession(Shop);
+        Assert.Empty(later.RecentLines(Shop, "manager", 10));
+        Assert.Empty(later.LoadCliSessions(Shop));
+    });
+
+    [Fact]
+    public void Old_lines_are_dropped_once_an_agent_has_too_many() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        var store = Store(database, root);
+        var total = WorkforceStore.MaxStoredLines + 250;
+        store.AppendLines(Shop, [.. Enumerable.Range(1, total).Select(i => new WorkforceSavedLine("junior", "Step", "", "step " + i, false, "junior", "") { Seq = i })]);
+
+        var all = store.RecentLines(Shop, "junior", int.MaxValue);
+        Assert.Equal(WorkforceStore.MaxStoredLines, all.Count);
+        Assert.Equal("step " + total, all[^1].Text);
+    });
+
+    [Fact]
+    public void A_session_saved_the_old_way_moves_into_the_workspace_once() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        var legacyKey = "workforce.session:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Shop.ToLowerInvariant())))[..32];
+        database.SetSetting(legacyKey, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            SavedAt = DateTimeOffset.Now,
+            Lines = new[]
+            {
+                new WorkforceSavedLine("manager", "Human", "You", "Build it", false, "human", ""),
+                new WorkforceSavedLine("manager", "Manager", "Manager", "Done", false, "manager", ""),
+            },
+            Sessions = new[] { new WorkforceSavedSession("manager", "session-1", "KEY") },
+        }));
+        var store = Store(database, root);
+
+        Assert.True(store.ImportLegacySession(Shop));
+        Assert.False(store.ImportLegacySession(Shop));
+
+        Assert.Equal(["Build it", "Done"], store.RecentLines(Shop, "manager", 10).Select(l => l.Text));
+        Assert.Single(store.LoadCliSessions(Shop));
+        Assert.Equal("", database.GetSetting(legacyKey));
+    });
+}

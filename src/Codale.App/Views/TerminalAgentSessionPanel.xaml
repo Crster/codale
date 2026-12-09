@@ -237,7 +237,7 @@
                     AutomationProperties.Name="Paste"
                     Click="OnPasteClick"
                     Style="{StaticResource RailButton}"
-                    ToolTipService.ToolTip="Paste (Ctrl+V) - text, or an image the CLI reads from the clipboard">
+                    ToolTipService.ToolTip="Paste: Ctrl+V for text, Alt+V for an image or files">
                     <Grid Width="40" Height="40">
                         <FontIcon Glyph="&#xE77F;" Style="{StaticResource RailIcon}" />
                     </Grid>

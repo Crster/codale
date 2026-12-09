@@ -552,23 +552,81 @@ public sealed partial class TerminalView : UserControl
     /// <summary>Copies the selection; the clipboard write retries in the background until it lands.</summary>
     public void CopySelection() => _ = ClipboardWriter.SetTextAsync(SelectedText);
 
-    /// <summary>Pastes clipboard text into the shell, wrapped in bracketed-paste markers when the app asked for them.</summary>
+    /// <summary>
+    /// Set when an agent CLI runs here: returns the keys that make it read an image off the
+    /// clipboard itself (Alt+V in Claude Code on Windows, Ctrl+V in Codex). While set, Alt+V
+    /// pastes attachments instead of reaching the CLI as a plain meta key.
+    /// </summary>
+    public Func<string?>? AttachmentPasteKeys { get; set; }
+
+    /// <summary>
+    /// Pastes the clipboard (Ctrl+V, the menu and the rail button): its text when it has any,
+    /// otherwise the image or files on it as attachments.
+    /// </summary>
     public async Task PasteAsync()
     {
-        var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-        if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+        try
         {
-            // Image (or file) on the clipboard: forward Ctrl+V so the CLI reads the clipboard itself.
-            if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Bitmap) ||
-                content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+            var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
             {
-                await WriteToShellAsync("\x16");
+                await PasteTextAsync(await content.GetTextAsync());
             }
+            else
+            {
+                await PasteAttachmentsAsync(content);
+            }
+        }
+        catch (Exception)
+        {
+            // The clipboard is held by another process, or its content went away mid-read.
+        }
+    }
 
-            return;
+    /// <summary>
+    /// Pastes what is on the clipboard as attachments (Alt+V): copied files as their paths, an
+    /// image through the CLI's own clipboard read. Does nothing when the clipboard holds neither,
+    /// so the CLI is never asked for an image that is not there.
+    /// </summary>
+    public async Task PasteAttachmentsAsync()
+    {
+        try
+        {
+            await PasteAttachmentsAsync(Windows.ApplicationModel.DataTransfer.Clipboard.GetContent());
+        }
+        catch (Exception)
+        {
+            // The clipboard is held by another process, or its content went away mid-read.
+        }
+    }
+
+    private async Task PasteAttachmentsAsync(Windows.ApplicationModel.DataTransfer.DataPackageView content)
+    {
+        if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+        {
+            // Files copied in Explorer: the CLIs attach a pasted path, and cannot read these off the clipboard.
+            var paths = (await content.GetStorageItemsAsync())
+                .Select(item => item.Path)
+                .Where(path => !string.IsNullOrEmpty(path))
+                .Select(path => path.Contains(' ') ? $"\"{path}\"" : path)
+                .ToList();
+            if (paths.Count > 0)
+            {
+                await PasteTextAsync(string.Join(' ', paths) + " ");
+                return;
+            }
         }
 
-        var text = await content.GetTextAsync();
+        if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Bitmap))
+        {
+            // Ctrl+V is what a terminal app expects when no agent CLI named its own keys.
+            await WriteToShellAsync(AttachmentPasteKeys?.Invoke() ?? "\x16");
+        }
+    }
+
+    /// <summary>Types text into the shell as one paste, wrapped in bracketed-paste markers when the app asked for them.</summary>
+    private async Task PasteTextAsync(string text)
+    {
         if (text.Length == 0)
         {
             return;
@@ -1692,9 +1750,18 @@ public sealed partial class TerminalView : UserControl
             return;
         }
 
-        if (ctrl && e.Key == VirtualKey.V)
+        if (ctrl && !alt && e.Key == VirtualKey.V)
         {
             _ = PasteAsync();
+            e.Handled = true;
+            return;
+        }
+
+        // Alt+V in an agent CLI pastes attachments. Codale answers it rather than passing the key
+        // on, so the CLI is only asked to read the clipboard when there is something to attach.
+        if (alt && !ctrl && !shift && e.Key == VirtualKey.V && AttachmentPasteKeys?.Invoke() is not null)
+        {
+            _ = PasteAttachmentsAsync();
             e.Handled = true;
             return;
         }
@@ -1865,7 +1932,9 @@ public sealed partial class TerminalView : UserControl
     {
         if (IsCtrlDown() || IsAltDown())
         {
-            // Control combos are handled in KeyDown as explicit sequences.
+            // Control combos are handled in KeyDown as explicit sequences. An Alt combo is marked
+            // handled so Windows does not ding for a menu shortcut that matches nothing.
+            args.Handled = IsAltDown() && !IsCtrlDown();
             return;
         }
 

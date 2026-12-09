@@ -1,0 +1,433 @@
+using System.Diagnostics;
+using System.Numerics;
+
+using Codale.Agents.Workforce;
+using Codale.App.ViewModels;
+
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Geometry;
+using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+
+using Windows.Foundation;
+using Windows.UI;
+
+
+namespace Codale.App.Views;
+
+/// <summary>
+/// The Multi Agent tab: the team's cards (the manager in the centre, the specialists either side) and the
+/// input box. One card at a time is grown and shows its agent's conversation. Behind the cards a canvas
+/// draws the wires a request travels along (input to manager to specialists and back): a wire glows and
+/// its current flows while its agent works, and a spark runs along it each time a message is handed over.
+/// </summary>
+public sealed partial class MultiAgentTab : UserControl
+{
+    private static readonly Color HumanColor = Color.FromArgb(255, 0x60, 0xA5, 0xFA);
+    private const double SparkMilliseconds = 900;
+
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly List<Spark> _sparks = [];
+    private readonly CanvasStrokeStyle _round = new() { StartCap = CanvasCapStyle.Round, EndCap = CanvasCapStyle.Round, LineJoin = CanvasLineJoin.Round };
+    private readonly CanvasStrokeStyle _current = new() { CustomDashStyle = [1.5f, 7f], DashCap = CanvasCapStyle.Round, LineJoin = CanvasLineJoin.Round };
+    private DispatcherQueueTimer? _timer;
+    private bool _closed;
+
+    /// <summary>A message on its way along a wire; <paramref name="Reverse"/> runs it back towards the manager or the human.</summary>
+    private sealed record Spark(string Wire, bool Reverse, double StartedAt, Color Color);
+
+    public MultiAgentTab()
+    {
+        InitializeComponent();
+        Board.LayoutUpdated += (_, _) => { if (!_closed) Wires.Invalidate(); };
+        ActualThemeChanged += (_, _) => { if (!_closed) Wires.Invalidate(); };
+    }
+
+    /// <summary>The gear was clicked: the window opens Settings on Agents, where each agent's CLI, account, model and effort are set.</summary>
+    public event EventHandler? SettingsRequested;
+
+    public MultiAgentViewModel ViewModel
+    {
+        get => field!;
+        set
+        {
+            field = value;
+            ManagerCard.Agent = value.Agent(WorkforceRole.ManagerId);
+            SeniorCard.Agent = value.Agent("senior");
+            JuniorCard.Agent = value.Agent("junior");
+            DesignerCard.Agent = value.Agent("designer");
+            TesterCard.Agent = value.Agent("tester");
+            DatabaseCard.Agent = value.Agent("database");
+            value.Signal += OnSignal;
+            value.UsageChanged += OnUsageChanged;
+            value.ActivityChanged += OnActivityChanged;
+            Bindings.Update();
+            OnUsageChanged(value, EventArgs.Empty);
+            Grow(ManagerCard, animate: false);
+        }
+    }
+
+    public Visibility Not(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    public void FocusInput() => Input.Focus(FocusState.Programmatic);
+
+    /// <summary>The tab closed for good: the canvas gives its device resources back.</summary>
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        _timer?.Stop();
+        _growTimer?.Stop();
+        ViewModel.Signal -= OnSignal;
+        ViewModel.UsageChanged -= OnUsageChanged;
+        ViewModel.ActivityChanged -= OnActivityChanged;
+        Wires.RemoveFromVisualTree();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e) => Animate();
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _timer?.Stop();
+        _growTimer?.Stop();
+    }
+
+    private void OnAgentSettingsClick(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>Redraws the share bar: one segment per agent that has used tokens, as wide as its share.</summary>
+    private void OnUsageChanged(object? sender, EventArgs e)
+    {
+        if (_closed) return;
+        ShareBar.Children.Clear();
+        ShareBar.ColumnDefinitions.Clear();
+        foreach (var agent in ViewModel.Agents.Where(a => a.Tokens > 0))
+        {
+            ShareBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(agent.Tokens, GridUnitType.Star) });
+            var segment = new Border { Background = agent.Accent, Margin = new Thickness(0, 0, 1, 0) };
+            ToolTipService.SetToolTip(segment, $"{agent.Role.Name}: {MultiAgentViewModel.Compact(agent.Tokens)} tokens, {agent.Turns} {(agent.Turns == 1 ? "turn" : "turns")} today");
+            Grid.SetColumn(segment, ShareBar.ColumnDefinitions.Count - 1);
+            ShareBar.Children.Add(segment);
+        }
+    }
+
+    #region Growing A Card
+
+    private const double Large = 2.4;
+    private const double Tall = 5;
+
+    /// <summary>The grown card: its column is the wide one and, on a side, its row the tall one.</summary>
+    private WorkforceAgentCard _grown = null!;
+
+    /// <summary>The sizes the board is easing towards, and where it is now: three columns, the left side's two rows, the right side's three.</summary>
+    private readonly double[] _targetSizes = [1, Large, 1, 1, 1, 1, 1, 1];
+    private readonly double[] _sizes = [1, Large, 1, 1, 1, 1, 1, 1];
+    private DispatcherQueueTimer? _growTimer;
+
+    private WorkforceAgentCard[] Cards => [ManagerCard, SeniorCard, JuniorCard, DesignerCard, TesterCard, DatabaseCard];
+
+    private void OnCardToggled(object? sender, WorkforceAgentItem agent)
+    {
+        var card = (WorkforceAgentCard)sender!;
+        // Clicking the grown card gives the room back to the manager, whose conversation is the main one.
+        Grow(ReferenceEquals(card, _grown) ? ManagerCard : card, animate: true);
+    }
+
+    private void Grow(WorkforceAgentCard card, bool animate)
+    {
+        if (ReferenceEquals(card, _grown)) return;
+        _grown = card;
+        foreach (var each in Cards) each.IsExpanded = ReferenceEquals(each, card);
+
+        var left = ReferenceEquals(card, SeniorCard) || ReferenceEquals(card, JuniorCard);
+        var right = ReferenceEquals(card, DesignerCard) || ReferenceEquals(card, TesterCard) || ReferenceEquals(card, DatabaseCard);
+        _targetSizes[0] = left ? Large : 1;
+        _targetSizes[1] = left || right ? 1 : Large;
+        _targetSizes[2] = right ? Large : 1;
+        _targetSizes[3] = ReferenceEquals(card, SeniorCard) ? Tall : 1;
+        _targetSizes[4] = ReferenceEquals(card, JuniorCard) ? Tall : 1;
+        _targetSizes[5] = ReferenceEquals(card, DesignerCard) ? Tall : 1;
+        _targetSizes[6] = ReferenceEquals(card, TesterCard) ? Tall : 1;
+        _targetSizes[7] = ReferenceEquals(card, DatabaseCard) ? Tall : 1;
+
+        if (!animate || !IsLoaded)
+        {
+            _targetSizes.CopyTo(_sizes, 0);
+            ApplySizes();
+            return;
+        }
+
+        if (_growTimer is null)
+        {
+            _growTimer = DispatcherQueue.CreateTimer();
+            _growTimer.Interval = TimeSpan.FromMilliseconds(16);
+            _growTimer.Tick += (_, _) =>
+            {
+                if (_closed) return;
+                var settled = true;
+                for (var i = 0; i < _sizes.Length; i++)
+                {
+                    // Ease out: a quarter of what is left each frame, then snap.
+                    var rest = _targetSizes[i] - _sizes[i];
+                    if (Math.Abs(rest) < 0.01) _sizes[i] = _targetSizes[i];
+                    else
+                    {
+                        _sizes[i] += rest * 0.26;
+                        settled = false;
+                    }
+                }
+
+                ApplySizes();
+                if (settled) _growTimer?.Stop();
+            };
+        }
+
+        _growTimer.Start();
+    }
+
+    private void ApplySizes()
+    {
+        static GridLength Star(double size) => new(size, GridUnitType.Star);
+        LeftColumn.Width = Star(_sizes[0]);
+        CentreColumn.Width = Star(_sizes[1]);
+        RightColumn.Width = Star(_sizes[2]);
+        LeftSide.RowDefinitions[0].Height = Star(_sizes[3]);
+        LeftSide.RowDefinitions[1].Height = Star(_sizes[4]);
+        RightSide.RowDefinitions[0].Height = Star(_sizes[5]);
+        RightSide.RowDefinitions[1].Height = Star(_sizes[6]);
+        RightSide.RowDefinitions[2].Height = Star(_sizes[7]);
+    }
+
+    #endregion
+
+    #region Wires
+
+    private void OnSignal(string from, string to)
+    {
+        // Every wire has the manager at one end; a spark towards the manager or the human runs it backwards.
+        var human = from == MultiAgentViewModel.HumanId || to == MultiAgentViewModel.HumanId;
+        var other = from == WorkforceRole.ManagerId ? to : from;
+        var reverse = human ? from == WorkforceRole.ManagerId : to == WorkforceRole.ManagerId;
+        var color = human ? (reverse ? ViewModel.Agent(WorkforceRole.ManagerId).AccentColor : HumanColor) : ViewModel.Agent(other).AccentColor;
+        _sparks.Add(new(human ? MultiAgentViewModel.HumanId : other, reverse, _clock.Elapsed.TotalMilliseconds, color));
+        Animate();
+    }
+
+    private void OnActivityChanged(object? sender, EventArgs e) => Animate();
+
+    private bool NeedsFrames => _sparks.Count > 0 || ViewModel.IsBusy;
+
+    /// <summary>Frames are drawn only while a wire is live; an idle board costs nothing.</summary>
+    private void Animate()
+    {
+        if (_closed || !IsLoaded) return;
+        Wires.Invalidate();
+        if (!NeedsFrames) return;
+        if (_timer is null)
+        {
+            _timer = DispatcherQueue.CreateTimer();
+            _timer.Interval = TimeSpan.FromMilliseconds(16);
+            _timer.Tick += (_, _) =>
+            {
+                if (_closed) return;
+                Wires.Invalidate();
+                if (!NeedsFrames) _timer?.Stop();
+            };
+        }
+        _timer.Start();
+    }
+
+    private Rect Bounds(FrameworkElement element)
+    {
+        var origin = element.TransformToVisual(Wires).TransformPoint(new Point(0, 0));
+        return new Rect(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
+    }
+
+    private void OnWiresDraw(CanvasControl sender, CanvasDrawEventArgs args)
+    {
+        if (_closed || ManagerCard.ActualWidth == 0) return;
+        var session = args.DrawingSession;
+        var now = _clock.Elapsed.TotalMilliseconds;
+        _sparks.RemoveAll(spark => now - spark.StartedAt > SparkMilliseconds);
+
+        var dark = ActualTheme != ElementTheme.Light;
+        var idle = dark ? Color.FromArgb(0x38, 255, 255, 255) : Color.FromArgb(0x38, 0, 0, 0);
+        var glint = dark ? Color.FromArgb(0xE6, 255, 255, 255) : Color.FromArgb(0xF0, 255, 255, 255);
+        var manager = Bounds(ManagerCard);
+        var managerItem = ViewModel.Agent(WorkforceRole.ManagerId);
+
+        // The human's wire: straight up from the input box into the manager.
+        var input = Bounds(InputBox);
+        var centre = (float)(manager.X + manager.Width / 2);
+        DrawWire(sender, session, MultiAgentViewModel.HumanId, [new(centre, (float)input.Y), new(centre, (float)manager.Bottom)],
+            ViewModel.IsBusy, managerItem.AccentColor, idle, glint, now);
+
+        // One wire per specialist, out of the manager's side and into the card's. They leave the manager in the
+        // same order the cards are stacked, so no two wires cross.
+        Side([SeniorCard, JuniorCard], left: true);
+        Side([DesignerCard, TesterCard, DatabaseCard], left: false);
+
+        void Side(WorkforceAgentCard[] cards, bool left)
+        {
+            for (var i = 0; i < cards.Length; i++)
+            {
+                var card = Bounds(cards[i]);
+                var from = new Vector2((float)(left ? manager.X : manager.Right), (float)(manager.Y + manager.Height * (i + 1) / (cards.Length + 1)));
+                var to = new Vector2((float)(left ? card.Right : card.X), (float)(card.Y + card.Height / 2));
+                var agent = cards[i].Agent;
+                DrawWire(sender, session, agent.Role.Id, Curve(from, to), agent.IsWorking, agent.AccentColor, idle, glint, now);
+            }
+        }
+    }
+
+    /// <summary>A wire that leaves and arrives level and bends in between.</summary>
+    private static List<Vector2> Curve(Vector2 from, Vector2 to)
+    {
+        var reach = (to.X - from.X) * 0.5f;
+        var first = new Vector2(from.X + reach, from.Y);
+        var second = new Vector2(to.X - reach, to.Y);
+        var points = new List<Vector2>(25);
+        for (var step = 0; step <= 24; step++)
+        {
+            var t = step / 24f;
+            var u = 1 - t;
+            points.Add(u * u * u * from + 3 * u * u * t * first + 3 * u * t * t * second + t * t * t * to);
+        }
+
+        return points;
+    }
+
+    private void DrawWire(CanvasControl canvas, CanvasDrawingSession session, string id, List<Vector2> points, bool live, Color accent, Color idle, Color glint, double now)
+    {
+        using var builder = new CanvasPathBuilder(canvas);
+        builder.BeginFigure(points[0]);
+        for (var i = 1; i < points.Count; i++) builder.AddLine(points[i]);
+        builder.EndFigure(CanvasFigureLoop.Open);
+        using var path = CanvasGeometry.CreatePath(builder);
+
+        if (live)
+        {
+            // A soft halo, the wire itself, then the current: bright dashes flowing away from the manager's side.
+            session.DrawGeometry(path, Color.FromArgb(0x26, accent.R, accent.G, accent.B), 9, _round);
+            session.DrawGeometry(path, Color.FromArgb(0x4D, accent.R, accent.G, accent.B), 4.5f, _round);
+            session.DrawGeometry(path, accent, 1.8f, _round);
+            _current.DashOffset = -(float)(now / 28 % 8.5);
+            session.DrawGeometry(path, glint, 1.8f, _current);
+        }
+        else
+        {
+            session.DrawGeometry(path, idle, 1.4f, _round);
+        }
+
+        // The terminals where the wire meets its cards.
+        session.FillCircle(points[0], 3, live ? accent : idle);
+        session.FillCircle(points[^1], 3, live ? accent : idle);
+
+        foreach (var spark in _sparks)
+        {
+            if (spark.Wire != id) continue;
+            var progress = (float)Math.Clamp((now - spark.StartedAt) / SparkMilliseconds, 0, 1);
+            // Ease in and out, so the spark leaves and arrives gently.
+            progress = progress * progress * (3 - 2 * progress);
+            for (var tail = 5; tail >= 0; tail--)
+            {
+                var at = progress - tail * 0.022f;
+                if (at < 0) continue;
+                var point = PointAt(points, spark.Reverse ? 1 - at : at);
+                var fade = 1 - tail / 6f;
+                session.FillCircle(point, 9 * fade, Color.FromArgb((byte)(0x30 * fade), spark.Color.R, spark.Color.G, spark.Color.B));
+                session.FillCircle(point, 4.5f * fade, Color.FromArgb((byte)(0xC0 * fade), spark.Color.R, spark.Color.G, spark.Color.B));
+                if (tail == 0) session.FillCircle(point, 2.2f, Color.FromArgb(255, 255, 255, 255));
+            }
+        }
+    }
+
+    /// <summary>The point a fraction of the way along a polyline, by length.</summary>
+    private static Vector2 PointAt(List<Vector2> points, float fraction)
+    {
+        var total = 0f;
+        for (var i = 1; i < points.Count; i++) total += Vector2.Distance(points[i - 1], points[i]);
+        var target = total * Math.Clamp(fraction, 0, 1);
+        for (var i = 1; i < points.Count; i++)
+        {
+            var length = Vector2.Distance(points[i - 1], points[i]);
+            if (target <= length && length > 0) return Vector2.Lerp(points[i - 1], points[i], target / length);
+            target -= length;
+        }
+        return points[^1];
+    }
+
+    #endregion
+
+    #region Input
+
+    private void OnEnterAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        _ = SendAsync();
+    }
+
+    /// <summary>The whole card types: a click anywhere on it lands in the text.</summary>
+    private void OnComposerTapped(object sender, TappedRoutedEventArgs e)
+    {
+        for (var element = e.OriginalSource as DependencyObject; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+        {
+            if (element is Button) return;
+        }
+
+        FocusInput();
+    }
+
+    /// <summary>The card, not the text box, shows focus: its border takes the accent colour.</summary>
+    private void OnInputFocusChanged(object sender, RoutedEventArgs e) =>
+        InputBox.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
+            Input.FocusState != FocusState.Unfocused ? "AccentFillColorDefaultBrush" : "ShellInputStrokeBrush"];
+
+    private void OnSendClick(object sender, RoutedEventArgs e) => _ = SendAsync();
+
+    private async Task SendAsync()
+    {
+        if (ViewModel.Draft.Trim().Length == 0 || ViewModel.IsBusy) return;
+        try
+        {
+            // What you say and what the manager answers is the manager's conversation: it takes the room.
+            Grow(ManagerCard, animate: true);
+            await ViewModel.SendAsync();
+        }
+        catch (Exception e)
+        {
+            // The orchestrator reports its own failures; anything else is said too, and never takes the tab down.
+            ViewModel.ReportError("The job could not start: " + e.Message + "\n\n```\n" + e.StackTrace + "\n```");
+        }
+    }
+
+    private async void OnStopClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ViewModel.StopAsync();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async void OnStartOverClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ViewModel.StartOverAsync();
+            _sparks.Clear();
+            Wires.Invalidate();
+            Grow(ManagerCard, animate: true);
+            FocusInput();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    #endregion
+}
