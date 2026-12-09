@@ -258,6 +258,7 @@
                     IsSpellCheckEnabled="False"
                     KeyboardAcceleratorPlacementMode="Hidden"
                     LostFocus="OnInputFocusChanged"
+                    Paste="OnInputPaste"
                     PlaceholderText="Tell the manager what you want done, now or later. You can keep writing while the team works."
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                     Style="{StaticResource ComposerTextBox}"

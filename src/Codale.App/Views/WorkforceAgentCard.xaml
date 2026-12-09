@@ -120,6 +120,7 @@
         BorderBrush="{x:Bind Agent.BorderBrush, Mode=OneWay}"
         BorderThickness="1"
         CornerRadius="10"
+        SizeChanged="OnSizeChanged"
         PointerCanceled="OnPointerLeft"
         PointerEntered="OnPointerEntered"
         PointerExited="OnPointerLeft"
@@ -139,95 +140,135 @@
                 IsHitTestVisible="False"
                 Opacity="0" />
 
-            <!--  Who it is and what it is doing. Clicking here grows the card, or shrinks it again.  -->
-            <StackPanel
+            <!--
+                Who it is, what it is doing, and what it has used. Clicking here grows the card, or shrinks it again.
+                A narrow card stacks the three; a wide one (the manager's) lays them side by side in one row,
+                so the middle of the card is not left empty. OnSizeChanged moves the pieces.
+            -->
+            <Grid
                 x:Name="Header"
-                Padding="12,12,12,10"
-                Spacing="8"
+                Padding="12,10,12,10"
+                ColumnSpacing="10"
+                RowSpacing="7"
                 ToolTipService.ToolTip="{x:Bind Agent.ConfigTip, Mode=OneWay}">
-                <Grid ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Border
-                        Width="34"
-                        Height="34"
-                        VerticalAlignment="Top"
-                        Background="{x:Bind Agent.AccentTint}"
-                        CornerRadius="17">
-                        <FontIcon
-                            views:Pulse.IsActive="{x:Bind Agent.IsWorking, Mode=OneWay}"
-                            FontSize="16"
-                            Foreground="{x:Bind Agent.Accent}"
-                            Glyph="{x:Bind Agent.Role.Glyph}" />
-                    </Border>
-                    <StackPanel Grid.Column="1" Spacing="1">
-                        <TextBlock
-                            FontSize="13.5"
-                            FontWeight="SemiBold"
-                            Text="{x:Bind Agent.Role.Name}"
-                            TextTrimming="CharacterEllipsis" />
-                        <TextBlock
-                            FontSize="11.5"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="{x:Bind Agent.Role.Title}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <FontIcon
-                        x:Name="GrowHint"
-                        Grid.Column="2"
-                        Margin="0,3,0,0"
-                        VerticalAlignment="Top"
-                        FontSize="11"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Glyph="&#xE740;"
-                        Opacity="0" />
-                </Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="IdentityColumn" Width="*" />
+                    <ColumnDefinition x:Name="ActivityColumn" Width="0" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-                <Grid ColumnSpacing="7">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Ellipse
-                        Width="8"
-                        Height="8"
-                        VerticalAlignment="Center"
-                        Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
+                <Border
+                    Width="34"
+                    Height="34"
+                    VerticalAlignment="Center"
+                    Background="{x:Bind Agent.AccentTint}"
+                    CornerRadius="17">
+                    <FontIcon
+                        views:Pulse.IsActive="{x:Bind Agent.IsWorking, Mode=OneWay}"
+                        FontSize="16"
+                        Foreground="{x:Bind Agent.Accent}"
+                        Glyph="{x:Bind Agent.Role.Glyph}" />
+                </Border>
+
+                <StackPanel
+                    x:Name="Identity"
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    Spacing="1">
                     <TextBlock
-                        Grid.Column="1"
-                        FontSize="12"
-                        MaxLines="1"
-                        Text="{x:Bind Agent.StatusText, Mode=OneWay}"
+                        FontSize="13.5"
+                        FontWeight="SemiBold"
+                        Text="{x:Bind Agent.Role.Name}"
                         TextTrimming="CharacterEllipsis" />
-                    <StackPanel
-                        Grid.Column="2"
-                        VerticalAlignment="Center"
-                        Opacity="0.8"
-                        Orientation="Horizontal"
-                        Spacing="4"
-                        ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
-                        <FontIcon
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Glyph="&#xE82D;" />
+                    <TextBlock
+                        FontSize="11.5"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{x:Bind Agent.Role.Title}"
+                        TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <!--  What it is doing: its state, and the task it has, or last had (small card only).  -->
+                <Border
+                    x:Name="Activity"
+                    Grid.Row="1"
+                    Grid.ColumnSpan="5"
+                    VerticalAlignment="Center"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="0">
+                    <StackPanel Spacing="4">
+                        <Grid ColumnSpacing="7">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Ellipse
+                                Width="8"
+                                Height="8"
+                                VerticalAlignment="Center"
+                                Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
+                            <TextBlock
+                                Grid.Column="1"
+                                FontSize="12"
+                                MaxLines="1"
+                                Text="{x:Bind Agent.StatusText, Mode=OneWay}"
+                                TextTrimming="CharacterEllipsis" />
+                            <StackPanel
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                Opacity="0.8"
+                                Orientation="Horizontal"
+                                Spacing="4"
+                                ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
+                                <FontIcon
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Glyph="&#xE82D;" />
+                                <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
+                            </StackPanel>
+                        </Grid>
                         <TextBlock
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
+                            x:Name="TaskLine"
+                            Margin="15,0,0,0"
+                            FontSize="11.5"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            IsHitTestVisible="False"
+                            MaxLines="2"
+                            Text="{x:Bind Agent.TaskText, Mode=OneWay}"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
                     </StackPanel>
-                </Grid>
+                </Border>
 
                 <!--  Today's usage, and how much of its account's plan is left (shared by every agent on that account).  -->
-                <Grid ColumnSpacing="8">
+                <Grid
+                    x:Name="Usage"
+                    Grid.Row="2"
+                    Grid.ColumnSpan="5"
+                    VerticalAlignment="Center"
+                    ColumnSpacing="8"
+                    RowSpacing="5">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <StackPanel
+                        x:Name="Tokens"
                         VerticalAlignment="Center"
                         Orientation="Horizontal"
                         Spacing="5"
@@ -244,6 +285,7 @@
                             TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <StackPanel
+                        x:Name="Quota"
                         Grid.Column="1"
                         VerticalAlignment="Center"
                         Orientation="Horizontal"
@@ -262,19 +304,17 @@
                             Text="{x:Bind Agent.Quota.Summary, Mode=OneWay, FallbackValue=''}" />
                     </StackPanel>
                 </Grid>
-            </StackPanel>
 
-            <!--  Small: the task it has, or last had.  -->
-            <TextBlock
-                x:Name="TaskLine"
-                Grid.Row="1"
-                Margin="12,0,12,10"
-                FontSize="11.5"
-                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                IsHitTestVisible="False"
-                Text="{x:Bind Agent.TaskText, Mode=OneWay}"
-                TextTrimming="CharacterEllipsis"
-                TextWrapping="Wrap" />
+                <FontIcon
+                    x:Name="GrowHint"
+                    Grid.Column="4"
+                    Margin="0,3,0,0"
+                    VerticalAlignment="Top"
+                    FontSize="11"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Glyph="&#xE740;"
+                    Opacity="0" />
+            </Grid>
 
             <!--  Grown: its conversation.  -->
             <Grid

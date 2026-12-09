@@ -15,6 +15,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Storage.Pickers;
 using Windows.UI;
@@ -407,6 +408,105 @@ public sealed partial class MultiAgentTab : UserControl
         {
             ViewModel.TryAddAttachment(file.Path);
         }
+    }
+
+    /// <summary>
+    /// Every paste route (Ctrl+V, Shift+Insert, the context menu) lands here, as in the chat's composer: copied files
+    /// and images become attachment chips, long text is attached as a file, short text pastes natively. The decision
+    /// is made synchronously (Handled set after an await is too late), and the clipboard is read through Win32 here:
+    /// WinUI's Clipboard.GetContent inside the Paste event has an intermittent native crash.
+    /// </summary>
+    private void OnInputPaste(object sender, TextControlPasteEventArgs e)
+    {
+        if (!Input.IsEnabled) { e.Handled = true; return; }
+
+        var files = ClipboardReader.ContainsFiles;
+        var text = ClipboardReader.ContainsText;
+        var image = ClipboardReader.ContainsBitmap;
+        if (!files && text)
+        {
+            // Short text pastes natively; only text too long for the box is taken over.
+            if (ClipboardReader.TryGetText(out var pasted) && pasted.Length > ClipboardAttachments.MaxInlinePasteChars)
+            {
+                e.Handled = true;
+                _ = DispatcherQueue.TryEnqueue(() => _ = AttachTextAsync(pasted));
+            }
+            return;
+        }
+
+        if (!files && !image) return;
+
+        e.Handled = true;
+        // Leave the native paste event before calling even the WinRT clipboard API.
+        _ = DispatcherQueue.TryEnqueue(() => _ = PasteSpecialAsync());
+    }
+
+    private async Task AttachTextAsync(string text)
+    {
+        try
+        {
+            ViewModel.TryAddAttachment(await ClipboardAttachments.SaveTextAsync(text));
+        }
+        catch (IOException ex)
+        {
+            ViewModel.AttachmentNotice = "Couldn't attach the pasted text: " + ex.Message;
+        }
+    }
+
+    private async Task PasteSpecialAsync()
+    {
+        DataPackageView content;
+        bool files, image;
+        try
+        {
+            content = Clipboard.GetContent();
+            files = content.Contains(StandardDataFormats.StorageItems);
+            image = !files && content.Contains(StandardDataFormats.Bitmap);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            return;
+        }
+
+        if (files) await PasteFilesAsync(content);
+        else if (image) await PasteImageAsync(content);
+    }
+
+    /// <summary>Attachable files become chips; anything else (a folder, an unsupported file) goes in as its path.</summary>
+    private async Task PasteFilesAsync(DataPackageView content)
+    {
+        IReadOnlyList<Windows.Storage.IStorageItem> items;
+        try
+        {
+            items = await content.GetStorageItemsAsync();
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            return;
+        }
+
+        var paths = new List<string>();
+        foreach (var item in items)
+        {
+            if (item is Windows.Storage.IStorageFile file && TurnAttachment.KindOf(file.Path) is not null) ViewModel.TryAddAttachment(file.Path);
+            else paths.Add(item.Path.Contains(' ') ? "\"" + item.Path + "\"" : item.Path);
+        }
+
+        if (paths.Count > 0) InsertAtCaret(string.Join(" ", paths));
+    }
+
+    private async Task PasteImageAsync(DataPackageView content)
+    {
+        if (await ClipboardAttachments.SaveImageAsync(content) is { } path) ViewModel.TryAddAttachment(path);
+        else ViewModel.AttachmentNotice = "Couldn't read the image from the clipboard - it may be in use by another app. Try pasting again.";
+    }
+
+    private void InsertAtCaret(string text)
+    {
+        var start = Input.SelectionStart;
+        var current = Input.Text;
+        Input.Text = current[..start] + text + current[(start + Input.SelectionLength)..];
+        Input.SelectionStart = start + text.Length;
     }
 
     /// <summary>A click on a chip previews the file, as a chat's attachment pill does.</summary>

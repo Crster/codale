@@ -41,12 +41,13 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
     /// <summary>
     /// Runs one turn to its end. A cancelled turn stops the CLI and throws. <paramref name="mayWrite"/> lets a read-only
-    /// role change files for this turn only.
+    /// role change files for this turn only. <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
     /// </summary>
-    public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false)
+    public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false,
+        string? effortOverride = null)
     {
         _mayWrite = mayWrite && !Role.IsManager;
-        var effort = Role.EffortFor(_mayWrite);
+        var effort = effortOverride ?? Role.EffortFor(_mayWrite);
         for (var attempt = 0; ; attempt++)
         {
             var resumed = false;
@@ -209,6 +210,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
         var command = approval.Input.ValueKind == JsonValueKind.Object && approval.Input.TryGetProperty("command", out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
+        // Source control, packages, databases, deployment and other risky work belong to DevOps alone.
+        if (Role.Id != WorkforceRole.DevOpsId && !Role.IsManager && WorkforceDevOpsWork.IsDevOpsCommand(command))
+            return ApprovalDecision.Deny(WorkforceDevOpsWork.Refusal);
         var readOnly = Role.ReadOnly && !_mayWrite;
         var plan = ApprovalPolicy.Decide(readOnly ? ApprovalPolicy.AskMode : ApprovalPolicy.AutomaticMode, name, command, approval.Input, _cwd, _roots);
         return plan.Verdict switch
