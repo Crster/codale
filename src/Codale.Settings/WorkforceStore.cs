@@ -19,7 +19,7 @@ namespace Codale.Settings;
 /// (every line said, stored one record per line, and the CLI conversation each agent continues).</item>
 /// </list>
 /// </summary>
-public sealed partial class WorkforceStore : IWorkforceMemory
+public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedule
 {
     private const int MaxText = 2000;
     private const int MaxNotesPerAgent = 200;
@@ -129,7 +129,10 @@ public sealed partial class WorkforceStore : IWorkforceMemory
     {
         try
         {
-            return _database.GetSetting(ConfigKey) is { Length: > 0 } json ? JsonSerializer.Deserialize<WorkforceAgentConfig[]>(json) ?? [] : [];
+            var config = _database.GetSetting(ConfigKey) is { Length: > 0 } json ? JsonSerializer.Deserialize<WorkforceAgentConfig[]>(json) ?? [] : [];
+            // The Database Manager became DevOps: its saved CLI, account and model carry over.
+            return [.. config.Select(c => c.AgentId == WorkforceRole.LegacyDatabaseId && !config.Any(o => o.AgentId == WorkforceRole.DevOpsId)
+                ? c with { AgentId = WorkforceRole.DevOpsId } : c)];
         }
         catch (JsonException)
         {
@@ -213,6 +216,28 @@ public sealed partial class WorkforceStore : IWorkforceMemory
 
     public void SaveQuotas(IEnumerable<WorkforceQuotaReading> quotas) =>
         _database.SetSetting(QuotaKey, JsonSerializer.Serialize(quotas.ToArray()));
+
+    #endregion
+
+    #region Schedule
+
+    /// <summary>The project's scheduled tasks, kept in its workspace database so they outlive the tab and Codale.</summary>
+    public IReadOnlyList<WorkforceScheduledTask> LoadSchedule(string projectPath) =>
+        UseWorkspace(projectPath, db => db.Record<WorkforceScheduledTask>().Find().Select(row => row.Value).ToArray());
+
+    public void SaveScheduled(string projectPath, WorkforceScheduledTask task) =>
+        UseWorkspace(projectPath, db =>
+        {
+            db.Record<WorkforceScheduledTask>().Key(task.Id).Value(task);
+            return true;
+        });
+
+    public void DeleteScheduled(string projectPath, string id) =>
+        UseWorkspace(projectPath, db =>
+        {
+            db.WriteBatch(batch => batch.Delete<WorkforceScheduledTask>(id));
+            return true;
+        });
 
     #endregion
 

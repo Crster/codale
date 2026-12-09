@@ -40,17 +40,36 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             "You are the team's Tester. Verify the work: run the existing tests and builds, write missing tests, try edge cases and failure paths, " +
             "and review the change for security problems (injection, auth, secrets, unsafe input handling, dependency risks). " +
             "Report every failure with the exact command and output, and suggest further tests worth adding. Fix only test code; report product bugs for the Junior Developer."),
-        new("database", "Database Manager", "Data, schema and secrets",
-            "Queries data, explains tables and handles connection secrets.", "\uEDA2", Writes: false, ReadOnly: false,
-            "You are the team's Database Manager. Find the project's connection details yourself in its .env and configuration files, inspect schemas, " +
-            "run queries and return results as compact tables. You are trusted with secrets: use them to connect, but never print passwords, tokens or full " +
-            "connection strings in your report. Run read-only queries unless the brief explicitly asks for a change, and never drop or truncate data without that instruction."),
+        new(DevOpsId, "DevOps", "Source control, databases, servers and deployment",
+            "Handles source control (git branches, commits, merges, tags, pull requests, releases), databases, servers, infrastructure, CI/CD, " +
+            "containers and deployment tasks, and the secrets they need.", "\uE753", Writes: true, ReadOnly: false,
+            "You are the team's DevOps engineer: you own everything between the code and where it runs. " +
+            "Source control: check status, diffs and history; create and switch branches, stage and commit with clear messages, merge or rebase and " +
+            "resolve conflicts, tag releases, push, and open or update pull requests when the brief asks. Follow the repository's own branch and commit " +
+            "conventions, never rewrite published history or force-push without explicit instruction, and never commit secrets or build output. " +
+            "Databases: find the project's connection details yourself in its .env and configuration files, inspect schemas, run queries and return results " +
+            "as compact tables, and write migrations when asked. Servers and infrastructure: inspect and configure environments, services, containers " +
+            "(Dockerfiles, compose files), infrastructure as code, reverse proxies, logs and monitoring. Deployment: build and version release artifacts, " +
+            "write and fix CI/CD pipelines and deploy scripts, run deployments when the brief asks for it, verify the result (health checks, logs) and " +
+            "say how to roll back. " +
+            "You are trusted with secrets: use them to connect, but never print passwords, tokens, keys or full connection strings in your report, and never " +
+            "commit them. Stay read-only unless the brief explicitly asks for a change; never drop or truncate data, delete resources, restart production " +
+            "services or deploy to production without that explicit instruction. Report exactly what you ran and what changed, with the commands' output."),
     ];
+
+    /// <summary>The DevOps engineer's id. It was the Database Manager ("database") before; that id still finds it.</summary>
+    public const string DevOpsId = "devops";
+
+    public const string LegacyDatabaseId = "database";
 
     public static IReadOnlyList<WorkforceRole> All { get; } = [Manager, .. Specialists];
 
-    public static WorkforceRole? Find(string? id) =>
-        All.FirstOrDefault(role => string.Equals(role.Id, id?.Trim(), StringComparison.OrdinalIgnoreCase));
+    public static WorkforceRole? Find(string? id)
+    {
+        id = id?.Trim();
+        if (string.Equals(id, LegacyDatabaseId, StringComparison.OrdinalIgnoreCase)) id = DevOpsId;
+        return All.FirstOrDefault(role => string.Equals(role.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 /// <summary>Which CLI, account or endpoint, model and effort one team member runs with. Saved globally.</summary>
