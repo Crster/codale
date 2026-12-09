@@ -299,7 +299,65 @@ public sealed partial class WorkforceQuota(string key, string label) : Observabl
     [NotifyPropertyChangedFor(nameof(Summary))]
     [NotifyPropertyChangedFor(nameof(Worst))]
     [NotifyPropertyChangedFor(nameof(Tip))]
+    [NotifyPropertyChangedFor(nameof(FiveHour))]
+    [NotifyPropertyChangedFor(nameof(HasFiveHour))]
+    [NotifyPropertyChangedFor(nameof(LongWindow))]
+    [NotifyPropertyChangedFor(nameof(HasLongWindow))]
+    [NotifyPropertyChangedFor(nameof(LongCaption))]
+    [NotifyPropertyChangedFor(nameof(WorstText))]
+    [NotifyPropertyChangedFor(nameof(FiveHourText))]
+    [NotifyPropertyChangedFor(nameof(LongText))]
+    [NotifyPropertyChangedFor(nameof(LongTitle))]
+    [NotifyPropertyChangedFor(nameof(FiveHourReset))]
+    [NotifyPropertyChangedFor(nameof(LongReset))]
     public partial RateLimitSnapshot Limits { get; set; }
+
+    /// <summary>The 5-hour window, 0 to 100, for its ring.</summary>
+    public double FiveHour => Math.Clamp((Limits.FiveHourUtilization ?? 0) * 100, 0, 100);
+
+    public bool HasFiveHour => Limits.FiveHourUtilization is not null;
+
+    /// <summary>The weekly (or monthly) window, 0 to 100, for its ring.</summary>
+    public double LongWindow => Math.Clamp((Limits.SevenDayUtilization ?? 0) * 100, 0, 100);
+
+    public bool HasLongWindow => Limits.SevenDayUtilization is not null;
+
+    public string LongCaption => LongName;
+
+    /// <summary>The CLI the account belongs to, for the board's compact label: "Claude" or "Codex".</summary>
+    public string CliName => Key.StartsWith("codex|", StringComparison.Ordinal) ? "Codex" : "Claude";
+
+    /// <summary>The account without its CLI prefix.</summary>
+    public string Account => Label.IndexOf(": ", StringComparison.Ordinal) is >= 0 and var at ? Label[(at + 2)..] : Label;
+
+    public string WorstText => $"{Worst:0}";
+
+    public string FiveHourText => $"{FiveHour:0}%";
+
+    public string LongText => $"{LongWindow:0}%";
+
+    public string LongTitle => LongName == "month" ? "Monthly limit" : "Weekly limit";
+
+    public string FiveHourReset => Countdown(Limits.FiveHourResetsAt);
+
+    public string LongReset => Countdown(Limits.SevenDayResetsAt);
+
+    /// <summary>The countdowns are read when the details open, so they are current then.</summary>
+    public void RefreshCountdowns()
+    {
+        OnPropertyChanged(nameof(FiveHourReset));
+        OnPropertyChanged(nameof(LongReset));
+    }
+
+    private static string Countdown(DateTimeOffset? at)
+    {
+        var remaining = (at ?? DateTimeOffset.MinValue) - DateTimeOffset.Now;
+        if (remaining <= TimeSpan.Zero) return "";
+        var text = remaining.TotalDays >= 1 ? $"{(int)remaining.TotalDays} d {remaining.Hours} hr"
+            : remaining.TotalHours >= 1 ? $"{(int)remaining.TotalHours} hr {remaining.Minutes} min"
+            : $"{Math.Max(1, remaining.Minutes)} min";
+        return "Resets in " + text;
+    }
 
     /// <summary>The window closest to running out, 0 to 100.</summary>
     public double Worst => Math.Clamp((Limits.WorstUtilization ?? 0) * 100, 0, 100);

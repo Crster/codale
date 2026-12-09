@@ -61,8 +61,8 @@ public sealed partial class WorkforceAgentCard : UserControl
         }
     }
 
-    /// <summary>At least this wide, the header lays who / what / usage side by side instead of stacking them.</summary>
-    private const double WideWidth = 520;
+    /// <summary>At least this wide, a grown card lays its activity into the first row instead of under it.</summary>
+    private const double WideWidth = 560;
 
     private bool? _wide;
 
@@ -75,35 +75,26 @@ public sealed partial class WorkforceAgentCard : UserControl
     private void UpdateTaskLine() =>
         TaskLine.Visibility = !IsExpanded && !string.IsNullOrWhiteSpace(Agent?.TaskText) ? Visibility.Visible : Visibility.Collapsed;
 
-    private void OnSizeChanged(object sender, SizeChangedEventArgs e)
+    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Arrange(e.NewSize.Width);
+
+    private void Arrange(double width)
     {
-        var wide = e.NewSize.Width >= WideWidth;
+        var wide = IsExpanded && width >= WideWidth;
         if (wide == _wide) return;
         _wide = wide;
 
-        // Wide: avatar · identity | activity | usage · hint, all in the first row.
-        // Narrow: avatar · identity · hint, then activity, then usage, each across the card.
+        // Wide: avatar · identity | activity | tokens · rings · hint, all in one row.
+        // Otherwise: avatar · identity · rings · hint, and the activity across the card under them.
         IdentityColumn.Width = wide ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         ActivityColumn.Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        Header.RowSpacing = wide ? 0 : 7;
+        Header.RowSpacing = wide ? 0 : 8;
 
-        Place(Activity, row: wide ? 0 : 1, column: wide ? 2 : 0, span: wide ? 1 : 5);
+        Grid.SetRow(Activity, wide ? 0 : 1);
+        Grid.SetColumn(Activity, wide ? 2 : 0);
+        Grid.SetColumnSpan(Activity, wide ? 1 : 6);
         Activity.BorderThickness = wide ? new Thickness(1, 0, 0, 0) : new Thickness(0);
         Activity.Padding = wide ? new Thickness(14, 2, 8, 2) : new Thickness(0);
         Activity.Margin = wide ? new Thickness(6, 0, 0, 0) : new Thickness(0);
-
-        Place(Usage, row: wide ? 0 : 2, column: wide ? 3 : 0, span: wide ? 1 : 5);
-        Usage.ColumnSpacing = wide ? 0 : 8;
-        Place(Quota, row: wide ? 1 : 0, column: wide ? 0 : 1, span: 1);
-        Tokens.HorizontalAlignment = wide ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        Quota.HorizontalAlignment = wide ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
-    }
-
-    private static void Place(FrameworkElement element, int row, int column, int span)
-    {
-        Grid.SetRow(element, row);
-        Grid.SetColumn(element, column);
-        Grid.SetColumnSpan(element, span);
     }
 
     /// <summary>Grown: the conversation shows in place of the one-line task.</summary>
@@ -118,7 +109,12 @@ public sealed partial class WorkforceAgentCard : UserControl
             // Closed, it lets go of any earlier lines that were read back: they are still in the database.
             if (!value) Agent?.TrimToRecent();
             Talk.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            // Small, the card is as tall as what it says, not as its slot on the board; grown, it fills the slot.
+            VerticalAlignment = value ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+            Tokens.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
             UpdateTaskLine();
+            _wide = null;
+            Arrange(ActualWidth);
             if (value) Wash.Opacity = 0;
             GrowHint.Glyph = ((char)(value ? 0xE73F : 0xE740)).ToString();
         }

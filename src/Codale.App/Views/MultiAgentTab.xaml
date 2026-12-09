@@ -16,12 +16,12 @@
     Unloaded="OnUnloaded">
 
     <UserControl.Resources>
-        <views:AttachmentGlyphConverter x:Key="AttachmentGlyph" />
+        <views:UsageToBrushConverter x:Key="UsageToBrush" />
 
-        <!--  The typing surface, as in a chat's composer: nothing but text and placeholder, so the card is the input.  -->
-        <Style x:Key="ComposerTextBox" TargetType="TextBox">
+        <!--  The typing surface, as in a chat's composer: a RichEditBox that holds attachments inline as pills
+              (see PromptEditor), drawing nothing but text and placeholder, so the card is the input.  -->
+        <Style x:Key="ComposerRichEditBox" TargetType="RichEditBox">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
-            <Setter Property="PlaceholderForeground" Value="{ThemeResource TextFillColorTertiaryBrush}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="MinHeight" Value="0" />
@@ -29,7 +29,7 @@
             <Setter Property="FontSize" Value="14" />
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="TextBox">
+                    <ControlTemplate TargetType="RichEditBox">
                         <Grid x:Name="RootGrid">
                             <ScrollViewer
                                 x:Name="ContentElement"
@@ -44,7 +44,7 @@
                             <TextBlock
                                 x:Name="PlaceholderTextContentPresenter"
                                 Margin="{TemplateBinding Padding}"
-                                Foreground="{TemplateBinding PlaceholderForeground}"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                 IsHitTestVisible="False"
                                 Text="{TemplateBinding PlaceholderText}"
                                 TextAlignment="{TemplateBinding TextAlignment}"
@@ -53,6 +53,16 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!--  Quiet icon button used inside the composer, as in a chat's.  -->
+        <Style x:Key="ComposerIconButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="6" />
         </Style>
     </UserControl.Resources>
 
@@ -132,32 +142,89 @@
                     ItemsSource="{x:Bind ViewModel.Quotas}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <StackPanel Orientation="Horizontal" Spacing="16" />
+                            <StackPanel Orientation="Horizontal" Spacing="4" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
+                        <!--  One account, as the session panel's usage icon: its CLI and a ring with the tightest window's
+                              percentage inside. Clicked, every window as a meter with when it resets.  -->
                         <DataTemplate x:DataType="vm:WorkforceQuota">
-                            <StackPanel
-                                Orientation="Horizontal"
-                                Spacing="8"
+                            <Button
+                                Padding="6,2"
+                                AutomationProperties.Name="{x:Bind Label}"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                CornerRadius="6"
                                 ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
-                                <TextBlock
-                                    MaxWidth="170"
-                                    VerticalAlignment="Center"
-                                    FontSize="12"
-                                    Text="{x:Bind Label}"
-                                    TextTrimming="CharacterEllipsis" />
-                                <ProgressBar
-                                    Width="64"
-                                    VerticalAlignment="Center"
-                                    Maximum="100"
-                                    Value="{x:Bind Worst, Mode=OneWay}" />
-                                <TextBlock
-                                    VerticalAlignment="Center"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="{x:Bind Summary, Mode=OneWay}" />
-                            </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{x:Bind CliName}" />
+                                    <views:QuotaRing Value="{x:Bind Worst, Mode=OneWay}" />
+                                </StackPanel>
+                                <Button.Flyout>
+                                    <Flyout
+                                        FlyoutPresenterStyle="{StaticResource RailFlyout}"
+                                        Opening="OnQuotaFlyoutOpening"
+                                        Placement="BottomEdgeAlignedRight">
+                                        <StackPanel
+                                            Width="260"
+                                            Margin="8,0"
+                                            Spacing="14">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="{x:Bind CliName}" />
+                                                <TextBlock
+                                                    Grid.Column="1"
+                                                    HorizontalAlignment="Right"
+                                                    Style="{StaticResource RailFlyoutNote}"
+                                                    Text="{x:Bind Account}"
+                                                    TextTrimming="CharacterEllipsis"
+                                                    TextWrapping="NoWrap" />
+                                            </Grid>
+
+                                            <StackPanel Spacing="5" Visibility="{x:Bind HasFiveHour, Mode=OneWay}">
+                                                <Grid>
+                                                    <TextBlock Style="{StaticResource RailMeterLabel}" Text="5-hour limit" />
+                                                    <TextBlock Style="{StaticResource RailMeterValue}" Text="{x:Bind FiveHourText, Mode=OneWay}" />
+                                                </Grid>
+                                                <Grid Style="{StaticResource RailMeterTrack}">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="{x:Bind views:MultiAgentTab.Star(FiveHour), Mode=OneWay}" />
+                                                        <ColumnDefinition Width="{x:Bind views:MultiAgentTab.Remainder(FiveHour), Mode=OneWay}" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Background="{x:Bind FiveHour, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                                </Grid>
+                                                <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind FiveHourReset, Mode=OneWay}" />
+                                            </StackPanel>
+
+                                            <StackPanel Spacing="5" Visibility="{x:Bind HasLongWindow, Mode=OneWay}">
+                                                <Grid>
+                                                    <TextBlock Style="{StaticResource RailMeterLabel}" Text="{x:Bind LongTitle, Mode=OneWay}" />
+                                                    <TextBlock Style="{StaticResource RailMeterValue}" Text="{x:Bind LongText, Mode=OneWay}" />
+                                                </Grid>
+                                                <Grid Style="{StaticResource RailMeterTrack}">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="{x:Bind views:MultiAgentTab.Star(LongWindow), Mode=OneWay}" />
+                                                        <ColumnDefinition Width="{x:Bind views:MultiAgentTab.Remainder(LongWindow), Mode=OneWay}" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Background="{x:Bind LongWindow, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                                </Grid>
+                                                <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind LongReset, Mode=OneWay}" />
+                                            </StackPanel>
+
+                                            <TextBlock
+                                                Style="{StaticResource RailFlyoutNote}"
+                                                Text="Shared by every agent on this account." />
+                                        </StackPanel>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -197,8 +264,8 @@
 
             <Grid x:Name="LeftSide" RowSpacing="12">
                 <Grid.RowDefinitions>
-                    <RowDefinition MinHeight="92" />
-                    <RowDefinition MinHeight="92" />
+                    <RowDefinition MinHeight="100" />
+                    <RowDefinition MinHeight="100" />
                 </Grid.RowDefinitions>
                 <views:WorkforceAgentCard x:Name="SeniorCard" Toggled="OnCardToggled" />
                 <views:WorkforceAgentCard
@@ -217,9 +284,9 @@
                 Grid.Column="2"
                 RowSpacing="12">
                 <Grid.RowDefinitions>
-                    <RowDefinition MinHeight="92" />
-                    <RowDefinition MinHeight="92" />
-                    <RowDefinition MinHeight="92" />
+                    <RowDefinition MinHeight="100" />
+                    <RowDefinition MinHeight="100" />
+                    <RowDefinition MinHeight="100" />
                 </Grid.RowDefinitions>
                 <views:WorkforceAgentCard x:Name="DesignerCard" Toggled="OnCardToggled" />
                 <views:WorkforceAgentCard
@@ -249,29 +316,29 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBox
+                <views:PillRichEditBox
                     x:Name="Input"
                     MinHeight="44"
                     MaxHeight="220"
                     AcceptsReturn="True"
                     GotFocus="OnInputFocusChanged"
                     IsSpellCheckEnabled="False"
+                    IsTextPredictionEnabled="False"
                     KeyboardAcceleratorPlacementMode="Hidden"
                     LostFocus="OnInputFocusChanged"
                     Paste="OnInputPaste"
                     PlaceholderText="Tell the manager what you want done, now or later. You can keep writing while the team works."
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
-                    Style="{StaticResource ComposerTextBox}"
-                    Text="{x:Bind ViewModel.Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    Style="{StaticResource ComposerRichEditBox}"
                     TextWrapping="Wrap">
-                    <!--  An accelerator, not KeyDown: a multiline TextBox takes Enter before KeyDown reaches a handler.
+                    <!--  An accelerator, not KeyDown: a multiline box takes Enter before KeyDown reaches a handler.
                           Shift+Enter does not match and falls through to the normal new line.  -->
-                    <TextBox.KeyboardAccelerators>
+                    <views:PillRichEditBox.KeyboardAccelerators>
                         <KeyboardAccelerator Key="Enter" Invoked="OnEnterAccelerator" />
-                    </TextBox.KeyboardAccelerators>
-                </TextBox>
+                    </views:PillRichEditBox.KeyboardAccelerators>
+                </views:PillRichEditBox>
 
-                <Grid Grid.Row="1" Margin="0,4,0,0" ColumnSpacing="6">
+                <Grid Grid.Row="1" Margin="0,4,0,0" ColumnSpacing="2">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
@@ -282,15 +349,10 @@
 
                     <!--  Files for the manager, as the chat's composer takes them: the same picker.  -->
                     <Button
-                        Width="30"
-                        Height="30"
-                        Padding="0"
-                        VerticalAlignment="Center"
                         AutomationProperties.Name="Attach files"
-                        Background="Transparent"
-                        BorderThickness="0"
                         Click="OnAttachClick"
-                        CornerRadius="6"
+                        Style="{StaticResource ComposerIconButton}"
+                        ToolTipService.Placement="Top"
                         ToolTipService.ToolTip="Attach images, a PDF or text files (or paste them)">
                         <FontIcon FontSize="14" Glyph="&#xE723;" />
                     </Button>
@@ -358,14 +420,6 @@
                         </Button.Flyout>
                     </Button>
 
-                    <TextBlock
-                        Grid.Column="2"
-                        Margin="4,0,0,0"
-                        VerticalAlignment="Center"
-                        FontSize="11.5"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="Enter to send · Shift+Enter for a new line"
-                        TextTrimming="CharacterEllipsis" />
 
                     <Button
                         Grid.Column="4"
@@ -379,7 +433,10 @@
                         ToolTipService.ToolTip="Send (Enter). While the team works, the manager reads it as soon as it is free.">
                         <FontIcon FontSize="14" Glyph="&#xE74A;" />
                     </Button>
-                    <Grid Grid.Column="3" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
+                    <Grid
+                        Grid.Column="3"
+                        Margin="0,0,4,0"
+                        Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
                         <Border
                             Width="32"
                             Height="32"
@@ -407,68 +464,15 @@
                     </Grid>
                 </Grid>
 
-                <!--  The files staged for the next message: a chip each, with its preview and its remove; the notice says why a file was refused.  -->
-                <StackPanel Grid.Row="2">
-                    <ItemsControl
-                        Margin="0,6,0,0"
-                        ItemsSource="{x:Bind ViewModel.Attachments}"
-                        Visibility="{x:Bind ViewModel.HasAttachments, Mode=OneWay}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal" Spacing="6" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="vm:ComposerAttachment">
-                                <Border
-                                    Padding="4,0,2,0"
-                                    BorderBrush="{ThemeResource ShellInputStrokeBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="12">
-                                    <StackPanel Orientation="Horizontal" Spacing="2">
-                                        <Button
-                                            Padding="6,2"
-                                            Background="Transparent"
-                                            BorderThickness="0"
-                                            Click="OnAttachmentChipClick"
-                                            Tag="{Binding}"
-                                            ToolTipService.ToolTip="{x:Bind Name}">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <FontIcon FontSize="12" Glyph="{x:Bind Kind, Converter={StaticResource AttachmentGlyph}}" />
-                                                <TextBlock
-                                                    MaxWidth="200"
-                                                    FontSize="11.5"
-                                                    Text="{x:Bind Name}"
-                                                    TextTrimming="CharacterEllipsis" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button
-                                            Width="24"
-                                            Height="24"
-                                            Padding="0"
-                                            AutomationProperties.Name="Remove attachment"
-                                            Background="Transparent"
-                                            BorderThickness="0"
-                                            Click="OnAttachmentRemoveClick"
-                                            CornerRadius="12"
-                                            Tag="{Binding}"
-                                            ToolTipService.ToolTip="Remove">
-                                            <FontIcon FontSize="10" Glyph="&#xE711;" />
-                                        </Button>
-                                    </StackPanel>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-
-                    <TextBlock
-                        Margin="2,6,0,0"
-                        FontSize="11.5"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind ViewModel.AttachmentNotice, Mode=OneWay}"
-                        TextWrapping="Wrap"
-                        Visibility="{x:Bind ViewModel.HasAttachmentNotice, Mode=OneWay}" />
-                </StackPanel>
+                <!--  Attachments live in the text as pills; this says why a file was refused.  -->
+                <TextBlock
+                    Grid.Row="2"
+                    Margin="2,6,0,2"
+                    FontSize="11.5"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{x:Bind ViewModel.AttachmentNotice, Mode=OneWay}"
+                    TextWrapping="Wrap"
+                    Visibility="{x:Bind ViewModel.HasAttachmentNotice, Mode=OneWay}" />
             </Grid>
         </Border>
     </Grid>

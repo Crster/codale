@@ -44,9 +44,15 @@ public sealed partial class MultiAgentTab : UserControl
     /// <summary>A message on its way along a wire; <paramref name="Reverse"/> runs it back towards the manager or the human.</summary>
     private sealed record Spark(string Wire, bool Reverse, double StartedAt, Color Color);
 
+    /// <summary>The composer's text, with attachments held inline as pills, as in a chat's composer.</summary>
+    private readonly PromptEditor _draft;
+
     public MultiAgentTab()
     {
         InitializeComponent();
+        _draft = new PromptEditor(Input);
+        _draft.TextChanged += OnDraftTextChanged;
+        _draft.PillInvoked += OnPillInvoked;
         Board.LayoutUpdated += (_, _) => { if (!_closed) Wires.Invalidate(); };
         ActualThemeChanged += (_, _) => { if (!_closed) Wires.Invalidate(); };
     }
@@ -72,13 +78,27 @@ public sealed partial class MultiAgentTab : UserControl
             value.Signal += OnSignal;
             value.UsageChanged += OnUsageChanged;
             value.ActivityChanged += OnActivityChanged;
+            value.PropertyChanged += OnViewModelPropertyChanged;
+            value.Attachments.CollectionChanged += OnAttachmentsChanged;
             Bindings.Update();
+            ShowViewModelDraft();
             OnUsageChanged(value, EventArgs.Empty);
             Grow(ManagerCard, animate: false);
         }
     }
 
     public Visibility Not(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>A usage meter's filled part, as the session panel draws it.</summary>
+    public static GridLength Star(double percent) => new(Math.Clamp(percent, 0, 100), GridUnitType.Star);
+
+    /// <summary>A usage meter's empty part.</summary>
+    public static GridLength Remainder(double percent) => Star(100 - percent);
+
+    private void OnQuotaFlyoutOpening(object sender, object e)
+    {
+        if (sender is Flyout { Target.DataContext: WorkforceQuota quota }) quota.RefreshCountdowns();
+    }
 
     public void FocusInput() => Input.Focus(FocusState.Programmatic);
 
@@ -92,6 +112,8 @@ public sealed partial class MultiAgentTab : UserControl
         ViewModel.Signal -= OnSignal;
         ViewModel.UsageChanged -= OnUsageChanged;
         ViewModel.ActivityChanged -= OnActivityChanged;
+        ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        ViewModel.Attachments.CollectionChanged -= OnAttachmentsChanged;
         Wires.RemoveFromVisualTree();
     }
 
@@ -412,25 +434,22 @@ public sealed partial class MultiAgentTab : UserControl
 
     /// <summary>
     /// Every paste route (Ctrl+V, Shift+Insert, the context menu) lands here, as in the chat's composer: copied files
-    /// and images become attachment chips, long text is attached as a file, short text pastes natively. The decision
-    /// is made synchronously (Handled set after an await is too late), and the clipboard is read through Win32 here:
-    /// WinUI's Clipboard.GetContent inside the Paste event has an intermittent native crash.
+    /// and images become attachment pills at the caret, long text is attached as a file, other text goes in as plain
+    /// text. The decision is made synchronously (Handled set after an await is too late), and the clipboard is read
+    /// through Win32 here: WinUI's Clipboard.GetContent inside the Paste event has an intermittent native crash.
     /// </summary>
     private void OnInputPaste(object sender, TextControlPasteEventArgs e)
     {
-        if (!Input.IsEnabled) { e.Handled = true; return; }
+        if (!_draft.IsEnabled) { e.Handled = true; return; }
 
         var files = ClipboardReader.ContainsFiles;
         var text = ClipboardReader.ContainsText;
         var image = ClipboardReader.ContainsBitmap;
         if (!files && text)
         {
-            // Short text pastes natively; only text too long for the box is taken over.
-            if (ClipboardReader.TryGetText(out var pasted) && pasted.Length > ClipboardAttachments.MaxInlinePasteChars)
-            {
-                e.Handled = true;
-                _ = DispatcherQueue.TryEnqueue(() => _ = AttachTextAsync(pasted));
-            }
+            // Rich text pastes as plain text: the rewrite waits until the native paste event has unwound.
+            e.Handled = true;
+            _ = DispatcherQueue.TryEnqueue(() => _ = PasteTextAsync());
             return;
         }
 
@@ -439,6 +458,21 @@ public sealed partial class MultiAgentTab : UserControl
         e.Handled = true;
         // Leave the native paste event before calling even the WinRT clipboard API.
         _ = DispatcherQueue.TryEnqueue(() => _ = PasteSpecialAsync());
+    }
+
+    private async Task PasteTextAsync()
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            if (ClipboardReader.TryGetText(out var text))
+            {
+                if (text.Length > ClipboardAttachments.MaxInlinePasteChars) await AttachTextAsync(text);
+                else if (text.Length > 0) InsertAtCaret(text);
+                return;
+            }
+
+            await Task.Delay(20 * (attempt + 1));
+        }
     }
 
     private async Task AttachTextAsync(string text)
@@ -501,30 +535,113 @@ public sealed partial class MultiAgentTab : UserControl
         else ViewModel.AttachmentNotice = "Couldn't read the image from the clipboard - it may be in use by another app. Try pasting again.";
     }
 
+    /// <summary>Pasted text stays text: only attachments are pills.</summary>
     private void InsertAtCaret(string text)
     {
-        var start = Input.SelectionStart;
-        var current = Input.Text;
-        Input.Text = current[..start] + text + current[(start + Input.SelectionLength)..];
-        Input.SelectionStart = start + text.Length;
+        var start = _draft.SelectionStart;
+        var current = _draft.Text;
+        ReplaceDraft(current[..start] + text + current[(start + _draft.SelectionLength)..], start + text.Length, []);
     }
 
-    /// <summary>A click on a chip previews the file, as a chat's attachment pill does.</summary>
-    private async void OnAttachmentChipClick(object sender, RoutedEventArgs e)
+    private void ReplaceDraft(string text, int caret, IReadOnlyCollection<string> newPills)
     {
-        if (sender is not FrameworkElement { Tag: ComposerAttachment attachment }) return;
-        var kind = attachment.Kind switch
+        var kept = _draft.Pills.Select(p => p.Text).Concat(newPills).ToHashSet(StringComparer.Ordinal);
+        _draft.SetText(text, Math.Clamp(caret, 0, text.Length), pill => kept.Contains(pill.Text));
+    }
+
+    /// <summary>The "@filename.ext" mention an attachment's pill stands for in the message.</summary>
+    private static string AttachmentMention(string path) => PromptPills.Mention(Path.GetFileName(path));
+
+    /// <summary>Set while the composer is made to show <see cref="MultiAgentViewModel.Draft"/>, or the attachments are matched to the pills.</summary>
+    private bool _syncing;
+
+    /// <summary>Attachments whose pill was deleted, by mention, so a pill that comes back brings its file back.</summary>
+    private readonly Dictionary<string, string> _detached = new(StringComparer.Ordinal);
+
+    private static string Normalise(string text) => text.Replace("\r\n", "\r").Replace('\n', '\r');
+
+    /// <summary>Typing: the draft follows the text, and an attachment lives only as long as its pill.</summary>
+    private void OnDraftTextChanged(object? sender, EventArgs e)
+    {
+        if (_syncing) return;
+        _syncing = true;
+        try
         {
-            TurnAttachmentKind.Image => PromptPillKind.Image,
-            TurnAttachmentKind.Pdf => PromptPillKind.Pdf,
-            _ => PromptPillKind.Text,
-        };
-        await PromptPillVisuals.OpenAsync(XamlRoot, kind, attachment.Name, attachment.Path);
+            ViewModel.Draft = _draft.Text.Replace('\r', '\n');
+
+            var mentioned = _draft.Pills.Select(p => p.Text).ToHashSet(StringComparer.Ordinal);
+            foreach (var attachment in ViewModel.Attachments.ToList())
+            {
+                var mention = AttachmentMention(attachment.Path);
+                if (mentioned.Contains(mention)) continue;
+                _detached[mention] = attachment.Path;
+                ViewModel.RemoveAttachment(attachment);
+            }
+
+            foreach (var mention in mentioned)
+            {
+                if (_detached.Remove(mention, out var path) &&
+                    !ViewModel.Attachments.Any(a => string.Equals(a.Path, path, StringComparison.OrdinalIgnoreCase)))
+                {
+                    ViewModel.TryAddAttachment(path);
+                }
+            }
+        }
+        finally
+        {
+            _syncing = false;
+        }
     }
 
-    private void OnAttachmentRemoveClick(object sender, RoutedEventArgs e)
+    /// <summary>The view model changed the draft itself (cleared it after sending): show that.</summary>
+    private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: ComposerAttachment attachment }) ViewModel.RemoveAttachment(attachment);
+        if (e.PropertyName is nameof(MultiAgentViewModel.Draft)) ShowViewModelDraft();
+    }
+
+    private void ShowViewModelDraft()
+    {
+        if (_syncing) return;
+        var draft = ViewModel.Draft ?? "";
+        if (Normalise(draft) == _draft.Text) return;
+        _syncing = true;
+        try
+        {
+            var attached = ViewModel.Attachments.Select(a => AttachmentMention(a.Path)).ToHashSet(StringComparer.Ordinal);
+            _draft.SetText(draft, draft.Length, pill => attached.Contains(pill.Text));
+            if (draft.Length == 0) _detached.Clear();
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    /// <summary>Every way a file gets attached (picker, paste) ends here: it shows as a pill at the caret.</summary>
+    private void OnAttachmentsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (_syncing || e.NewItems is null) return;
+        foreach (ComposerAttachment attachment in e.NewItems)
+        {
+            var mention = AttachmentMention(attachment.Path);
+            _detached.Remove(mention);
+            if (_draft.Pills.Any(p => p.Text == mention)) continue;
+            if (PromptPills.Find(_draft.Text).Any(p => p.Text == mention))
+            {
+                _draft.MakePills(p => p.Text == mention);
+                continue;
+            }
+
+            var (text, caret) = Codale.Core.Helper.ComposerMentions.Insert(_draft.Text, _draft.SelectionStart, _draft.SelectionLength, mention);
+            ReplaceDraft(text, caret, [mention]);
+        }
+    }
+
+    /// <summary>A click on an attachment pill previews the file, as in a chat's composer.</summary>
+    private async void OnPillInvoked(object? sender, PromptPill pill)
+    {
+        var attachment = ViewModel.Attachments.FirstOrDefault(a => AttachmentMention(a.Path) == pill.Text);
+        await PromptPillVisuals.OpenAsync(XamlRoot, pill.Kind, pill.Title, attachment?.Path);
     }
 
     /// <summary>Sends at any time: while the team works, the message waits for the manager with everything else.</summary>

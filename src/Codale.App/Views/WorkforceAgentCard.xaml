@@ -141,15 +141,16 @@
                 Opacity="0" />
 
             <!--
-                Who it is, what it is doing, and what it has used. Clicking here grows the card, or shrinks it again.
-                A narrow card stacks the three; a wide one (the manager's) lays them side by side in one row,
-                so the middle of the card is not left empty. OnSizeChanged moves the pieces.
+                Who it is and how much of its account's plan is left, then what it is doing. Clicking here grows the
+                card, or shrinks it again. Small, the card holds only that; grown, it adds today's tokens beside the
+                rings. A wide card (the grown one) lays the activity into the first row too, so it stays one line tall.
+                OnSizeChanged moves the pieces.
             -->
             <Grid
                 x:Name="Header"
-                Padding="12,10,12,10"
+                Padding="12,10,10,10"
                 ColumnSpacing="10"
-                RowSpacing="7"
+                RowSpacing="8"
                 ToolTipService.ToolTip="{x:Bind Agent.ConfigTip, Mode=OneWay}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -157,9 +158,9 @@
                     <ColumnDefinition x:Name="ActivityColumn" Width="0" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
@@ -194,15 +195,15 @@
                         TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 
-                <!--  What it is doing: its state, and the task it has, or last had (small card only).  -->
+                <!--  What it is doing: its state and, on a small card, the task it has or last had, in one line.  -->
                 <Border
                     x:Name="Activity"
                     Grid.Row="1"
-                    Grid.ColumnSpan="5"
+                    Grid.ColumnSpan="6"
                     VerticalAlignment="Center"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0">
-                    <StackPanel Spacing="4">
+                    <StackPanel Spacing="3">
                         <Grid ColumnSpacing="7">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -243,73 +244,56 @@
                             FontSize="11.5"
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             IsHitTestVisible="False"
-                            MaxLines="2"
+                            MaxLines="1"
                             Text="{x:Bind Agent.TaskText, Mode=OneWay}"
                             TextTrimming="CharacterEllipsis"
-                            TextWrapping="Wrap"
                             Visibility="Collapsed" />
                     </StackPanel>
                 </Border>
 
-                <!--  Today's usage, and how much of its account's plan is left (shared by every agent on that account).  -->
-                <Grid
-                    x:Name="Usage"
-                    Grid.Row="2"
-                    Grid.ColumnSpan="5"
+                <!--  Today's tokens and turns: grown only, a small card keeps to the minimum.  -->
+                <StackPanel
+                    x:Name="Tokens"
+                    Grid.Column="3"
                     VerticalAlignment="Center"
-                    ColumnSpacing="8"
-                    RowSpacing="5">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <StackPanel
-                        x:Name="Tokens"
-                        VerticalAlignment="Center"
-                        Orientation="Horizontal"
-                        Spacing="5"
-                        ToolTipService.ToolTip="Tokens and turns this agent used today">
-                        <FontIcon
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Glyph="&#xE9D9;" />
-                        <TextBlock
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            MaxLines="1"
-                            Text="{x:Bind Agent.UsageText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <StackPanel
-                        x:Name="Quota"
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        Orientation="Horizontal"
-                        Spacing="6"
-                        ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
-                        Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
-                        <ProgressBar
-                            Width="44"
-                            VerticalAlignment="Center"
-                            Maximum="100"
-                            Value="{x:Bind Agent.Quota.Worst, Mode=OneWay, FallbackValue=0}" />
-                        <TextBlock
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            MaxLines="1"
-                            Text="{x:Bind Agent.Quota.Summary, Mode=OneWay, FallbackValue=''}" />
-                    </StackPanel>
-                </Grid>
+                    Orientation="Horizontal"
+                    Spacing="5"
+                    ToolTipService.ToolTip="Tokens and turns this agent used today"
+                    Visibility="Collapsed">
+                    <FontIcon
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Glyph="&#xE9D9;" />
+                    <TextBlock
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        MaxLines="1"
+                        Text="{x:Bind Agent.UsageText, Mode=OneWay}" />
+                </StackPanel>
+
+                <!--  How much of its account's plan is used, a ring per window (shared by every agent on that account).  -->
+                <StackPanel
+                    x:Name="Quota"
+                    Grid.Column="4"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal"
+                    Spacing="10"
+                    ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
+                    Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
+                    <views:QuotaRing
+                        Caption="5h"
+                        Value="{x:Bind Agent.Quota.FiveHour, Mode=OneWay, FallbackValue=0}"
+                        Visibility="{x:Bind Agent.Quota.HasFiveHour, Mode=OneWay, FallbackValue=Collapsed}" />
+                    <views:QuotaRing
+                        Caption="{x:Bind Agent.Quota.LongCaption, Mode=OneWay, FallbackValue=''}"
+                        Value="{x:Bind Agent.Quota.LongWindow, Mode=OneWay, FallbackValue=0}"
+                        Visibility="{x:Bind Agent.Quota.HasLongWindow, Mode=OneWay, FallbackValue=Collapsed}" />
+                </StackPanel>
 
                 <FontIcon
                     x:Name="GrowHint"
-                    Grid.Column="4"
-                    Margin="0,3,0,0"
-                    VerticalAlignment="Top"
+                    Grid.Column="5"
+                    VerticalAlignment="Center"
                     FontSize="11"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Glyph="&#xE740;"
