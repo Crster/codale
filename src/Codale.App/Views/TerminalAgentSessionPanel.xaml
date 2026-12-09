@@ -115,27 +115,10 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Usage" />
-                                    <TextBlock
-                                        Grid.Column="1"
-                                        Style="{StaticResource RailFlyoutNote}"
-                                        Text="{x:Bind UsageSource, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis"
-                                        TextWrapping="NoWrap" />
                                     <StackPanel
-                                        Grid.Column="2"
                                         Orientation="Horizontal"
-                                        Spacing="2">
-                                        <Button
-                                            Width="24"
-                                            Height="24"
-                                            AutomationProperties.Name="Refresh usage"
-                                            Click="OnRefreshUsageClick"
-                                            IsEnabled="{x:Bind CanRefreshUsage, Mode=OneWay}"
-                                            Style="{StaticResource ShellIconButton}"
-                                            ToolTipService.ToolTip="Read the account's usage again now">
-                                            <FontIcon FontSize="12" Glyph="&#xE72C;" />
-                                        </Button>
+                                        Spacing="4">
+                                        <TextBlock VerticalAlignment="Center" Style="{StaticResource RailFlyoutTitle}" Text="Usage" />
                                         <Button
                                             Width="24"
                                             Height="24"
@@ -146,6 +129,27 @@
                                             Visibility="{x:Bind HasUsagePage, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
                                             <FontIcon FontSize="12" Glyph="&#xE8A7;" />
                                         </Button>
+                                    </StackPanel>
+                                    <StackPanel
+                                        Grid.Column="2"
+                                        Orientation="Horizontal"
+                                        Spacing="8">
+                                        <Button
+                                            Width="24"
+                                            Height="24"
+                                            AutomationProperties.Name="Refresh usage"
+                                            Click="OnRefreshUsageClick"
+                                            IsEnabled="{x:Bind CanRefreshUsage, Mode=OneWay}"
+                                            Style="{StaticResource ShellIconButton}"
+                                            ToolTipService.ToolTip="Read the account's usage again now">
+                                            <FontIcon FontSize="12" Glyph="&#xE72C;" />
+                                        </Button>
+                                        <TextBlock
+                                            VerticalAlignment="Center"
+                                            Style="{StaticResource RailFlyoutNote}"
+                                            Text="{x:Bind UsageSource, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis"
+                                            TextWrapping="NoWrap" />
                                     </StackPanel>
                                 </Grid>
 

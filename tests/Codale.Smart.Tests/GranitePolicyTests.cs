@@ -199,19 +199,33 @@ public sealed class GranitePolicyTests : IDisposable
     }
 
     [Fact]
-    public async Task Fill_in_the_middle_stops_at_the_line_end_and_redraws_rejected_proposals()
+    public async Task Fill_in_the_middle_finishes_a_line_when_code_follows_the_caret_there()
     {
-        int draws = 0;
-        var runtime = new Runtime(_ => ++draws == 1 ? "a + b;\nreturn 0;" : "a - b;\n");
+        var runtime = new Runtime(_ => "items.Count\nreturn 0;");
         await using var smart = await Ready(runtime);
-        Assert.Equal("a + b;", await smart.FillInMiddleAsync(Context("completion"), "int sum = ", "\n}", "a.cs"));
+        Assert.Equal("items.Count", await smart.FillInMiddleAsync(Context("completion"), "var n = Math.Max(", ", 1);\n}", "a.cs"));
         var call = runtime.Calls[0];
         Assert.StartsWith("<|filename|>a.cs\n<|fim_prefix|>", call.Prompt);
         Assert.Equal(SmartExperience.FimTokens, call.MaxTokens);
         Assert.Equal(["\n"], call.Options.Stop);
+        Assert.Equal(SmartExperience.FimTemperature, call.Options.Temperature);
         Assert.Null(call.Grammar);
+    }
+
+    [Fact]
+    public async Task Fill_in_the_middle_writes_a_whole_block_and_redraws_rejected_proposals_warmer()
+    {
+        int draws = 0;
+        var runtime = new Runtime(_ => ++draws == 1 ? "a + b;\nreturn sum;" : "a - b;\nreturn sum;");
+        await using var smart = await Ready(runtime);
+        Assert.Equal("a + b;\nreturn sum;", await smart.FillInMiddleAsync(Context("completion"), "int sum = ", "\n}", "a.cs"));
+        var call = runtime.Calls[0];
+        Assert.Equal(SmartExperience.FimBlockTokens, call.MaxTokens);
+        Assert.Null(call.Options.Stop);
+        Assert.Equal(SmartExperience.FimTemperature, call.Options.Temperature);
         draws = 0;
-        Assert.Equal("a - b;", await smart.FillInMiddleAsync(Context("completion"), "int sum = ", "\n}", "a.cs", rejected: ["a + b;"]));
+        Assert.Equal("a - b;\nreturn sum;", await smart.FillInMiddleAsync(Context("completion"), "int sum = ", "\n}", "a.cs", rejected: ["a + b;\nreturn sum;"]));
+        Assert.All(runtime.Calls.Skip(1), c => Assert.Equal(SmartExperience.FimRetryTemperature, c.Options.Temperature));
     }
 
     [Fact]

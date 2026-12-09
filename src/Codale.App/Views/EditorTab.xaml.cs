@@ -405,8 +405,9 @@ public sealed partial class EditorTab : UserControl
     }
 
     /// <summary>
-    /// Ghost text from the local Smart model (Granite fill-in-the-middle): the project index's header for this file
-    /// (path, language, declarations used nearby) leads the code before the caret. Returns the one line to show.
+    /// Ghost text from the completion model (fill-in-the-middle, or a chat model through an insertion prompt): the project
+    /// index's header for this file (path, language, declarations and related code used nearby) leads the code before
+    /// the caret. Returns the text to show: the rest of the line, or the whole block the developer is starting.
     /// </summary>
     private async Task<string?> CompleteInlineAsync(string prefix, string suffix, IReadOnlyList<string> rejected, CancellationToken ct)
     {
@@ -439,7 +440,7 @@ public sealed partial class EditorTab : UserControl
             return null;
         }
 
-        // Mid-line: just the rest of that line; on an empty line a short block, cut where it starts repeating the code below.
+        // Code after the caret on its line: just the rest of that line; otherwise the whole block, cut where it runs into the code below.
         var text = Codale.Core.Text.FimText.Tidy(raw, prefix, suffix);
         return text.Length == 0 || rejected.Contains(text.Trim()) ? null : text;
     }

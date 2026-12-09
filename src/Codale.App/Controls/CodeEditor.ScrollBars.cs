@@ -49,7 +49,7 @@ public sealed partial class CodeEditor
 
     private void UpdateExtent()
     {
-        var height = TotalRows * _lineHeight + Math.Max(_lineHeight * 2, ViewportHeight / 3);
+        var height = (TotalRows + _ghostShiftRows) * _lineHeight + Math.Max(_lineHeight * 2, ViewportHeight / 3);
         var width = _wrapCols != NoWrap ? 0 : TextLeft + Math.Max(_maxLineCells * _charWidth, _maxMeasuredWidth) + 80;
         if (height != _extentHeight || width != _extentWidth)
         {

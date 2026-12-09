@@ -7,14 +7,22 @@ using Microsoft.UI.Xaml;
 namespace Codale.App.Controls;
 
 /// <summary>
-/// Ghost text: the local Smart model proposes the rest of the line by fill-in-the-middle, drawn dimmed after the caret.
+/// Ghost text: the completion model proposes what comes next at the caret (the rest of the line, or the whole block
+/// being started), drawn dimmed after the caret with the lines below moved down to make room for it.
 /// It is asked on demand only, with Ctrl+Space (again for a different proposal); nothing is requested while typing.
 /// Tab accepts it as one undo step; Escape, any other key, a click or a caret move drops it.
 /// </summary>
 public sealed partial class CodeEditor
 {
-    private const int GhostPrefixChars = 3000;
-    private const int GhostSuffixChars = 1500;
+    /// <summary>The code the model reads around the caret: enough of the file for the enclosing type and its neighbours.</summary>
+    private const int GhostPrefixChars = 12000;
+    private const int GhostSuffixChars = 6000;
+
+    /// <summary>The visual row the proposal starts on, while it spans several lines; rows after it are drawn lower.</summary>
+    private int _ghostShiftRow = int.MaxValue;
+
+    /// <summary>How many rows lower the rows after <see cref="_ghostShiftRow"/> are drawn: the proposal's extra lines.</summary>
+    private int _ghostShiftRows;
 
     private string _ghostText = "";
     private DocumentPosition _ghostAt;
@@ -26,8 +34,8 @@ public sealed partial class CodeEditor
     private bool _typedForGhostHint;
 
     /// <summary>
-    /// The one line to insert at the caret, from the code before and after it and the proposals already passed over
-    /// there; null or empty for none. Set by the owner when a completion model is available; null disables ghost text.
+    /// The text to insert at the caret (one line or several), from the code before and after it and the proposals already
+    /// passed over there; null or empty for none. Set by the owner when a completion model is available; null disables ghost text.
     /// </summary>
     public Func<string, string, IReadOnlyList<string>, CancellationToken, Task<string?>>? InlineCompleter { get; set; }
 
@@ -123,6 +131,7 @@ public sealed partial class CodeEditor
 
             _ghostText = text;
             _ghostAt = at;
+            RevealGhost();
             Invalidate();
         }
         catch (OperationCanceledException)
@@ -140,6 +149,51 @@ public sealed partial class CodeEditor
                 _ghostPending = false;
                 Invalidate();
             }
+        }
+    }
+
+    /// <summary>Works out where the proposal opens room below the caret's row; called before each frame is laid out.</summary>
+    private void UpdateGhostShift()
+    {
+        var extra = GhostVisible ? _ghostText.Count(c => c == '\n') : 0;
+        _ghostShiftRow = extra > 0 ? Locate(caret).Row : int.MaxValue;
+        _ghostShiftRows = extra;
+    }
+
+    /// <summary>The row <paramref name="row"/> is drawn on, after the room a multi-line proposal takes.</summary>
+    private int ShiftedRow(int row) => row > _ghostShiftRow ? row + _ghostShiftRows : row;
+
+    /// <summary>
+    /// The buffer row under a view coordinate, undoing the room a multi-line proposal takes (a point on the proposal
+    /// itself is the caret's row).
+    /// </summary>
+    private int RowAtY(double y)
+    {
+        var shown = (int)Math.Floor((y + VerticalScroll) / _lineHeight);
+        if (shown > _ghostShiftRow)
+        {
+            shown = shown > _ghostShiftRow + _ghostShiftRows ? shown - _ghostShiftRows : _ghostShiftRow;
+        }
+
+        return Math.Clamp(shown, 0, Math.Max(0, TotalRows - 1));
+    }
+
+    /// <summary>Scrolls a multi-line proposal into view as far as it fits, never past the caret's own row.</summary>
+    private void RevealGhost()
+    {
+        UpdateGhostShift();
+        if (_ghostShiftRows == 0)
+        {
+            return;
+        }
+
+        UpdateExtent();
+        var top = _ghostShiftRow * _lineHeight;
+        var bottom = (_ghostShiftRow + _ghostShiftRows + 1) * _lineHeight;
+        var viewBottom = VerticalScroll + ViewportHeight;
+        if (bottom > viewBottom)
+        {
+            ScrollTo(null, Math.Min(bottom - ViewportHeight + _lineHeight, top - _lineHeight), animate: true);
         }
     }
 
@@ -209,7 +263,10 @@ public sealed partial class CodeEditor
         session.DrawTextLayout(layout, (float)(TextLeft + x - _scrollX + 16), RowY(row), color);
     }
 
-    /// <summary>Draws the proposal after the caret, in the base text colour at low opacity.</summary>
+    /// <summary>
+    /// Draws the proposal after the caret, in the base text colour at low opacity. Its later lines go in the room
+    /// <see cref="UpdateGhostShift"/> opened under the caret's row, so they never cover the code below.
+    /// </summary>
     private void DrawGhost(Microsoft.Graphics.Canvas.CanvasDrawingSession session)
     {
         if (!GhostVisible || _textFormat is null)
@@ -220,12 +277,20 @@ public sealed partial class CodeEditor
         var (row, x) = Locate(caret);
         var color = _baseText;
         color.A = (byte)(color.A * 0.45);
+        var top = RowY(row);
+        var height = ViewportHeight;
         var lines = _ghostText.Replace("\r\n", "\n").Split('\n');
         for (var i = 0; i < lines.Length; i++)
         {
+            var y = top + (float)(i * _lineHeight);
+            if (lines[i].Length == 0 || y + _lineHeight < 0 || y > height)
+            {
+                continue;
+            }
+
             using var layout = new Microsoft.Graphics.Canvas.Text.CanvasTextLayout(Device, lines[i], _textFormat, 0f, (float)_lineHeight);
             layout.Options = Microsoft.Graphics.Canvas.Text.CanvasDrawTextOptions.EnableColorFont;
-            session.DrawTextLayout(layout, (float)(TextLeft + (i == 0 ? x : 0) - _scrollX), RowY(row + i), color);
+            session.DrawTextLayout(layout, (float)(TextLeft + (i == 0 ? x : 0) - _scrollX), y, color);
         }
     }
 }

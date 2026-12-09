@@ -23,7 +23,8 @@ public sealed class SmartProviderClientTests
             Assert.Equal("qwen/code-instruct", body.RootElement.GetProperty("model").GetString());
             var user = body.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
             Assert.Contains("File: src/calc.js", user);
-            Assert.Contains("- hello", user);
+            Assert.Contains("<DISMISSED 1>\nhello\n</DISMISSED 1>", user);
+            Assert.Contains("Scope: the cursor is inside a line", user);
             Assert.EndsWith("<PREFIX>say(\"</PREFIX><SUFFIX>\")\n}</SUFFIX><MIDDLE>", user);
             Assert.Contains("<MIDDLE>", body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
             Assert.False(body.RootElement.TryGetProperty("reasoning", out _));
@@ -49,6 +50,7 @@ public sealed class SmartProviderClientTests
             Assert.Equal("function test() {", root.GetProperty("prompt").GetString());
             Assert.Equal("\n}", root.GetProperty("suffix").GetString());
             Assert.Equal(128, root.GetProperty("max_tokens").GetInt32());
+            Assert.Equal(0, root.GetProperty("temperature").GetDouble());
             Assert.False(root.TryGetProperty("messages", out _));
             return Json(JsonSerializer.Serialize(new { choices = new[] { new { text = "\n    return 1;" } } }));
         }));
@@ -73,7 +75,7 @@ public sealed class SmartProviderClientTests
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var root = json.RootElement;
             Assert.Equal(model, root.GetProperty("model").GetString());
-            Assert.Equal(96, root.GetProperty(limit).GetInt32());
+            Assert.Equal(2048, root.GetProperty(limit).GetInt32());
             Assert.Equal(expected, root.GetProperty(reasoning).GetRawText());
             Assert.False(root.TryGetProperty("thinking_budget", out _));
             return Json("""{"choices":[{"message":{"content":" value"}}]}""");

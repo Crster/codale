@@ -626,14 +626,31 @@ public sealed partial class SmartExperience(Func<ISmartRuntime> factory, Func<Sm
     public static string FimPrompt(string prefix, string suffix, string? fileName) =>
         (string.IsNullOrEmpty(fileName) ? "" : "<|filename|>" + SmartConversation.Escape(fileName.Replace('\\', '/')) + "\n") +
         "<|fim_prefix|>" + SmartConversation.Escape(prefix) + "<|fim_suffix|>" + SmartConversation.Escape(suffix) + "<|fim_middle|>";
-    public const int FimTokens = 48;
-    /// <summary>A ghost proposal is a line or a short block: a remote model is not given room for a whole file.</summary>
-    public const int FimRemoteTokens = 256;
+    /// <summary>Room to finish the caret's line when code follows it there (generation also stops at the line end).</summary>
+    public const int FimTokens = 64;
+    /// <summary>
+    /// Room for the whole block the developer is about to write (Ctrl+Space is asked on demand, so a longer answer is
+    /// worth the wait). A ceiling against a model that never stops, not a target: the caller cuts the proposal where it
+    /// runs into the code after the caret.
+    /// </summary>
+    public const int FimBlockTokens = 512;
+    /// <summary>The same ceiling for a remote model, which writes much faster than the local one.</summary>
+    public const int FimRemoteTokens = 2048;
+    /// <summary>Near-greedy for the first proposal (the most likely code); warmer when asked again for a different one.</summary>
+    public const float FimTemperature = 0.2f, FimRetryTemperature = 0.8f;
+
+    /// <summary>True when code follows the caret on its line: only that line can be finished there.</summary>
+    public static bool FimFinishesLine(string suffix)
+    {
+        var end = suffix.IndexOf('\n');
+        return (end >= 0 ? suffix[..end] : suffix).Trim().Length > 0;
+    }
 
     /// <summary>
-    /// The text the model would write at the caret (raw: the caller keeps the line it wants), or null when the model is
+    /// The text the model would write at the caret (raw: the caller keeps the part it shows), or null when the model is
     /// busy with a request the user is waiting on, not ready, or cancelled. Editor completions preempt background
-    /// summaries but never queue behind interactive work. A proposal in <paramref name="rejected"/> is drawn again.
+    /// summaries but never queue behind interactive work. A proposal in <paramref name="rejected"/> is drawn again,
+    /// warmer, so asking again at the same spot gives a different idea rather than the same one.
     /// </summary>
     public async Task<string?> FillInMiddleAsync(SmartRequestContext context, string prefix, string suffix, string? fileName,
         IReadOnlyList<string>? rejected = null, CancellationToken ct = default)
@@ -641,7 +658,8 @@ public sealed partial class SmartExperience(Func<ISmartRuntime> factory, Func<Sm
         if (RemoteComplete is not null)
         {
             var result = await RunRemoteAsync<string>(context with { Task = "completion" },
-                "Complete the code at the cursor. Output only inserted code, without fences or explanation. Do not repeat the prefix or suffix.",
+                "Complete the code at the cursor with exactly what the developer is about to type: the rest of the statement and, " +
+                "when it starts a block, the whole block. Output only inserted code, without fences or explanation. Do not repeat the prefix or suffix.",
                 JsonSerializer.Serialize(new { fileName, prefix, suffix, rejected }), FimRemoteTokens, true, ct,
                 text => string.IsNullOrEmpty(text) ? null : text,
                 false, null).ConfigureAwait(false);
@@ -665,12 +683,24 @@ public sealed partial class SmartExperience(Func<ISmartRuntime> factory, Func<Sm
             try
             {
                 if (_runtime is not { } runtime || Status.State != SmartState.Ready || Volatile.Read(ref _interactive) > 0) return null;
+                var lineOnly = FimFinishesLine(suffix);
+                var tokens = lineOnly ? FimTokens : FimBlockTokens;
                 var prompt = FimPrompt(prefix, suffix, fileName);
-                if (runtime.CountTokens(prompt) + FimTokens > SmartConversation.ContextTokens) return null;
+                // Too long for the context: keep the code nearest the caret, halving the far ends until it fits.
+                for (int shrink = 0; runtime.CountTokens(prompt) + tokens > SmartConversation.ContextTokens; shrink++)
+                {
+                    if (shrink == 6) return null;
+                    prefix = Codale.Core.Text.FimText.Clip(prefix, prefix.Length / 2, fromEnd: true);
+                    suffix = Codale.Core.Text.FimText.Clip(suffix, suffix.Length / 2, fromEnd: false);
+                    prompt = FimPrompt(prefix, suffix, fileName);
+                }
+                var again = rejected is { Count: > 0 };
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    var text = await Task.Run(() => runtime.Generate(prompt, FimTokens, linked.Token, null, Options("\n")), linked.Token).ConfigureAwait(false);
-                    if (rejected is not { Count: > 0 } || !rejected.Contains(text.Trim(), StringComparer.Ordinal)) return text;
+                    var options = (lineOnly ? Options("\n") : Options()) with { Temperature = again || attempt > 0 ? FimRetryTemperature : FimTemperature };
+                    var text = await Task.Run(() => runtime.Generate(prompt, tokens, linked.Token, null, options), linked.Token).ConfigureAwait(false);
+                    // Rejected proposals are what the editor showed: compare like with like.
+                    if (!again || !rejected!.Contains(Codale.Core.Text.FimText.Tidy(text, prefix, suffix).Trim(), StringComparer.Ordinal)) return text;
                 }
                 return null;
             }

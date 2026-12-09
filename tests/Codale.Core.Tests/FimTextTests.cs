@@ -32,33 +32,64 @@ public sealed class FimTextTests
     }
 
     [Theory]
-    // Mid-line: one line, no restatement of the caret's line, no indent leaked after a bracket.
+    // Code after the caret on its line: only that line is finished, without what already follows it.
+    [InlineData("deck);", "        var score = PlayRound(", ");\n", "deck")]
+    [InlineData("deck);\n        return score;", "        var score = PlayRound(", ");\n", "deck")]
+    [InlineData("\n        deck", "        var score = PlayRound(", ");\n", "")]
+    [InlineData("                deck", "        var score = PlayRound(", ");\n", "deck")]
+    public void Code_after_the_caret_limits_the_proposal_to_its_line(string raw, string prefix, string suffix, string expected) =>
+        Assert.Equal(expected, FimText.Tidy(raw, prefix, suffix));
+
+    [Theory]
+    // The end of a line of code: no restatement of the caret's line, no indent leaked after a bracket, no repeat of what follows.
     [InlineData("best)\n{", "        if (score > ", "\n        {", "best)")]
     [InlineData("j = random.Next(i + 1);", "        var j = ", "\n", "random.Next(i + 1);")]
     [InlineData("                cards[j], cards[i]);", "        (cards[i], cards[j]) = (", "\n", "cards[j], cards[i]);")]
-    [InlineData("deck);", "        var score = PlayRound(", ");\n", "deck")]
-    [InlineData("\n        {", "        if (score > best)", "\n", "")]
     [InlineData("Count<CURSOR>", "        var n = items.", "\n", "Count")]
     [InlineData(" + 1;", "        var n = x", "\n", " + 1;")]
-    public void Mid_line_proposals_finish_only_the_caret_line(string raw, string prefix, string suffix, string expected) =>
+    public void Line_ends_are_finished_without_repeats(string raw, string prefix, string suffix, string expected) =>
         Assert.Equal(expected, FimText.Tidy(raw, prefix, suffix));
+
+    [Fact]
+    public void The_end_of_a_header_line_gets_the_whole_block()
+    {
+        const string raw = "\n        {\n            best = score;\n            winner = player;\n        }";
+        Assert.Equal(raw, FimText.Tidy(raw, "    {\n        if (score > best)", "\n        return winner;\n    }"));
+    }
 
     [Fact]
     public void A_block_on_an_empty_line_stops_where_the_following_code_begins()
     {
         const string suffix = "\n        var score = 0;\n        return score;\n    }";
-        var raw = "var deck = NewDeck(random);\n        var score = 0;\n        return score;\n    }";
-        Assert.Equal("var deck = NewDeck(random);", FimText.Tidy(raw, "{\n        ", suffix));
+        var raw = "var deck = NewDeck(random);\n        Shuffle(deck);\n        var score = 0;\n        return score;\n    }";
+        Assert.Equal("var deck = NewDeck(random);\n        Shuffle(deck);", FimText.Tidy(raw, "{\n        ", suffix));
     }
 
     [Fact]
-    public void An_empty_line_gets_one_statement_and_the_caret_indent_once()
+    public void An_empty_line_gets_the_whole_block_with_the_caret_indent_once()
     {
         var raw = "\n        if (done)\n        {\n            break;\n        }";
-        Assert.Equal("if (done)", FimText.Tidy(raw, "{\n        ", "\n    }"));
-        var longBlock = string.Join("\n", Enumerable.Range(0, 20).Select(i => $"        Step{i}();"));
-        Assert.Equal(1, FimText.MaxBlockLines);
-        Assert.Single(FimText.Tidy(longBlock, "{\n        ", "\n}").Split('\n'));
+        Assert.Equal("if (done)\n        {\n            break;\n        }", FimText.Tidy(raw, "    {\n        ", "\n    }"));
+        var longBlock = string.Join("\n", Enumerable.Range(0, 40).Select(i => $"        Step{i}();"));
+        Assert.Equal(40, FimText.Tidy(longBlock, "    {\n        ", "\n    }").Split('\n').Length);
+    }
+
+    [Fact]
+    public void A_block_never_closes_a_scope_the_code_after_the_caret_already_closes()
+    {
+        // The method's own "}" follows the caret: the model's copy of it, and the class it went on to write, are cut.
+        const string raw = "Save(order);\n        Log(order);\n    }\n\n    public void Next() { }";
+        Assert.Equal("Save(order);\n        Log(order);", FimText.Tidy(raw, "class A\n{\n    void Run()\n    {\n        ", "\n    }\n}"));
+        // A brace in a string or comment does not count.
+        Assert.Equal("Log(\"}\"); // }", FimText.Tidy("Log(\"}\"); // }", "void Run()\n{\n    ", "\n}"));
+    }
+
+    [Fact]
+    public void A_block_may_close_the_scope_it_opens_when_the_code_after_has_no_closer()
+    {
+        // A new method at the end of the class: the class's "}" follows, the method's does not.
+        const string raw = "\n        return a + b;\n    }";
+        Assert.Equal(raw, FimText.Tidy(raw, "class Calc\n{\n    public int Add(int a, int b) {", "\n}"));
     }
 
     [Fact]

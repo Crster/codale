@@ -215,13 +215,13 @@ public sealed partial class CodeEditor
     {
         EnsureMetrics();
         RefreshMaxLineCells();
+        UpdateGhostShift();
         UpdateExtent();
 
         var width = ViewportWidth;
         var height = ViewportHeight;
-        var totalRows = TotalRows;
-        var firstRow = Math.Clamp((int)(VerticalScroll / _lineHeight), 0, totalRows - 1);
-        var lastRow = Math.Clamp((int)((VerticalScroll + height) / _lineHeight), 0, totalRows - 1);
+        var firstRow = RowAtY(0);
+        var lastRow = RowAtY(height);
         var (firstLine, _) = LineOfRow(firstRow);
         var (lastLine, _) = LineOfRow(lastRow);
         _firstVisibleLine = firstLine;
@@ -272,7 +272,7 @@ public sealed partial class CodeEditor
                         FillSpan(ds, line, token.Start, token.Start + token.Length, CodePalette.Color(background), pastEnd: false, inset: 0);
     }
 
-    private float RowY(int row) => (float)(row * _lineHeight - VerticalScroll);
+    private float RowY(int row) => (float)(ShiftedRow(row) * _lineHeight - VerticalScroll);
 
     private void DrawLineBands(CanvasDrawingSession ds, int firstLine, int lastLine, double width, bool focused)
     {

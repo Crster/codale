@@ -1,6 +1,6 @@
 namespace Codale.Core.Text;
 
-/// <summary>Turns a fill-in-the-middle model's raw output into the one line the caret gets.</summary>
+/// <summary>Turns a completion model's raw output into the text the caret gets: the rest of a line, or a whole block.</summary>
 public static class FimText
 {
     private static readonly System.Buffers.SearchValues<char> Punctuation =
@@ -59,12 +59,6 @@ public static class FimText
     public const string CursorMarker = "<CURSOR>";
 
     /// <summary>
-    /// Lines kept from a proposal on an empty line: one statement, a small bit to Tab through rather than a block to
-    /// read and review (the next pause asks for the line after it).
-    /// </summary>
-    public const int MaxBlockLines = 1;
-
-    /// <summary>
     /// The code around the caret as one file with <see cref="CursorMarker"/> in its place, for an instruct model.
     /// Raw text, not JSON: a JSON string escapes quotes and brackets (<c>"</c>), and models copy the escapes back.
     /// </summary>
@@ -72,19 +66,27 @@ public static class FimText
         $"File: {(string.IsNullOrWhiteSpace(fileName) ? "(unsaved)" : fileName.Replace('\\', '/'))}\n<code>\n{prefix}{CursorMarker}{suffix}\n</code>";
 
     /// <summary>
-    /// The ghost text for an instruct model's raw insertion at the caret. With code before the caret on its line, only
-    /// that line is finished; on an empty line a short block is kept, up to where it starts repeating the code that
-    /// follows. Indentation the caret already has, a restatement of the caret's line and a repeat of the rest of the line
-    /// are dropped. Empty when nothing is left.
+    /// The ghost text for a model's raw insertion at the caret, with no limit on its length.
+    /// <list type="bullet">
+    /// <item>With code after the caret on its line, only that line is finished (a block cannot go in mid-line).</item>
+    /// <item>Otherwise (the end of a line, or an empty line) the whole block the model proposes is kept: the rest of the
+    /// statement and every line after it, up to where it starts repeating the code that already follows the caret or
+    /// closes a scope that the code after the caret already closes.</item>
+    /// </list>
+    /// Indentation the caret already has, a restatement of the caret's line and a repeat of the rest of the line are
+    /// dropped. Empty when nothing is left.
     /// </summary>
     public static string Tidy(string raw, string prefix, string suffix)
     {
         var text = raw.Replace("\r\n", "\n").Replace(CursorMarker, "", StringComparison.Ordinal);
-        var caretLine = prefix.Replace("\r\n", "\n");
-        caretLine = caretLine[(caretLine.LastIndexOf('\n') + 1)..];
+        prefix = prefix.Replace("\r\n", "\n");
+        suffix = suffix.Replace("\r\n", "\n");
+        var caretLine = prefix[(prefix.LastIndexOf('\n') + 1)..];
         var midLine = caretLine.Trim().Length > 0;
+        var lineEnd = suffix.IndexOf('\n');
+        var codeAfter = (lineEnd >= 0 ? suffix[..lineEnd] : suffix).Trim().Length > 0;
 
-        if (midLine)
+        if (codeAfter)
         {
             // A reply that starts on a new line says the caret's line is finished: its next line does not belong here.
             if (text.TrimStart(' ', '\t').StartsWith('\n'))
@@ -93,47 +95,196 @@ public static class FimText
             }
 
             text = FirstLine(text, suffix, prefix);
-            // The caret's own indentation copied into the middle of a line ("(" + "        cards[j]").
-            if (text.Length > 1 && char.IsWhiteSpace(text[0]) && char.IsWhiteSpace(text[1]))
-            {
-                text = text.TrimStart(' ', '\t');
-            }
-
-            return WithoutRestatedLine(caretLine, text);
+            return midLine ? WithoutRestatedLine(caretLine, WithoutLeakedIndent(text)) : text;
         }
 
-        var lines = text.TrimStart('\n').Split('\n').Select(l => l.TrimEnd()).ToList();
-        var next = suffix.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0);
-        var kept = new List<string>();
-        foreach (var line in lines)
+        var lines = text.Split('\n').Select(l => l.TrimEnd()).ToList();
+        if (midLine)
         {
-            // The model went on to write the code that already follows the caret.
-            if (kept.Count >= MaxBlockLines || (next is { Length: > 1 } && line.Trim() == next))
+            // The first line continues the caret's line; an empty one means the block starts on the next line.
+            var first = lines[0];
+            if (first.Trim().Length > 0)
+            {
+                if (caretLine[^1] is ' ' or '\t')
+                {
+                    first = first.TrimStart(' ', '\t');
+                }
+
+                first = WithoutRestatedLine(caretLine, WithoutLeakedIndent(first));
+            }
+
+            lines[0] = first;
+        }
+        else
+        {
+            // On an empty line the proposal starts at its first line of code, and the caret already sits on the indent.
+            while (lines.Count > 0 && lines[0].Trim().Length == 0)
+            {
+                lines.RemoveAt(0);
+            }
+
+            if (lines.Count > 0 && caretLine.Length > 0)
+            {
+                lines[0] = lines[0].TrimStart(' ', '\t');
+            }
+        }
+
+        lines = WithoutFollowingCode(lines, prefix, suffix, firstLineContinues: midLine);
+        while (lines.Count > 0 && lines[^1].Trim().Length == 0)
+        {
+            lines.RemoveAt(lines.Count - 1);
+        }
+
+        var block = string.Join("\n", lines);
+        return block.Trim().Length == 0 ? "" : block;
+    }
+
+    /// <summary>The caret's own indentation copied into the middle of a line ("(" + "        cards[j]").</summary>
+    private static string WithoutLeakedIndent(string text) =>
+        text.Length > 1 && char.IsWhiteSpace(text[0]) && char.IsWhiteSpace(text[1]) ? text.TrimStart(' ', '\t') : text;
+
+    /// <summary>
+    /// The proposal's lines up to where it runs into the code after the caret: a line that repeats one of the next
+    /// statements below, or a closing brace that closes a scope the code below already closes.
+    /// </summary>
+    private static List<string> WithoutFollowingCode(List<string> lines, string prefix, string suffix, bool firstLineContinues)
+    {
+        // The lines of real code after the caret's line: a model that has finished the block goes on to write them.
+        var following = suffix.Split('\n').Skip(1).Select(l => l.Trim()).Where(l => l.Length > 0).Take(8).ToList();
+        var anchors = following.Take(2).Where(l => l.Any(char.IsLetterOrDigit)).ToHashSet(StringComparer.Ordinal);
+
+        // Scopes opened before the caret whose closing brace is not in the code after it: the proposal may close those.
+        var closable = Math.Max(0, BraceDelta(prefix) - UnmatchedClosers(suffix));
+        var kept = new List<string>();
+        var depth = 0;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            if ((i > 0 || !firstLineContinues) && anchors.Contains(line.Trim()))
             {
                 break;
             }
 
+            // Brace by brace, so "} else {" and "})" are cut only past the closer that overshoots.
+            var (open, close, cut) = (0, 0, -1);
+            foreach (var (c, at) in Braces(line))
+            {
+                if (c == '{')
+                {
+                    open++;
+                }
+                else if (depth + open - ++close < -closable)
+                {
+                    cut = at;
+                    break;
+                }
+            }
+
+            if (cut >= 0)
+            {
+                var head = line[..cut].TrimEnd();
+                if (head.Trim().Length > 0)
+                {
+                    kept.Add(head);
+                }
+
+                return kept;
+            }
+
+            depth += open - close;
             kept.Add(line);
         }
 
-        while (kept.Count > 0 && kept[^1].Trim().Length == 0)
+        // An opening line the code below already starts with ("if (a)" + "\n{" before a "{" that is there): drop it.
+        // Closing lines stay: whether they belong is the brace count's call above.
+        for (var overlap = Math.Min(kept.Count - (firstLineContinues ? 1 : 0), following.Count); overlap > 0; overlap--)
         {
-            kept.RemoveAt(kept.Count - 1);
+            var tail = kept.Skip(kept.Count - overlap).Select(l => l.Trim()).ToList();
+            if (tail.SequenceEqual(following.Take(overlap), StringComparer.Ordinal) && !tail.Any(l => l.Contains('}')))
+            {
+                kept.RemoveRange(kept.Count - overlap, overlap);
+                break;
+            }
         }
 
-        if (kept.Count == 0)
+        return kept;
+    }
+
+    /// <summary>Opening minus closing braces in code, outside strings, character literals and comments.</summary>
+    private static int BraceDelta(string code) => Braces(code).Sum(b => b.Brace == '{' ? 1 : -1);
+
+    /// <summary>Closing braces in <paramref name="code"/> that close a scope opened before it.</summary>
+    private static int UnmatchedClosers(string code)
+    {
+        int depth = 0, unmatched = 0;
+        foreach (var (c, _) in Braces(code))
         {
-            return "";
+            if (c == '{')
+            {
+                depth++;
+            }
+            else if (depth > 0)
+            {
+                depth--;
+            }
+            else
+            {
+                unmatched++;
+            }
         }
 
-        // The caret already sits on the indent: the first line's own indent would double it.
-        if (caretLine.Length > 0)
+        return unmatched;
+    }
+
+    /// <summary>The braces of <paramref name="code"/> with their offsets, skipping strings, character literals and comments.</summary>
+    private static IEnumerable<(char Brace, int At)> Braces(string code)
+    {
+        var results = new List<(char, int)>();
+        for (var i = 0; i < code.Length; i++)
         {
-            kept[0] = kept[0].TrimStart(' ', '\t');
+            var c = code[i];
+            if (c == '/' && i + 1 < code.Length && code[i + 1] == '/')
+            {
+                var end = code.IndexOf('\n', i);
+                if (end < 0)
+                {
+                    break;
+                }
+
+                i = end;
+            }
+            else if (c == '/' && i + 1 < code.Length && code[i + 1] == '*')
+            {
+                var end = code.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    break;
+                }
+
+                i = end + 1;
+            }
+            else if (c is '"' or '\'' or '`')
+            {
+                // A literal ends at its closing quote on the same line (a template literal may span lines). A quote with
+                // no partner there is no literal: an apostrophe in a comment, a Rust lifetime.
+                var j = i + 1;
+                while (j < code.Length && code[j] != c && (c == '`' || code[j] != '\n'))
+                {
+                    j += code[j] == '\\' ? 2 : 1;
+                }
+
+                if (j < code.Length && code[j] == c)
+                {
+                    i = j;
+                }
+            }
+            else if (c is '{' or '}')
+            {
+                results.Add((c, i));
+            }
         }
 
-        var block = string.Join("\n", kept);
-        return block.Trim().Length == 0 ? "" : block;
+        return results;
     }
 
     /// <summary>

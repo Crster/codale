@@ -297,23 +297,25 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Usage" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <TextBlock VerticalAlignment="Center" Style="{StaticResource RailFlyoutTitle}" Text="Usage" />
+                                        <Button
+                                            Width="24"
+                                            Height="24"
+                                            AutomationProperties.Name="Usage details"
+                                            Click="OnUsageDetailsClick"
+                                            Style="{StaticResource ShellIconButton}"
+                                            ToolTipService.ToolTip="Open the usage page in your browser">
+                                            <FontIcon FontSize="12" Glyph="&#xE8A7;" />
+                                        </Button>
+                                    </StackPanel>
                                     <TextBlock
-                                        Grid.Column="1"
+                                        Grid.Column="2"
+                                        VerticalAlignment="Center"
                                         Style="{StaticResource RailFlyoutNote}"
                                         Text="{x:Bind Session.Status.CliName, Mode=OneWay}"
                                         TextTrimming="CharacterEllipsis"
                                         TextWrapping="NoWrap" />
-                                    <Button
-                                        Grid.Column="2"
-                                        Width="24"
-                                        Height="24"
-                                        AutomationProperties.Name="Usage details"
-                                        Click="OnUsageDetailsClick"
-                                        Style="{StaticResource ShellIconButton}"
-                                        ToolTipService.ToolTip="Open the usage page in your browser">
-                                        <FontIcon FontSize="12" Glyph="&#xE8A7;" />
-                                    </Button>
                                 </Grid>
 
                                 <TextBlock

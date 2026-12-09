@@ -41,7 +41,7 @@ public sealed partial class CodeEditor
 
     /// <summary>Top of a line's first row in view coordinates; the line past the end is the bottom of the text.</summary>
     private double LineTop(int line) =>
-        (line >= _model.Buffer.LineCount ? TotalRows : FirstRowOf(Math.Max(0, line))) * _lineHeight - VerticalScroll;
+        RowY(line >= _model.Buffer.LineCount ? TotalRows : FirstRowOf(Math.Max(0, line)));
 
     private void DrawDiffMarkers(CanvasDrawingSession ds, double viewportHeight)
     {
@@ -122,8 +122,9 @@ public sealed partial class CodeEditor
     }
 
     /// <summary>
-    /// The previous version of the hovered hunk, in a panel laid over the current lines (or, for a
-    /// pure deletion, just below the seam), with the old line numbers in its own gutter.
+    /// The previous version of the hovered hunk, in a panel laid exactly over the current lines (or, for a pure
+    /// deletion, just below the seam). Old line i sits on the same row and column as the current line i, so moving
+    /// the pointer on and off the bar flips between the two versions without anything shifting.
     /// </summary>
     private void DrawDiffPeek(CanvasDrawingSession ds, double width, double height)
     {
@@ -137,7 +138,10 @@ public sealed partial class CodeEditor
         var top = (float)LineTop(marker.StartLine);
         var left = (float)(DiffBarX + DiffBarWidth + 3);
         var right = (float)(width - VBarHoverWidth - 4);
-        var panelHeight = (float)(rows * _lineHeight + 8);
+        // On the row grid, no padding: the panel covers the whole current hunk (the old version replaces all of it)
+        // and as many rows as the old version needs, whichever is taller.
+        var hunkHeight = marker.LineCount == 0 ? 0 : LineTop(marker.StartLine + marker.LineCount) - top;
+        var panelHeight = (float)Math.Max(rows * _lineHeight, hunkHeight);
         if (top + panelHeight > height && top - panelHeight > 0 && marker.LineCount == 0)
         {
             top -= panelHeight;
@@ -155,7 +159,7 @@ public sealed partial class CodeEditor
                 var text = marker.OldLines[i].TrimEnd('\r');
                 using var layout = new CanvasTextLayout(Device, text.Length == 0 ? " " : text, _textFormat, 0f, (float)_lineHeight);
                 layout.Options = Microsoft.Graphics.Canvas.Text.CanvasDrawTextOptions.EnableColorFont;
-                ds.DrawTextLayout(layout, textX, top + 4 + (float)(i * _lineHeight), Brush(_baseText));
+                ds.DrawTextLayout(layout, textX, top + (float)(i * _lineHeight), Brush(_baseText));
             }
 
             var note = marker.OldLines.Count == 0
@@ -165,7 +169,7 @@ public sealed partial class CodeEditor
             {
                 using var layout = new CanvasTextLayout(Device, note, _textFormat, 0f, (float)_lineHeight);
                 layout.Options = Microsoft.Graphics.Canvas.Text.CanvasDrawTextOptions.EnableColorFont;
-                ds.DrawTextLayout(layout, textX, top + 4 + (float)((rows - 1) * _lineHeight), Brush(_lineNumberText));
+                ds.DrawTextLayout(layout, textX, top + (float)((rows - 1) * _lineHeight), Brush(_lineNumberText));
             }
         }
     }

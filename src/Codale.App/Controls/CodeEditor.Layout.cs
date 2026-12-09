@@ -689,7 +689,7 @@ public sealed partial class CodeEditor
     private DocumentPosition PositionAt(Windows.Foundation.Point point)
     {
         EnsureMetrics();
-        var row = Math.Clamp((int)Math.Floor((point.Y + VerticalScroll) / _lineHeight), 0, TotalRows - 1);
+        var row = RowAtY(point.Y);
         var (line, rowInLine) = LineOfRow(row);
         return new DocumentPosition(line, ColumnAt(line, rowInLine, point.X - TextLeft + _scrollX));
     }

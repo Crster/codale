@@ -429,7 +429,7 @@ public sealed partial class CodeEditor
         // Clicks in the gutter: the bookmark strip toggles, the numbers select whole lines.
         if (position.X < GutterWidth)
         {
-            var row = Math.Clamp((int)Math.Floor((position.Y + VerticalScroll) / _lineHeight), 0, TotalRows - 1);
+            var row = RowAtY(position.Y);
             var (line, _) = LineOfRow(row);
             if (position.X < BookmarkMargin)
             {
@@ -615,7 +615,7 @@ public sealed partial class CodeEditor
         EnsureMetrics();
         _dragMode = DragMode.Column;
         _columnAnchorX = position.X - TextLeft + _scrollX;
-        _columnAnchorRow = Math.Clamp((int)Math.Floor((position.Y + VerticalScroll) / _lineHeight), 0, TotalRows - 1);
+        _columnAnchorRow = RowAtY(position.Y);
         ExtendDrag(position);
     }
 
@@ -649,7 +649,7 @@ public sealed partial class CodeEditor
             case DragMode.Column:
                 {
                     // A box: the same pixel span on every row between the anchor and the pointer.
-                    var row = Math.Clamp((int)Math.Floor((position.Y + VerticalScroll) / _lineHeight), 0, TotalRows - 1);
+                    var row = RowAtY(position.Y);
                     var x = Math.Max(0, position.X - TextLeft + _scrollX);
                     var list = new List<Selection>();
                     var step = row >= _columnAnchorRow ? 1 : -1;
