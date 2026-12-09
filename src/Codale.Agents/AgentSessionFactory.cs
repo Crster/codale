@@ -23,6 +23,9 @@ public sealed record AgentSessionRequest
     public int? ContextWindow { get; init; }
     public IReadOnlyDictionary<string, bool>? CodexFeatures { get; init; }
     public CodexCustomProvider? CodexProvider { get; init; }
+
+    /// <summary>Codex's web search mode (<c>-c web_search=</c>): "live", "cached" or "disabled"; null keeps the CLI's own.</summary>
+    public string? CodexWebSearch { get; init; }
     public string? BackgroundShellGuardCommand { get; init; }
     public string? DisallowedTools { get; init; }
     public bool? Chrome { get; init; }
@@ -58,6 +61,7 @@ public sealed class AgentSessionFactory : IAgentSessionFactory
                 ContextWindow = request.ContextWindow,
                 Features = request.CodexFeatures,
                 CustomProvider = request.CodexProvider,
+                WebSearch = request.CodexWebSearch,
             }),
             "claude" => new ClaudeAgentSession(new ClaudeSessionOptions
             {

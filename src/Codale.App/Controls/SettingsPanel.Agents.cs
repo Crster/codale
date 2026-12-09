@@ -12,7 +12,7 @@ namespace Codale.App.Controls;
 
 /// <summary>
 /// Settings, Agents: the Multi Agent team's setup. One card per agent with the CLI and account it runs
-/// on, its model and effort, and the memory it has built up. Changes are saved at once to the application
+/// on, its model, and the memory it has built up. Effort is fixed per role and only shown. Changes are saved at once to the application
 /// database (the team is global, not per project) and open Multi Agent tabs follow them.
 /// </summary>
 public sealed partial class SettingsPanel
@@ -56,7 +56,7 @@ public sealed partial class SettingsPanel
             foreach (var role in WorkforceRole.All)
             {
                 var config = WorkforceResolvedConfig.For(role, saved, _settings.DefaultChatCli, choices, aliases);
-                _agentConfigs.Add(new(role.Id, config.CliId, config.Profile, config.Model, config.Effort));
+                _agentConfigs.Add(new(role.Id, config.CliId, config.Profile, config.Model));
                 AgentsPanel.Children.Add(AgentCard(role, choices, build));
             }
         }
@@ -97,16 +97,6 @@ public sealed partial class SettingsPanel
         var profileBox = new ComboBox { Width = 280, ItemsSource = profiles, DisplayMemberPath = nameof(ProviderChoice.Label) };
         profileBox.SelectedItem = profiles.FirstOrDefault(choice => choice.CliId == config.CliId && string.Equals(choice.Name, config.Profile, StringComparison.OrdinalIgnoreCase));
         var modelBox = new ComboBox { Width = 280, DisplayMemberPath = nameof(AgentOption.Name), PlaceholderText = "Loading models…" };
-        var effortBox = new ComboBox { Width = 160, DisplayMemberPath = nameof(AgentOption.Name) };
-
-        void FillEfforts()
-        {
-            var current = AgentConfig(role.Id);
-            var efforts = new List<AgentOption> { CliDefault };
-            efforts.AddRange(WorkforceResolvedConfig.Efforts(current.CliId).Select(level => new AgentOption(level, char.ToUpperInvariant(level[0]) + level[1..])));
-            effortBox.ItemsSource = efforts;
-            effortBox.SelectedItem = efforts.FirstOrDefault(option => option.Id == current.Effort) ?? CliDefault;
-        }
 
         void FillModels(IReadOnlyList<AgentModelInfo> models)
         {
@@ -144,7 +134,6 @@ public sealed partial class SettingsPanel
             FillModels(models);
         }
 
-        FillEfforts();
         FillModels([]);
         _ = LoadModelsAsync();
 
@@ -153,12 +142,8 @@ public sealed partial class SettingsPanel
             if (_fillingAgents || profileBox.SelectedItem is not ProviderChoice choice) return;
             var current = AgentConfig(role.Id);
             if (current.CliId == choice.CliId && string.Equals(current.Profile, choice.Name, StringComparison.OrdinalIgnoreCase)) return;
-            // Another CLI or account has its own models and efforts.
-            var effort = current.Effort is { } level && WorkforceResolvedConfig.Efforts(choice.CliId).Contains(level) ? level : null;
-            SaveAgent(new(role.Id, choice.CliId, choice.Name, null, effort));
-            _fillingAgents = true;
-            FillEfforts();
-            _fillingAgents = false;
+            // Another CLI or account has its own models.
+            SaveAgent(new(role.Id, choice.CliId, choice.Name, null));
             FillModels([]);
             _ = LoadModelsAsync();
         };
@@ -166,11 +151,6 @@ public sealed partial class SettingsPanel
         {
             if (_fillingAgents || modelBox.SelectedItem is not AgentOption option) return;
             SaveAgent(AgentConfig(role.Id) with { Model = option.Id });
-        };
-        effortBox.SelectionChanged += (_, _) =>
-        {
-            if (_fillingAgents || effortBox.SelectedItem is not AgentOption option) return;
-            SaveAgent(AgentConfig(role.Id) with { Effort = option.Id });
         };
 
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
@@ -180,7 +160,8 @@ public sealed partial class SettingsPanel
             ? "The manager plans and checks the work: a stronger model helps here."
             : "The model this agent thinks with.", modelBox));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
-        rows.Children.Add(AgentRow("Effort", "How long the model reasons before it acts.", effortBox));
+        rows.Children.Add(AgentRow("Effort", "How long the model reasons before it acts. Set for each role, to suit its work.",
+            new TextBlock { Text = WorkforceEffort.Describe(role), VerticalAlignment = VerticalAlignment.Center }));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
 
         var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = "Global lessons the agent saved while working; it recalls them on later jobs in any project. What it learns about one project is kept in that workspace." };

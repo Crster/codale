@@ -16,6 +16,8 @@
     Unloaded="OnUnloaded">
 
     <UserControl.Resources>
+        <views:AttachmentGlyphConverter x:Key="AttachmentGlyph" />
+
         <!--  The typing surface, as in a chat's composer: nothing but text and placeholder, so the card is the input.  -->
         <Style x:Key="ComposerTextBox" TargetType="TextBox">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
@@ -245,6 +247,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <TextBox
                     x:Name="Input"
@@ -270,13 +273,30 @@
                 <Grid Grid.Row="1" Margin="0,4,0,0" ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
+                    <!--  Files for the manager, as the chat's composer takes them: the same picker.  -->
+                    <Button
+                        Width="30"
+                        Height="30"
+                        Padding="0"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="Attach files"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="OnAttachClick"
+                        CornerRadius="6"
+                        ToolTipService.ToolTip="Attach images, a PDF or text files (or paste them)">
+                        <FontIcon FontSize="14" Glyph="&#xE723;" />
+                    </Button>
+
                     <!--  Work set for later: the manager schedules it when you ask for "tonight", "at 9" or "every day".  -->
                     <Button
+                        Grid.Column="1"
                         Height="26"
                         Padding="8,0"
                         VerticalAlignment="Center"
@@ -338,7 +358,7 @@
                     </Button>
 
                     <TextBlock
-                        Grid.Column="1"
+                        Grid.Column="2"
                         Margin="4,0,0,0"
                         VerticalAlignment="Center"
                         FontSize="11.5"
@@ -347,7 +367,7 @@
                         TextTrimming="CharacterEllipsis" />
 
                     <Button
-                        Grid.Column="3"
+                        Grid.Column="4"
                         Width="32"
                         Height="32"
                         Padding="0"
@@ -358,7 +378,7 @@
                         ToolTipService.ToolTip="Send (Enter). While the team works, the manager reads it as soon as it is free.">
                         <FontIcon FontSize="14" Glyph="&#xE74A;" />
                     </Button>
-                    <Grid Grid.Column="2" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
+                    <Grid Grid.Column="3" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
                         <Border
                             Width="32"
                             Height="32"
@@ -385,6 +405,69 @@
                         </Button>
                     </Grid>
                 </Grid>
+
+                <!--  The files staged for the next message: a chip each, with its preview and its remove; the notice says why a file was refused.  -->
+                <StackPanel Grid.Row="2">
+                    <ItemsControl
+                        Margin="0,6,0,0"
+                        ItemsSource="{x:Bind ViewModel.Attachments}"
+                        Visibility="{x:Bind ViewModel.HasAttachments, Mode=OneWay}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ComposerAttachment">
+                                <Border
+                                    Padding="4,0,2,0"
+                                    BorderBrush="{ThemeResource ShellInputStrokeBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
+                                    <StackPanel Orientation="Horizontal" Spacing="2">
+                                        <Button
+                                            Padding="6,2"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Click="OnAttachmentChipClick"
+                                            Tag="{Binding}"
+                                            ToolTipService.ToolTip="{x:Bind Name}">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon FontSize="12" Glyph="{x:Bind Kind, Converter={StaticResource AttachmentGlyph}}" />
+                                                <TextBlock
+                                                    MaxWidth="200"
+                                                    FontSize="11.5"
+                                                    Text="{x:Bind Name}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button
+                                            Width="24"
+                                            Height="24"
+                                            Padding="0"
+                                            AutomationProperties.Name="Remove attachment"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Click="OnAttachmentRemoveClick"
+                                            CornerRadius="12"
+                                            Tag="{Binding}"
+                                            ToolTipService.ToolTip="Remove">
+                                            <FontIcon FontSize="10" Glyph="&#xE711;" />
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock
+                        Margin="2,6,0,0"
+                        FontSize="11.5"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{x:Bind ViewModel.AttachmentNotice, Mode=OneWay}"
+                        TextWrapping="Wrap"
+                        Visibility="{x:Bind ViewModel.HasAttachmentNotice, Mode=OneWay}" />
+                </StackPanel>
             </Grid>
         </Border>
     </Grid>

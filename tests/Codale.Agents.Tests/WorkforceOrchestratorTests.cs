@@ -99,6 +99,78 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task The_senior_takes_spillover_coding_beside_a_busy_junior_and_may_edit_only_then()
+    {
+        static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
+        var junior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild checkout") => "<delegate to=\"junior\">Build checkout.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nFix the footer") =>
+                "<delegate to=\"senior\" writes=\"true\">Fix the footer in Footer.cs.</delegate><delegate to=\"senior\">Review the plan.</delegate>",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        {
+            Hold = (role, _) => role == "junior" ? junior.Task : Task.CompletedTask,
+            Approvals = role => role == "senior" ? [("Edit", Input("""{"file_path":"C:\\work\\shop\\Footer.cs"}"""))] : [],
+        };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var first = team.SendAsync("Build checkout");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        var second = team.SendAsync("Fix the footer");
+
+        // The coding task does not wait for the junior: both senior tasks finish and report while the junior still works.
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("from=\"senior\"")));
+        Assert.False(first.IsCompleted);
+        var seniorPrompts = factory.Prompts("senior");
+        Assert.StartsWith(WorkforceProtocol.OverflowHeader, seniorPrompts[0]);
+        Assert.StartsWith("[Task from the Manager]", seniorPrompts[1]);
+
+        // Only the coding task may edit files, and it runs on low effort; planning switches back to high in the same session.
+        var session = factory.Sessions.Single(s => s.Role == "senior");
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny], session.Decisions.Select(d => d.Behavior));
+        Assert.Equal("low", session.SpawnEffort);
+        Assert.Equal(["high"], session.EffortSwitches);
+        Assert.Equal("low", factory.Sessions.Single(s => s.Role == "junior").SpawnEffort);
+
+        junior.SetResult();
+        await first;
+        await second;
+    }
+
+    [Fact]
+    public async Task Senior_and_devops_are_grounded_in_live_web_search()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role == "manager" && prompt.Contains("[Message from the human]")
+            ? "<delegate to=\"senior\">Pick a queue library.</delegate><delegate to=\"devops\">Set up CI.</delegate><delegate to=\"junior\">Build it.</delegate>"
+            : "Done.");
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Add a job queue");
+
+        foreach (var role in new[] { "senior", "devops" })
+        {
+            var request = factory.Sessions.Single(s => s.Role == role).Request;
+            Assert.Equal("live", request.CodexWebSearch);
+            Assert.Contains("Search grounding:", request.SystemPromptAppend);
+        }
+
+        var junior = factory.Sessions.Single(s => s.Role == "junior").Request;
+        Assert.Null(junior.CodexWebSearch);
+        Assert.DoesNotContain("Search grounding:", junior.SystemPromptAppend);
+    }
+
+    [Fact]
+    public void A_delegation_can_be_marked_as_a_coding_task()
+    {
+        var reply = WorkforceProtocol.Parse("<delegate to='senior' writes=\"true\">Fix it.</delegate><delegate writes=\"no\" to=\"junior\">Build it.</delegate>");
+        Assert.Equal([new("senior", "Fix it.", Writes: true), new("junior", "Build it.")], reply.Delegations);
+        Assert.Equal("", reply.Text);
+    }
+
+    [Fact]
     public async Task A_failed_specialist_is_reported_to_the_manager_not_thrown()
     {
         var factory = new ScriptedFactory((role, prompt) => role == "manager"
@@ -400,7 +472,7 @@ public sealed class WorkforceOrchestratorTests
             var instructions = request.SystemPromptAppend ?? "";
             var role = WorkforceRole.All.First(r => instructions.StartsWith(r.Instructions, StringComparison.Ordinal)).Id;
             Assert.Equal("manual", request.PermissionMode);
-            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold };
+            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold, SpawnEffort = request.Effort, Request = request };
             Sessions.Add(session);
             return session;
         }
@@ -418,6 +490,11 @@ public sealed class WorkforceOrchestratorTests
         public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
 
         public Func<string, string, Task>? Hold { get; init; }
+
+        /// <summary>The effort the session was started with, then each one it was switched to.</summary>
+        public string? SpawnEffort { get; init; }
+        public AgentSessionRequest Request { get; init; } = null!;
+        public List<string?> EffortSwitches { get; } = [];
 
         public Task SendAsync(UserTurn turn, CancellationToken ct = default)
         {
@@ -446,7 +523,7 @@ public sealed class WorkforceOrchestratorTests
 
         public Task InterruptAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task<bool> TrySetPermissionModeAsync(string mode, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> TrySetModelEffortAsync(string? model, string? effort, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> TrySetModelEffortAsync(string? model, string? effort, CancellationToken ct = default) { EffortSwitches.Add(effort); return Task.FromResult(true); }
         public Task RespondToApprovalAsync(string requestId, ApprovalDecision decision, CancellationToken ct = default) { Decisions.Add(decision); return Task.CompletedTask; }
         public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<AgentModelInfo>>([]);
         public ValueTask DisposeAsync() { Disposed = true; _events.Writer.TryComplete(); return ValueTask.CompletedTask; }

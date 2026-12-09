@@ -1,3 +1,5 @@
+using Codale.Core.Agents;
+
 namespace Codale.Agents.Workforce;
 
 public enum WorkforceAgentState
@@ -82,6 +84,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     // Everything below is guarded by _gate.
     private readonly List<InboxItem> _inbox = [];
     private readonly List<string> _notes = [];
+
+    /// <summary>The files the human attached during the current job: specialists see them with their briefs. Cleared when the team is idle.</summary>
+    private readonly List<TurnAttachment> _jobFiles = [];
     private readonly Dictionary<string, Task> _lanes = [with(StringComparer.Ordinal)];
     private readonly SortedDictionary<int, WorkforceTaskStatus> _tasks = [];
     private readonly Dictionary<string, WorkforceScheduledTask> _scheduled = [with(StringComparer.OrdinalIgnoreCase)];
@@ -97,7 +102,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
     private abstract record InboxItem;
 
-    private sealed record HumanItem(string Text) : InboxItem;
+    private sealed record HumanItem(string Text, IReadOnlyList<TurnAttachment> Attachments) : InboxItem;
 
     private sealed record ReportsItem(IReadOnlyList<WorkforceTaskReport> Reports) : InboxItem;
 
@@ -182,7 +187,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     /// Gives the human's message to the manager, now or as soon as it finishes its turn: it never waits for the team.
     /// The task completes when the team next has nothing left to do. Never throws.
     /// </summary>
-    public Task SendAsync(string text) => Post(new HumanItem(text));
+    public Task SendAsync(string text, IReadOnlyList<TurnAttachment>? attachments = null) => Post(new HumanItem(text, attachments ?? []));
 
     private Task Post(InboxItem item)
     {
@@ -237,6 +242,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     {
         var manager = _agents[WorkforceRole.ManagerId];
         var human = items.OfType<HumanItem>().Select(h => h.Text).ToArray();
+        var files = items.OfType<HumanItem>().SelectMany(h => h.Attachments).ToArray();
         var reports = items.OfType<ReportsItem>().SelectMany(r => r.Reports).ToArray();
         var reminders = items.OfType<ReminderItem>().Select(r => r.Task).ToArray();
         notes = [.. notes, .. items.OfType<NoteItem>().Select(n => n.Text)];
@@ -250,6 +256,10 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             rounds = _roundsOnReports;
             status = [.. _tasks.Values];
             scheduled = [.. _scheduled.Values];
+            foreach (var file in files)
+            {
+                if (!_jobFiles.Any(j => string.Equals(j.Path, file.Path, StringComparison.OrdinalIgnoreCase))) _jobFiles.Add(file);
+            }
         }
 
         var body = WorkforceProtocol.ManagerMessage(human, reports, reminders, notes, status, scheduled, _time.GetUtcNow(), _time.LocalTimeZone);
@@ -261,7 +271,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
         try
         {
-            var turn = await manager.RunAsync(prompt, ct);
+            var turn = await manager.RunAsync(prompt, ct, files);
             var reply = WorkforceProtocol.Parse(turn.Text);
             Remember(manager.Role, reply);
             if (turn.Failed)
@@ -327,11 +337,13 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                     continue;
                 }
 
+                // Spillover coding for a read-only role runs on that agent's own lane, beside the agents that change files.
+                var writes = delegation.Writes && role.TakesOverflow;
                 var lane = LaneOf(role);
                 var previous = _lanes.GetValueOrDefault(lane) ?? Task.CompletedTask;
                 if (!previous.IsCompleted) queued.Add(new WorkforceQueued(role.Id, id, delegation.Task));
-                _tasks[id] = new(id, role.Id, delegation.Task, Running: false);
-                _lanes[lane] = Chain(previous, () => RunTaskAsync(id, role, delegation.Task, batch, scheduleId));
+                _tasks[id] = new(id, role.Id, delegation.Task, Running: false, writes);
+                _lanes[lane] = Chain(previous, () => RunTaskAsync(id, role, delegation.Task, batch, scheduleId, writes));
             }
         }
 
@@ -339,7 +351,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         UpdateBusy();
     }
 
-    private async Task RunTaskAsync(int id, WorkforceRole role, string task, Batch batch, string? scheduleId)
+    private async Task RunTaskAsync(int id, WorkforceRole role, string task, Batch batch, string? scheduleId, bool writes)
     {
         WorkforceTurn? turn = null;
         try
@@ -350,7 +362,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 if (_tasks.TryGetValue(id, out var status)) _tasks[id] = status with { Running = true };
             }
 
-            turn = await RunSpecialistAsync(role, task, id, batch.Token);
+            turn = await RunSpecialistAsync(role, task, id, batch.Token, writes);
         }
         catch (OperationCanceledException)
         {
@@ -384,12 +396,14 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         StartPumpLocked();
     }
 
-    private async Task<WorkforceTurn> RunSpecialistAsync(WorkforceRole role, string task, int taskId, CancellationToken ct)
+    private async Task<WorkforceTurn> RunSpecialistAsync(WorkforceRole role, string task, int taskId, CancellationToken ct, bool writes)
     {
         Raise(new WorkforceDelegated(role.Id, task, taskId));
-        Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, "Starting", task));
-        var prompt = WorkforceProtocol.WithMemory(task, Recall(role.Id, task), "[Task from the Manager]");
-        var turn = await _agents[role.Id].RunAsync(prompt, ct);
+        Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, writes ? "Starting a coding task" : "Starting", task));
+        var prompt = WorkforceProtocol.WithMemory(task, Recall(role.Id, task), writes ? WorkforceProtocol.OverflowHeader : "[Task from the Manager]");
+        IReadOnlyList<TurnAttachment> files;
+        lock (_gate) files = [.. _jobFiles];
+        var turn = await _agents[role.Id].RunAsync(prompt, ct, files, writes);
         var reply = WorkforceProtocol.Parse(turn.Text);
         Remember(role, reply);
         var report = new WorkforceTurn(reply.Text, turn.Failed, turn.Error);
@@ -418,7 +432,11 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             changed = busy != _busy;
             _busy = busy;
             if (busy) _idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-            else if (changed) (done, _idle) = (_idle, null);
+            else if (changed)
+            {
+                (done, _idle) = (_idle, null);
+                _jobFiles.Clear();
+            }
             idle = _idle?.Task ?? Task.CompletedTask;
         }
 

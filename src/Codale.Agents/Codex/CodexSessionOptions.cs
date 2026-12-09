@@ -82,6 +82,12 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
     public IReadOnlyDictionary<string, bool>? Features { get; init; }
 
     /// <summary>
+    /// Web search mode (<c>-c web_search=</c>): "live" fetches current pages, "cached" reads OpenAI's index (the CLI's
+    /// default), "disabled" turns it off. Null keeps the configured one.
+    /// </summary>
+    public string? WebSearch { get; init; }
+
+    /// <summary>
     /// Extra environment variables for the CLI process, layered over the inherited
     /// environment - how a custom API endpoint (OPENAI_BASE_URL and friends) reaches the CLI.
     /// Null leaves the environment untouched.
@@ -142,6 +148,12 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
         {
             args.Add("-c");
             args.Add($"{key}={value}");
+        }
+
+        if (WebSearch is "live" or "cached" or "disabled")
+        {
+            args.Add("-c");
+            args.Add($"web_search='{WebSearch}'");
         }
 
         foreach (var (name, on) in Features ?? new Dictionary<string, bool>())

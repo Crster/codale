@@ -220,6 +220,48 @@
                             Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
                     </StackPanel>
                 </Grid>
+
+                <!--  Today's usage, and how much of its account's plan is left (shared by every agent on that account).  -->
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Spacing="5"
+                        ToolTipService.ToolTip="Tokens and turns this agent used today">
+                        <FontIcon
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Glyph="&#xE9D9;" />
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            MaxLines="1"
+                            Text="{x:Bind Agent.UsageText, Mode=OneWay}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Spacing="6"
+                        ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
+                        Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
+                        <ProgressBar
+                            Width="44"
+                            VerticalAlignment="Center"
+                            Maximum="100"
+                            Value="{x:Bind Agent.Quota.Worst, Mode=OneWay, FallbackValue=0}" />
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            MaxLines="1"
+                            Text="{x:Bind Agent.Quota.Summary, Mode=OneWay, FallbackValue=''}" />
+                    </StackPanel>
+                </Grid>
             </StackPanel>
 
             <!--  Small: the task it has, or last had.  -->

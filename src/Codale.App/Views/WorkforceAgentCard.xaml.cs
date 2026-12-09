@@ -66,7 +66,7 @@ public sealed partial class WorkforceAgentCard : UserControl
         {
             field = value;
             // Only the grown card holds list rows: a small card's conversation costs nothing to keep off screen.
-            TalkList.ItemsSource = value ? Agent.Conversation : null;
+            TalkList.ItemsSource = value ? Agent.Shown : null;
             // Closed, it lets go of any earlier lines that were read back: they are still in the database.
             if (!value) Agent?.TrimToRecent();
             Talk.Visibility = value ? Visibility.Visible : Visibility.Collapsed;

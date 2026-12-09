@@ -34,6 +34,17 @@ public sealed class CodexSessionOptionsTests
     }
 
     [Fact]
+    public void A_web_search_mode_becomes_a_config_override_and_none_leaves_it_alone()
+    {
+        var args = new CodexSessionOptions { WorkingDirectory = ".", WebSearch = "live" }.BuildArguments().ToList();
+        Assert.Contains("-c web_search='live'", string.Join(' ', args));
+        Assert.Equal("app-server", args[^1]);
+
+        Assert.DoesNotContain("web_search", string.Join(' ', new CodexSessionOptions { WorkingDirectory = "." }.BuildArguments()));
+        Assert.DoesNotContain("web_search", string.Join(' ', new CodexSessionOptions { WorkingDirectory = ".", WebSearch = "bogus' -c x='y" }.BuildArguments()));
+    }
+
+    [Fact]
     public void No_feature_switches_leave_codex_features_alone()
     {
         var tail = string.Join(' ', new CodexSessionOptions { WorkingDirectory = "." }.BuildArguments());

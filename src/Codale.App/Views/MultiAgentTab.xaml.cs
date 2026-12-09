@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Numerics;
 
 using Codale.Agents.Workforce;
+using Codale.App.Services;
 using Codale.App.ViewModels;
+using Codale.Core.Agents;
+using Codale.Core.Text;
 
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Geometry;
@@ -13,6 +16,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
 using Windows.Foundation;
+using Windows.Storage.Pickers;
 using Windows.UI;
 
 
@@ -48,6 +52,9 @@ public sealed partial class MultiAgentTab : UserControl
 
     /// <summary>The gear was clicked: the window opens Settings on Agents, where each agent's CLI, account, model and effort are set.</summary>
     public event EventHandler? SettingsRequested;
+
+    /// <summary>The project window that owns this tab's file picker.</summary>
+    public IWindowOwner? Owner { get; set; }
 
     public MultiAgentViewModel ViewModel
     {
@@ -387,10 +394,43 @@ public sealed partial class MultiAgentTab : UserControl
 
     private void OnSendClick(object sender, RoutedEventArgs e) => _ = SendAsync();
 
+    /// <summary>The attach button: the chat composer's picker, with the same file types.</summary>
+    private async void OnAttachClick(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
+        foreach (var type in TurnAttachment.PickerExtensions) picker.FileTypeFilter.Add(type);
+
+        // A packaged picker needs to be told which window owns it.
+        PickerOwner.Attach(picker, Owner?.WindowHandle);
+
+        foreach (var file in await picker.PickMultipleFilesAsync())
+        {
+            ViewModel.TryAddAttachment(file.Path);
+        }
+    }
+
+    /// <summary>A click on a chip previews the file, as a chat's attachment pill does.</summary>
+    private async void OnAttachmentChipClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: ComposerAttachment attachment }) return;
+        var kind = attachment.Kind switch
+        {
+            TurnAttachmentKind.Image => PromptPillKind.Image,
+            TurnAttachmentKind.Pdf => PromptPillKind.Pdf,
+            _ => PromptPillKind.Text,
+        };
+        await PromptPillVisuals.OpenAsync(XamlRoot, kind, attachment.Name, attachment.Path);
+    }
+
+    private void OnAttachmentRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ComposerAttachment attachment }) ViewModel.RemoveAttachment(attachment);
+    }
+
     /// <summary>Sends at any time: while the team works, the message waits for the manager with everything else.</summary>
     private Task SendAsync()
     {
-        if (ViewModel.Draft.Trim().Length == 0) return Task.CompletedTask;
+        if (ViewModel.Draft.Trim().Length == 0 && !ViewModel.HasAttachments) return Task.CompletedTask;
         try
         {
             // What you say and what the manager answers is the manager's conversation: it takes the room.
