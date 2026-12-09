@@ -9,8 +9,26 @@ public sealed record WorkforceDelegation(string AgentId, string Task);
 /// <summary>A lesson an agent asked to keep, and where: this project's memory or its global one.</summary>
 public sealed record WorkforceMemoryDraft(string Title, string Text, WorkforceMemoryScope Scope);
 
+/// <summary>
+/// Work the manager set for later. <paramref name="AgentId"/> is a specialist, or null for a reminder to the manager itself;
+/// <paramref name="At"/> and <paramref name="In"/> say when (one of them), <paramref name="Every"/> how often it comes back.
+/// </summary>
+public sealed record WorkforceScheduleDraft(string? AgentId, string Task, string? At, string? In, string? Every);
+
 /// <summary>What an agent's reply holds once its protocol blocks are taken out.</summary>
-public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegation> Delegations, IReadOnlyList<WorkforceMemoryDraft> Memories);
+public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegation> Delegations, IReadOnlyList<WorkforceMemoryDraft> Memories)
+{
+    public IReadOnlyList<WorkforceScheduleDraft> Schedules { get; init; } = [];
+
+    /// <summary>The ids of scheduled tasks the manager cancelled.</summary>
+    public IReadOnlyList<string> Unschedules { get; init; } = [];
+}
+
+/// <summary>A specialist's finished task, as the manager reads it. <paramref name="ScheduleId"/> is set when the schedule started it.</summary>
+public sealed record WorkforceTaskReport(int TaskId, WorkforceRole Role, WorkforceTurn Turn, string? ScheduleId = null);
+
+/// <summary>A task handed out and not yet reported: waiting for its agent, or being worked on.</summary>
+public sealed record WorkforceTaskStatus(int TaskId, string AgentId, string Task, bool Running);
 
 /// <summary>
 /// The plain-text protocol between the host and the team: the manager delegates with
@@ -28,6 +46,12 @@ public static partial class WorkforceProtocol
     [GeneratedRegex("""<memory(\s[^>]*)?>(.*?)</memory>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex MemoryBlock();
 
+    [GeneratedRegex("""<schedule(\s[^>]*)?>(.*?)</schedule>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex ScheduleBlock();
+
+    [GeneratedRegex("""<unschedule\s+id\s*=\s*["']?#?([\w-]+)["']?\s*/?>(?:\s*</unschedule>)?""", RegexOptions.IgnoreCase)]
+    private static partial Regex UnscheduleBlock();
+
     [GeneratedRegex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")]
     private static partial Regex Attribute();
 
@@ -42,7 +66,14 @@ public static partial class WorkforceProtocol
             .Select(m => new WorkforceMemoryDraft(
                 m.Attributes.GetValueOrDefault("title") is { Length: > 0 } title ? title : FirstWords(m.Text), m.Text,
                 ScopeOf(m.Attributes.GetValueOrDefault("scope")))).ToArray();
-        return new(Visible(reply), delegations, memories);
+        var schedules = ScheduleBlock().Matches(reply)
+            .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
+            .Where(m => m.Text.Length > 0)
+            .Select(m => new WorkforceScheduleDraft(
+                m.Attributes.GetValueOrDefault("to") is { Length: > 0 } to ? to.Trim().ToLowerInvariant() : null, m.Text,
+                m.Attributes.GetValueOrDefault("at"), m.Attributes.GetValueOrDefault("in"), m.Attributes.GetValueOrDefault("every"))).ToArray();
+        var unschedules = UnscheduleBlock().Matches(reply).Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return new(Visible(reply), delegations, memories) { Schedules = schedules, Unschedules = unschedules };
     }
 
     private static Dictionary<string, string> Attributes(string text)
@@ -65,7 +96,7 @@ public static partial class WorkforceProtocol
 
     /// <summary>The reply as a person should read it: protocol blocks removed.</summary>
     public static string Visible(string reply) =>
-        MemoryBlock().Replace(DelegateBlock().Replace(reply, ""), "").Trim();
+        UnscheduleBlock().Replace(ScheduleBlock().Replace(MemoryBlock().Replace(DelegateBlock().Replace(reply, ""), ""), ""), "").Trim();
 
     private static string FirstWords(string text)
     {
@@ -87,11 +118,29 @@ public static partial class WorkforceProtocol
 
             Rules:
             - A specialist sees only your brief and their own memory, never this conversation. Put everything they need in the brief: the goal, relevant files, constraints, decisions already made, and what "done" looks like.
-            - Blocks in one reply start together. Agents that change files (junior, tester) run one after another in the order you wrote them; the others run side by side. If a task needs another task's result, delegate it in a later reply.
-            - After you delegate, stop. Codale runs the agents and sends you their reports as the next message. Read them critically: check the report against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human.
+            - Delegated tasks start at once and run in the background. Agents that change files (junior, tester, devops) take turns: their tasks queue one after another in the order you wrote them. The others run side by side. An agent given a task while busy does it next.
+            - The reports for the tasks of one reply come back together, once all of them are done. If a task needs another task's result, delegate it after that report arrives.
+            - Read reports critically: check each one against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human.
             - Use the smallest team that does the job well. Answer simple questions yourself. For real work, a good default is: senior plans when the approach is unclear, junior implements, tester verifies.
-            - A reply with no delegate block goes to the human and ends your turn. Use it for the final answer (what was done, what was verified, what is still open) or to ask the human a question when the request is ambiguous or an agent is blocked. Ask in plain text; do not use question tools.
-            - Write to the human in plain, short language. Never show them the delegate syntax.
+            - Everything you write outside the blocks goes to the human. A reply with no delegate block is your answer: what was done, what was verified, what is still open, or a question when a request is ambiguous or an agent is blocked. Ask in plain text; do not use question tools.
+            - Write to the human in plain, short language. Never show them the delegate or schedule syntax.
+
+            Several things at once: the human may write again while the team is still working. One message to you can hold new messages from the human, reports from your team and scheduled reminders that are due, followed by [Team status]: the time now, what is running, what is queued, and what is scheduled.
+            - Handle every item in the message, and tell the human briefly what you did with each new request.
+            - A new request that does not depend on running work: delegate it now, in parallel. Do not make it wait.
+            - A request that depends on running work or would touch the same files: tell the human it is queued and why, and delegate it when the report it waits for arrives. Never drop it.
+            - A message that changes or cancels running work: running tasks cannot be stopped from here (the human can press Stop), so say so, and correct the work with a follow-up task when its report arrives.
+            - Check [Team status] before you delegate, so the same work is never given out twice.
+
+            Scheduling: for work the human wants done later, at a set time, or again and again, write a block instead of delegating now:
+            <schedule to="devops" at="2026-12-24 18:00">A complete, self-contained brief.</schedule>
+            <schedule in="2h">A reminder for yourself: what to check or do then.</schedule>
+            <schedule to="tester" at="09:00" every="1d">A brief that runs every day.</schedule>
+            - "to" is a specialist. Leave it out and the task comes back to you as a reminder when it is due.
+            - "at" is local time, "YYYY-MM-DD HH:mm", or "HH:mm" for the next time the clock shows it. "in" is a delay: 30m, 2h, 1d. [Team status] tells you the time now.
+            - "every" repeats it: 1h, 1d, 1w, daily or weekly; 5m at the least.
+            - To cancel one: <unschedule id="s3"/>. [Team status] lists each scheduled task with its id.
+            - When it is due, a specialist's task goes straight to them and you get the report like any other. Scheduled tasks are kept when Codale closes, and run as soon as the team's tab is open again.
 
             """);
         text.Append(MemoryInstructions);
@@ -145,20 +194,67 @@ public static partial class WorkforceProtocol
 
         Section("[Your memory of this project]", notes.Where(n => n.Scope == WorkforceMemoryScope.Project), showProject: false);
         Section("[Your global memory: lessons from every project. Use what applies.]", notes.Where(n => n.Scope == WorkforceMemoryScope.Global), showProject: true);
-        return text.Append(header).Append('\n').Append(task).ToString();
+        return (header.Length > 0 ? text.Append(header).Append('\n') : text).Append(task).ToString();
     }
 
-    public static string ReportsMessage(IReadOnlyList<(WorkforceRole Role, WorkforceTurn Turn)> reports)
+    /// <summary>
+    /// One message to the manager holding everything that waited for it: the human's messages, the team's reports,
+    /// due reminders and notes from Codale, then the team's status (the time now, the tasks out, the schedule).
+    /// </summary>
+    public static string ManagerMessage(IReadOnlyList<string> human, IReadOnlyList<WorkforceTaskReport> reports, IReadOnlyList<WorkforceScheduledTask> reminders,
+        IReadOnlyList<string> notes, IReadOnlyList<WorkforceTaskStatus> status, IReadOnlyList<WorkforceScheduledTask> scheduled, DateTimeOffset now, TimeZoneInfo zone)
     {
-        var text = new StringBuilder("[Reports from your team]\n");
-        foreach (var (role, turn) in reports)
+        var text = new StringBuilder();
+        foreach (var message in human) text.Append("[Message from the human]\n").Append(message.Trim()).Append("\n\n");
+
+        if (reports.Count > 0)
         {
-            var body = turn.Text.Length > MaxReportChars ? "…" + turn.Text[^MaxReportChars..] : turn.Text;
-            text.Append("\n<report from=\"").Append(role.Id).Append("\" status=\"").Append(turn.Failed ? "failed" : "done").Append("\">\n")
-                .Append(body.Length > 0 ? body : "(no report text)");
-            if (turn.Error is { Length: > 0 } error) text.Append("\nError: ").Append(error);
-            text.Append("\n</report>\n");
+            text.Append("[Reports from your team]\n");
+            foreach (var report in reports)
+            {
+                var body = report.Turn.Text.Length > MaxReportChars ? "…" + report.Turn.Text[^MaxReportChars..] : report.Turn.Text;
+                text.Append("\n<report task=\"").Append(report.TaskId).Append("\" from=\"").Append(report.Role.Id)
+                    .Append("\" status=\"").Append(report.Turn.Failed ? "failed" : "done").Append('"');
+                if (report.ScheduleId is { } schedule) text.Append(" scheduled=\"").Append(schedule).Append('"');
+                text.Append(">\n").Append(body.Length > 0 ? body : "(no report text)");
+                if (report.Turn.Error is { Length: > 0 } error) text.Append("\nError: ").Append(error);
+                text.Append("\n</report>\n");
+            }
+            text.Append('\n');
         }
-        return text.Append("\nReview these against the human's request. Delegate follow-up work if needed; otherwise answer the human.").ToString();
+
+        foreach (var reminder in reminders)
+            text.Append("[Scheduled reminder ").Append(reminder.Id).Append(", due ").Append(WorkforceTime.Format(reminder.Due, zone)).Append("]\n")
+                .Append(reminder.Task.Trim()).Append("\n\n");
+
+        foreach (var note in notes) text.Append("[Codale] ").Append(note).Append('\n');
+        if (notes.Count > 0) text.Append('\n');
+
+        text.Append("[Team status]\nNow: ").Append(WorkforceTime.Format(now, zone)).Append(", local time\n");
+        if (status.Count == 0) text.Append("No task is running or queued.\n");
+        foreach (var task in status)
+            text.Append("- task ").Append(task.TaskId).Append(", ").Append(task.AgentId).Append(", ").Append(task.Running ? "running" : "queued")
+                .Append(": ").Append(Brief(task.Task)).Append('\n');
+        if (scheduled.Count > 0)
+        {
+            text.Append("Scheduled:\n");
+            foreach (var task in scheduled.OrderBy(t => t.Due))
+            {
+                text.Append("- ").Append(task.Id).Append(", ").Append(task.AgentId == WorkforceRole.ManagerId ? "reminder for you" : task.AgentId)
+                    .Append(", ").Append(WorkforceTime.Format(task.Due, zone)).Append(" (").Append(WorkforceTime.Until(task.Due, now)).Append(')');
+                if (task.Every is { } every) text.Append(", ").Append(WorkforceTime.Describe(every));
+                text.Append(": ").Append(Brief(task.Task)).Append('\n');
+            }
+        }
+
+        if (reports.Count > 0)
+            text.Append("\nReview the reports against the human's request. Delegate follow-up work if needed; otherwise answer the human.");
+        return text.ToString().TrimEnd();
+    }
+
+    private static string Brief(string task)
+    {
+        var line = task.ReplaceLineEndings(" ").Trim();
+        return line.Length > 140 ? line[..140] + "…" : line;
     }
 }

@@ -207,6 +207,19 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     public WorkforceAgentConfig ToConfig() => new(Role.Id, CliId, Profile, Model, Effort);
 }
 
+/// <summary>One task waiting for its time, as the tab's schedule list shows it.</summary>
+public sealed class WorkforceScheduleItem(WorkforceScheduledTask task, string agentName, DateTimeOffset now)
+{
+    public string Id => task.Id;
+
+    public string Who { get; } = task.AgentId == WorkforceRole.ManagerId ? "Reminder for the manager" : agentName;
+
+    public string When { get; } = task.Due.ToLocalTime().ToString("ddd d MMM, HH:mm") + " · " + WorkforceTime.Until(task.Due, now) +
+        (task.Every is { } every ? " · " + WorkforceTime.Describe(every) : "");
+
+    public string Task { get; } = task.Task.ReplaceLineEndings(" ");
+}
+
 public enum WorkforceFeedKind
 {
     Human,
@@ -365,8 +378,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             Agents.Add(agent);
         }
         LoadSetup();
-        _orchestrator = new WorkforceOrchestrator(agentSessions, store, projectPath, extraRoots(), RequestFor);
+        _orchestrator = new WorkforceOrchestrator(agentSessions, store, projectPath, extraRoots(), RequestFor, schedule: store);
         _orchestrator.Event += OnWorkforceEvent;
+        ShowSchedule(_orchestrator.Scheduled);
         WorkforceStore.Changed += OnStoreChanged;
         RestoreSession();
 
@@ -766,49 +780,89 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         };
     }
 
-    /// <summary>Sends the draft to the manager and runs the job.</summary>
-    public async Task SendAsync()
+    /// <summary>
+    /// Sends the draft to the manager. It never waits for the team: while the manager is busy the message waits in
+    /// its inbox and is read with whatever else came in.
+    /// </summary>
+    public void Send()
     {
         var text = Draft.Trim();
-        if (text.Length == 0 || IsBusy || _disposed) return;
+        if (text.Length == 0 || _disposed) return;
         Draft = "";
         var manager = Manager;
         Say(manager, WorkforceFeedKind.Human, "You", text, HumanId, HumanGlyph);
         _restTimer?.Stop();
-        IsBusy = true;
         AddUsage(null, default, 0, 1);
-        foreach (var agent in Agents.Where(a => !a.Role.IsManager && a.State != WorkforceAgentState.Idle))
+        if (!IsBusy)
         {
-            agent.State = WorkforceAgentState.Idle;
-            agent.StatusText = "Idle";
-        }
-        manager.State = WorkforceAgentState.Working;
-        manager.StatusText = "Reading your message";
-        Signal?.Invoke(HumanId, WorkforceRole.ManagerId);
-        ActivityChanged?.Invoke(this, EventArgs.Empty);
-        try
-        {
-            await _orchestrator.SendAsync(text);
-        }
-        finally
-        {
-            IsBusy = false;
-            foreach (var agent in Agents.Where(a => a.IsWorking))
+            // A new job: last job's done and failed marks are cleared.
+            foreach (var agent in Agents.Where(a => !a.Role.IsManager && a.State != WorkforceAgentState.Idle))
             {
                 agent.State = WorkforceAgentState.Idle;
-                agent.StatusText = agent.Role.IsManager ? "Waiting for you" : "Idle";
+                agent.StatusText = "Idle";
             }
-
-            if (_setupChanged) TakeUpSetup();
-            else _ = RefreshQuotasAsync();
-            // The CLI conversations now have their ids: save them with what was said.
-            SaveSoon();
-            RestLater();
-            ActivityChanged?.Invoke(this, EventArgs.Empty);
         }
+
+        var reading = manager.IsWorking && manager.StatusText.StartsWith("Reading", StringComparison.Ordinal);
+        manager.State = WorkforceAgentState.Working;
+        manager.StatusText = reading ? "Your message is next" : "Reading your message";
+        IsBusy = true;
+        Signal?.Invoke(HumanId, WorkforceRole.ManagerId);
+        ActivityChanged?.Invoke(this, EventArgs.Empty);
+        _ = _orchestrator.SendAsync(text);
+    }
+
+    /// <summary>The team has nothing left to do: the job's end, however many messages it took.</summary>
+    private void OnIdle()
+    {
+        IsBusy = false;
+        foreach (var agent in Agents.Where(a => a.IsWorking))
+        {
+            agent.State = WorkforceAgentState.Idle;
+            agent.StatusText = agent.Role.IsManager ? "Waiting for you" : "Idle";
+        }
+
+        if (_setupChanged) TakeUpSetup();
+        else _ = RefreshQuotasAsync();
+        // The CLI conversations now have their ids: save them with what was said.
+        SaveSoon();
+        RestLater();
+        ActivityChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public Task StopAsync() => _orchestrator.StopAsync();
+
+    #region Schedule
+
+    /// <summary>Work set for later, soonest first.</summary>
+    public ObservableCollection<WorkforceScheduleItem> Scheduled { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasScheduled { get; set; }
+
+    [ObservableProperty]
+    public partial string ScheduleLabel { get; set; } = "";
+
+    private void ShowSchedule(IReadOnlyList<WorkforceScheduledTask> tasks)
+    {
+        var now = DateTimeOffset.Now;
+        Scheduled.Clear();
+        foreach (var task in tasks.OrderBy(t => t.Due))
+            Scheduled.Add(new WorkforceScheduleItem(task, Agents.FirstOrDefault(a => a.Role.Id == task.AgentId)?.Role.Name ?? task.AgentId, now));
+        HasScheduled = Scheduled.Count > 0;
+        ScheduleLabel = Scheduled.Count == 1 ? "1 scheduled" : $"{Scheduled.Count} scheduled";
+    }
+
+    /// <summary>Times shown as "in 3 h" go stale: the tab refreshes them when the list is opened.</summary>
+    public void RefreshSchedule() => ShowSchedule(_orchestrator.Scheduled);
+
+    public void CancelScheduled(string id)
+    {
+        if (_orchestrator.CancelScheduled(id))
+            Say(Manager, WorkforceFeedKind.Notice, "Schedule", $"You cancelled scheduled task {id}. The manager is told with your next message.", NoticeId, NoticeGlyph);
+    }
+
+    #endregion
 
     /// <summary>Clears every conversation and starts each agent's session over. Memories and the day's usage stay.</summary>
     public async Task StartOverAsync()
@@ -893,6 +947,29 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 break;
             case WorkforceNotice notice:
                 ReportError(notice.Text);
+                break;
+            case WorkforceBusyChanged busy:
+                if (busy.Busy)
+                {
+                    _restTimer?.Stop();
+                    IsBusy = true;
+                    ActivityChanged?.Invoke(this, EventArgs.Empty);
+                }
+                // Raised after the send that started the next job is already shown: only a real end settles the tab.
+                else if (!_orchestrator.IsBusy) OnIdle();
+                break;
+            case WorkforceQueued queued:
+                var waiting = Agent(queued.AgentId);
+                Say(manager, WorkforceFeedKind.Delegation, $"Queued for {waiting.Role.Name} (task {queued.TaskId})", queued.Task, waiting.Role.Id, SendGlyph, folded: true);
+                break;
+            case WorkforceScheduleChanged schedule:
+                ShowSchedule(schedule.Tasks);
+                break;
+            case WorkforceScheduleFired fired:
+                var target = Agent(fired.Task.AgentId);
+                Say(manager, WorkforceFeedKind.Notice, $"Scheduled task {fired.Task.Id} is due" + (target.Role.IsManager ? "" : " · " + target.Role.Name),
+                    fired.Task.Task, NoticeId, NoticeGlyph, folded: true);
+                Signal?.Invoke(target.Role.IsManager ? HumanId : WorkforceRole.ManagerId, target.Role.Id);
                 break;
         }
     }

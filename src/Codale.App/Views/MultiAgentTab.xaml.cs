@@ -60,7 +60,7 @@ public sealed partial class MultiAgentTab : UserControl
             JuniorCard.Agent = value.Agent("junior");
             DesignerCard.Agent = value.Agent("designer");
             TesterCard.Agent = value.Agent("tester");
-            DatabaseCard.Agent = value.Agent("database");
+            DevOpsCard.Agent = value.Agent(WorkforceRole.DevOpsId);
             value.Signal += OnSignal;
             value.UsageChanged += OnUsageChanged;
             value.ActivityChanged += OnActivityChanged;
@@ -126,7 +126,7 @@ public sealed partial class MultiAgentTab : UserControl
     private readonly double[] _sizes = [1, Large, 1, 1, 1, 1, 1, 1];
     private DispatcherQueueTimer? _growTimer;
 
-    private WorkforceAgentCard[] Cards => [ManagerCard, SeniorCard, JuniorCard, DesignerCard, TesterCard, DatabaseCard];
+    private WorkforceAgentCard[] Cards => [ManagerCard, SeniorCard, JuniorCard, DesignerCard, TesterCard, DevOpsCard];
 
     private void OnCardToggled(object? sender, WorkforceAgentItem agent)
     {
@@ -142,7 +142,7 @@ public sealed partial class MultiAgentTab : UserControl
         foreach (var each in Cards) each.IsExpanded = ReferenceEquals(each, card);
 
         var left = ReferenceEquals(card, SeniorCard) || ReferenceEquals(card, JuniorCard);
-        var right = ReferenceEquals(card, DesignerCard) || ReferenceEquals(card, TesterCard) || ReferenceEquals(card, DatabaseCard);
+        var right = ReferenceEquals(card, DesignerCard) || ReferenceEquals(card, TesterCard) || ReferenceEquals(card, DevOpsCard);
         _targetSizes[0] = left ? Large : 1;
         _targetSizes[1] = left || right ? 1 : Large;
         _targetSizes[2] = right ? Large : 1;
@@ -150,7 +150,7 @@ public sealed partial class MultiAgentTab : UserControl
         _targetSizes[4] = ReferenceEquals(card, JuniorCard) ? Tall : 1;
         _targetSizes[5] = ReferenceEquals(card, DesignerCard) ? Tall : 1;
         _targetSizes[6] = ReferenceEquals(card, TesterCard) ? Tall : 1;
-        _targetSizes[7] = ReferenceEquals(card, DatabaseCard) ? Tall : 1;
+        _targetSizes[7] = ReferenceEquals(card, DevOpsCard) ? Tall : 1;
 
         if (!animate || !IsLoaded)
         {
@@ -267,7 +267,7 @@ public sealed partial class MultiAgentTab : UserControl
         // One wire per specialist, out of the manager's side and into the card's. They leave the manager in the
         // same order the cards are stacked, so no two wires cross.
         Side([SeniorCard, JuniorCard], left: true);
-        Side([DesignerCard, TesterCard, DatabaseCard], left: false);
+        Side([DesignerCard, TesterCard, DevOpsCard], left: false);
 
         void Side(WorkforceAgentCard[] cards, bool left)
         {
@@ -387,20 +387,22 @@ public sealed partial class MultiAgentTab : UserControl
 
     private void OnSendClick(object sender, RoutedEventArgs e) => _ = SendAsync();
 
-    private async Task SendAsync()
+    /// <summary>Sends at any time: while the team works, the message waits for the manager with everything else.</summary>
+    private Task SendAsync()
     {
-        if (ViewModel.Draft.Trim().Length == 0 || ViewModel.IsBusy) return;
+        if (ViewModel.Draft.Trim().Length == 0) return Task.CompletedTask;
         try
         {
             // What you say and what the manager answers is the manager's conversation: it takes the room.
             Grow(ManagerCard, animate: true);
-            await ViewModel.SendAsync();
+            ViewModel.Send();
         }
         catch (Exception e)
         {
             // The orchestrator reports its own failures; anything else is said too, and never takes the tab down.
-            ViewModel.ReportError("The job could not start: " + e.Message + "\n\n```\n" + e.StackTrace + "\n```");
+            ViewModel.ReportError("The message could not be sent: " + e.Message + "\n\n```\n" + e.StackTrace + "\n```");
         }
+        return Task.CompletedTask;
     }
 
     private async void OnStopClick(object sender, RoutedEventArgs e)
@@ -412,6 +414,13 @@ public sealed partial class MultiAgentTab : UserControl
         catch (Exception)
         {
         }
+    }
+
+    private void OnScheduleOpening(object sender, object e) => ViewModel.RefreshSchedule();
+
+    private void OnCancelScheduledClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string id }) ViewModel.CancelScheduled(id);
     }
 
     private async void OnStartOverClick(object sender, RoutedEventArgs e)

@@ -46,8 +46,8 @@ public sealed class WorkforceOrchestratorTests
         var managerPrompts = factory.Prompts("manager");
         Assert.Equal(2, managerPrompts.Count);
         Assert.Contains("Add a checkout endpoint", managerPrompts[0]);
-        Assert.Contains("<report from=\"senior\" status=\"done\">", managerPrompts[1]);
-        Assert.Contains("<report from=\"junior\" status=\"done\">\nResult: built.", managerPrompts[1]);
+        Assert.Contains("<report task=\"1\" from=\"senior\" status=\"done\">", managerPrompts[1]);
+        Assert.Contains("<report task=\"2\" from=\"junior\" status=\"done\">\nResult: built.", managerPrompts[1]);
         Assert.Contains("There is no team member \"nobody\"", managerPrompts[1]);
         Assert.DoesNotContain("<memory", managerPrompts[1]);
 
@@ -102,7 +102,7 @@ public sealed class WorkforceOrchestratorTests
     public async Task A_failed_specialist_is_reported_to_the_manager_not_thrown()
     {
         var factory = new ScriptedFactory((role, prompt) => role == "manager"
-            ? prompt.Contains("[Message from the human]") ? "<delegate to=\"database\">Count users.</delegate>" : "The database could not be reached."
+            ? prompt.Contains("[Message from the human]") ? "<delegate to=\"devops\">Count users.</delegate>" : "The database could not be reached."
             : null);
         var events = new ConcurrentQueue<WorkforceEvent>();
         await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
@@ -111,8 +111,255 @@ public sealed class WorkforceOrchestratorTests
         await team.SendAsync("How many users?");
 
         Assert.Contains("status=\"failed\"", factory.Prompts("manager")[1]);
-        Assert.Contains(events.OfType<WorkforceReported>(), e => e is { AgentId: "database", Failed: true });
+        Assert.Contains(events.OfType<WorkforceReported>(), e => e is { AgentId: "devops", Failed: true });
         Assert.Equal("The database could not be reached.", events.OfType<WorkforceManagerSaid>().Last().Text);
+    }
+
+    [Fact]
+    public async Task A_new_message_is_handled_while_the_team_works_and_runs_alongside()
+    {
+        var senior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nPlan the billing rewrite") => "Senior is on it.<delegate to=\"senior\">Plan the billing rewrite.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nDraw a logo") => "Designer is on it.<delegate to=\"designer\">Draw a logo.</delegate>",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        { Hold = (role, _) => role == "senior" ? senior.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var first = team.SendAsync("Plan the billing rewrite");
+        await Until(() => factory.Prompts("senior").Count == 1);
+        Assert.True(team.IsBusy);
+        var second = team.SendAsync("Draw a logo");
+
+        // The manager takes the second message while the senior still works, and the designer reports first.
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("from=\"designer\"")));
+        var manager = factory.Prompts("manager");
+        Assert.Contains("Draw a logo", manager[1]);
+        Assert.Contains("task 1, senior, running", manager[1]);
+        Assert.DoesNotContain(manager, p => p.Contains("from=\"senior\""));
+        Assert.False(first.IsCompleted);
+
+        senior.SetResult();
+        await first;
+        await second;
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("<report task=\"1\" from=\"senior\" status=\"done\">"));
+        Assert.False(team.IsBusy);
+        Assert.Single(factory.Prompts("senior"));
+        Assert.Single(factory.Prompts("designer"));
+    }
+
+    [Fact]
+    public async Task Tasks_for_agents_that_change_files_queue_behind_each_other()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nFirst") => "<delegate to=\"junior\">Build A.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nSecond") => "<delegate to=\"devops\">Deploy B.</delegate>",
+            "manager" => "Done.",
+            _ => "Result: done.",
+        })
+        { Hold = (role, prompt) => role == "junior" && prompt.Contains("Build A") ? gate.Task : Task.CompletedTask };
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        _ = team.SendAsync("First");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        _ = team.SendAsync("Second");
+
+        // DevOps changes files too: it waits for the junior instead of running beside it.
+        await Until(() => events.OfType<WorkforceQueued>().Any());
+        Assert.Contains(events.OfType<WorkforceQueued>(), e => e is { AgentId: "devops", TaskId: 2 });
+        Assert.Empty(factory.Prompts("devops"));
+
+        gate.SetResult();
+        await team.WhenIdleAsync();
+        Assert.Single(factory.Prompts("devops"));
+        var order = events.ToList();
+        Assert.True(order.FindIndex(e => e is WorkforceReported { AgentId: "junior" }) < order.FindIndex(e => e is WorkforceDelegated { AgentId: "devops" }));
+    }
+
+    [Fact]
+    public async Task Stop_drops_running_and_queued_work_and_the_next_message_still_gets_through()
+    {
+        var never = new TaskCompletionSource();
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild") => "<delegate to=\"junior\">Build A.</delegate><delegate to=\"tester\">Test A.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => "Hello.",
+            "manager" => "Reported.",
+            _ => "Done.",
+        })
+        { Hold = (role, _) => role == "junior" ? never.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var job = team.SendAsync("Build it");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        await team.StopAsync();
+        await job;
+
+        Assert.False(team.IsBusy);
+        Assert.Empty(factory.Prompts("tester"));
+        await team.SendAsync("Hi");
+        Assert.Equal(2, factory.Prompts("manager").Count);
+        Assert.Contains("No task is running or queued.", factory.Prompts("manager")[1]);
+    }
+
+    [Fact]
+    public async Task Scheduled_work_runs_when_it_is_due_and_reminders_come_back_to_the_manager()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero));
+        var schedule = new InMemoryWorkforceSchedule();
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nDeploy tonight") =>
+                "Scheduled.<schedule to=\"devops\" at=\"2026-12-09 12:00\">Deploy the release.</schedule><schedule in=\"30m\">Check the deploy plan.</schedule>",
+            "manager" => "Ok.",
+            _ => "Deployed.",
+        });
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request, schedule, clock);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Deploy tonight");
+
+        Assert.Equal(["Scheduled."], events.OfType<WorkforceManagerSaid>().Select(e => e.Text));
+        Assert.Collection(team.Scheduled,
+            reminder => Assert.Equal(("s2", "manager", clock.Now.AddMinutes(30)), (reminder.Id, reminder.AgentId, reminder.Due)),
+            deploy => Assert.Equal(("s1", "devops", clock.Now.AddHours(2)), (deploy.Id, deploy.AgentId, deploy.Due)));
+        Assert.Equal(2, schedule.LoadSchedule(@"C:\work\shop").Count);
+
+        // Not due yet: nothing happens.
+        team.CheckSchedule();
+        Assert.False(team.IsBusy);
+
+        clock.Now = clock.Now.AddMinutes(31);
+        team.CheckSchedule();
+        await team.WhenIdleAsync();
+        var reminderPrompt = factory.Prompts("manager")[1];
+        Assert.Contains("[Scheduled reminder s2", reminderPrompt);
+        Assert.Contains("Check the deploy plan.", reminderPrompt);
+        Assert.Contains("[Codale] Scheduled task s1 is set for 2026-12-09 12:00", reminderPrompt);
+        Assert.Contains("- s1, devops, 2026-12-09 12:00", reminderPrompt);
+        Assert.Empty(factory.Prompts("devops"));
+
+        clock.Now = clock.Now.AddHours(2);
+        team.CheckSchedule();
+        await team.WhenIdleAsync();
+        Assert.Contains("Deploy the release.", Assert.Single(factory.Prompts("devops")));
+        Assert.Contains("from=\"devops\" status=\"done\" scheduled=\"s1\"", factory.Prompts("manager")[2]);
+        Assert.Empty(team.Scheduled);
+        Assert.Empty(schedule.LoadSchedule(@"C:\work\shop"));
+        Assert.Equal(2, events.OfType<WorkforceScheduleFired>().Count());
+    }
+
+    [Fact]
+    public async Task Repeating_tasks_keep_their_rhythm_and_can_be_cancelled()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero));
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nTest daily") => "Every day at 9.<schedule to=\"tester\" at=\"09:00\" every=\"1d\">Run the tests.</schedule>",
+            "manager" when prompt.Contains("[Message from the human]\nStop that") => "Done.<unschedule id=\"s1\"/>",
+            "manager" => "Ok.",
+            _ => "All green.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request, null, clock);
+
+        await team.SendAsync("Test daily");
+        Assert.Equal(clock.Now.AddHours(1), Assert.Single(team.Scheduled).Due);
+
+        // Three days pass with Codale closed: it runs once, then keeps to 09:00.
+        clock.Now = clock.Now.AddDays(3);
+        team.CheckSchedule();
+        await team.WhenIdleAsync();
+        Assert.Single(factory.Prompts("tester"));
+        Assert.Equal(new DateTimeOffset(2026, 12, 12, 9, 0, 0, TimeSpan.Zero), Assert.Single(team.Scheduled).Due);
+
+        await team.SendAsync("Stop that");
+        Assert.Empty(team.Scheduled);
+    }
+
+    [Fact]
+    public async Task A_schedule_the_manager_got_wrong_goes_back_to_it()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero));
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "Scheduled.<schedule to=\"devops\" at=\"2026-12-01 09:00\">Deploy.</schedule><schedule to=\"nobody\" in=\"1h\">X</schedule>",
+            "manager" => "Sorry, that time has passed.",
+            _ => "Done.",
+        });
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request, null, clock);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Deploy last week");
+
+        Assert.Empty(team.Scheduled);
+        var correction = factory.Prompts("manager")[1];
+        Assert.Contains("[Codale] Not scheduled: 2026-12-01 09:00 (Tue) is in the past", correction);
+        Assert.Contains("there is no team member \"nobody\"", correction);
+        Assert.Contains(events.OfType<WorkforceNotice>(), n => n.Text.Contains("in the past"));
+        Assert.Equal(2, factory.Prompts("manager").Count);
+    }
+
+    [Theory]
+    [InlineData("30m", 30)]
+    [InlineData("2h", 120)]
+    [InlineData("1d 4h", 1680)]
+    [InlineData("1w", 10080)]
+    [InlineData("90 minutes", 90)]
+    [InlineData("daily", 1440)]
+    [InlineData("01:30:00", 90)]
+    public void Durations_are_read_in_the_forms_the_manager_writes(string text, int minutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutes), WorkforceTime.ParseDuration(text));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("soon")]
+    [InlineData("0m")]
+    public void Durations_that_mean_nothing_are_refused(string text) => Assert.Null(WorkforceTime.ParseDuration(text));
+
+    [Fact]
+    public void Times_are_local_and_a_bare_clock_time_is_the_next_one()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero);
+        Assert.Equal(new DateTimeOffset(2026, 12, 24, 18, 0, 0, TimeSpan.Zero), WorkforceTime.ParseAt("2026-12-24 18:00", now, TimeZoneInfo.Utc));
+        Assert.Equal(new DateTimeOffset(2026, 12, 9, 17, 30, 0, TimeSpan.Zero), WorkforceTime.ParseAt("17:30", now, TimeZoneInfo.Utc));
+        Assert.Equal(new DateTimeOffset(2026, 12, 10, 9, 0, 0, TimeSpan.Zero), WorkforceTime.ParseAt("09:00", now, TimeZoneInfo.Utc));
+        Assert.Equal(new DateTimeOffset(2026, 12, 24, 18, 0, 0, TimeSpan.FromHours(8)), WorkforceTime.ParseAt("2026-12-24T18:00:00+08:00", now, TimeZoneInfo.Utc));
+        Assert.Null(WorkforceTime.ParseAt("whenever", now, TimeZoneInfo.Utc));
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("The condition was never met.");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>A clock the test moves by hand, in UTC, whose timers never fire: the test checks the schedule itself.</summary>
+    private sealed class FakeClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new Still();
+
+        private sealed class Still : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     private static AgentSessionRequest Request(WorkforceRole role) => new() { CliId = "claude", WorkingDirectory = @"C:\work\shop" };
@@ -142,7 +389,10 @@ public sealed class WorkforceOrchestratorTests
         public ConcurrentBag<ScriptedSession> Sessions { get; } = [];
         public Func<string, (string Tool, JsonElement Input)[]> Approvals { get; init; } = _ => [];
 
-        public IReadOnlyList<string> Prompts(string role) => Sessions.Where(s => s.Role == role).SelectMany(s => s.Prompts).ToArray();
+        /// <summary>Holds a turn until the task it returns completes: (role, prompt).</summary>
+        public Func<string, string, Task>? Hold { get; init; }
+
+        public IReadOnlyList<string> Prompts(string role) => Sessions.Where(s => s.Role == role).SelectMany(s => { lock (s.Prompts) return s.Prompts.ToArray(); }).ToArray();
 
         public IAgentSession Create(AgentSessionRequest request)
         {
@@ -150,7 +400,7 @@ public sealed class WorkforceOrchestratorTests
             var instructions = request.SystemPromptAppend ?? "";
             var role = WorkforceRole.All.First(r => instructions.StartsWith(r.Instructions, StringComparison.Ordinal)).Id;
             Assert.Equal("manual", request.PermissionMode);
-            var session = new ScriptedSession(role, reply, Approvals(role));
+            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold };
             Sessions.Add(session);
             return session;
         }
@@ -167,12 +417,23 @@ public sealed class WorkforceOrchestratorTests
         public ChannelReader<AgentEvent> Events => _events.Reader;
         public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
 
+        public Func<string, string, Task>? Hold { get; init; }
+
         public Task SendAsync(UserTurn turn, CancellationToken ct = default)
         {
-            Prompts.Add(turn.Text);
+            lock (Prompts) Prompts.Add(turn.Text);
+            if (Hold is { } hold)
+                _ = Task.Run(async () => { await hold(role, turn.Text); Answer(turn.Text); });
+            else
+                Answer(turn.Text);
+            return Task.CompletedTask;
+        }
+
+        private void Answer(string prompt)
+        {
             for (var i = 0; i < approvals.Length; i++)
                 _events.Writer.TryWrite(new ApprovalRequested { RequestId = i.ToString(), ToolName = approvals[i].Tool, Input = approvals[i].Input });
-            if (reply(role, turn.Text) is { } text)
+            if (reply(role, prompt) is { } text)
             {
                 _events.Writer.TryWrite(new AssistantMessageCompleted { MessageId = "m", Model = "test", Text = text });
                 _events.Writer.TryWrite(new TurnCompleted { Subtype = "success" });
@@ -181,7 +442,6 @@ public sealed class WorkforceOrchestratorTests
             {
                 _events.Writer.TryWrite(new TurnCompleted { Subtype = "error", Errors = ["connection refused"] });
             }
-            return Task.CompletedTask;
         }
 
         public Task InterruptAsync(CancellationToken ct = default) => Task.CompletedTask;
