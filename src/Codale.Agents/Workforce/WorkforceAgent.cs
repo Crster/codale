@@ -18,6 +18,10 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     private string? _resumeId;
     private string? _sessionKey;
 
+    /// <summary>The model and effort the live session runs with: effort follows the turn (the senior codes on less).</summary>
+    private string? _sessionModel;
+    private string? _sessionEffort;
+
     public WorkforceRole Role { get; } = role;
 
     /// <summary>A short line about what the agent is doing right now ("Reading Program.cs").</summary>
@@ -32,14 +36,30 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// <summary>The account's subscription windows, as the CLI last reported them.</summary>
     public event Action<RateLimitSnapshot>? Limits;
 
-    /// <summary>Runs one turn to its end. A cancelled turn stops the CLI and throws.</summary>
-    public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct)
+    /// <summary>This turn may change files although the role is read-only: an overflow coding task.</summary>
+    private volatile bool _mayWrite;
+
+    /// <summary>
+    /// Runs one turn to its end. A cancelled turn stops the CLI and throws. <paramref name="mayWrite"/> lets a read-only
+    /// role change files for this turn only. <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
+    /// </summary>
+    public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false,
+        string? effortOverride = null)
     {
+        _mayWrite = mayWrite && !Role.IsManager;
+        var effort = effortOverride ?? Role.EffortFor(_mayWrite);
         for (var attempt = 0; ; attempt++)
         {
             var resumed = false;
             try
             {
+                if (_session is { } live && _sessionEffort != effort)
+                {
+                    // Switched live when the CLI can; otherwise the session restarts and resumes the same conversation.
+                    if (await live.TrySetModelEffortAsync(_sessionModel, effort, ct)) _sessionEffort = effort;
+                    else await ReleaseAsync();
+                }
+
                 if (_session is null)
                 {
                     var request = requestFor(Role);
@@ -51,8 +71,12 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     _sessionKey = key;
                     resumed = _resumeId is not null;
                     Activity?.Invoke("Starting " + (request.CliId == "codex" ? "Codex" : "Claude"));
+                    _sessionModel = request.Model;
+                    _sessionEffort = effort;
                     _session = factory.Create(request with
                     {
+                        Effort = effort,
+                        CodexWebSearch = Role.SearchGrounded ? "live" : request.CodexWebSearch,
                         ResumeSessionId = _resumeId,
                         ClaudeSessionId = _resumeId is null ? Guid.NewGuid() : null,
                         PermissionMode = "manual",
@@ -64,7 +88,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 }
 
                 var session = _session;
-                await session.SendAsync(new UserTurn(prompt), ct);
+                await session.SendAsync(new UserTurn(prompt) { Attachments = attachments ?? [] }, ct);
                 Activity?.Invoke("Thinking");
                 var turn = await ReadTurnAsync(session, ct);
                 if (session.SessionId is { Length: > 0 } id) _resumeId = id;
@@ -186,13 +210,17 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
         var command = approval.Input.ValueKind == JsonValueKind.Object && approval.Input.TryGetProperty("command", out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
-        var plan = ApprovalPolicy.Decide(Role.ReadOnly ? ApprovalPolicy.AskMode : ApprovalPolicy.AutomaticMode, name, command, approval.Input, _cwd, _roots);
+        // Source control, packages, databases, deployment and other risky work belong to DevOps alone.
+        if (Role.Id != WorkforceRole.DevOpsId && !Role.IsManager && WorkforceDevOpsWork.IsDevOpsCommand(command))
+            return ApprovalDecision.Deny(WorkforceDevOpsWork.Refusal);
+        var readOnly = Role.ReadOnly && !_mayWrite;
+        var plan = ApprovalPolicy.Decide(readOnly ? ApprovalPolicy.AskMode : ApprovalPolicy.AutomaticMode, name, command, approval.Input, _cwd, _roots);
         return plan.Verdict switch
         {
             ApprovalVerdict.Allow => ApprovalDecision.Allow(),
             // Research tools from the user's own MCP servers are fine for a read-only specialist; the manager only routes.
-            ApprovalVerdict.Ask when Role.ReadOnly && !Role.IsManager && name.StartsWith("mcp__", StringComparison.Ordinal) => ApprovalDecision.Allow(),
-            ApprovalVerdict.Ask when Role.ReadOnly => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
+            ApprovalVerdict.Ask when readOnly && !Role.IsManager && name.StartsWith("mcp__", StringComparison.Ordinal) => ApprovalDecision.Allow(),
+            ApprovalVerdict.Ask when readOnly => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
             ApprovalVerdict.Ask => ApprovalDecision.Deny(
                 "Not run: this reaches outside the project or could lose data, and the team works without human approval. " +
                 "Find a safer way inside the project, or explain in your report why it is needed so the human can run it."),

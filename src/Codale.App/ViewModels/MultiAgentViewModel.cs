@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 
 using Codale.Agents;
 using Codale.Agents.Workforce;
@@ -37,6 +38,7 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     public WorkforceAgentItem(WorkforceRole role)
     {
         Role = role;
+        Conversation.CollectionChanged += OnConversationChanged;
         AccentColor = role.Id switch
         {
             WorkforceRole.ManagerId => Color.FromArgb(255, 0xA7, 0x8B, 0xFA),
@@ -61,6 +63,48 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// the briefs it got, the steps it took and the reports it gave back.
     /// </summary>
     public ObservableCollection<WorkforceFeedItem> Conversation { get; } = [];
+
+    /// <summary>
+    /// What the card shows: <see cref="Conversation"/> without the entries the view hides. The Manager's view leaves out
+    /// the hand-offs to and from the specialists; they stay in <see cref="Conversation"/> and in the database.
+    /// Kept in step with <see cref="Conversation"/> as it changes.
+    /// </summary>
+    public ObservableCollection<WorkforceFeedItem> Shown { get; } = [];
+
+    private bool IsShown(WorkforceFeedItem item) => !(Role.IsManager && item.Kind is WorkforceFeedKind.Delegation or WorkforceFeedKind.Report);
+
+    private int ShownIndex(int conversationIndex)
+    {
+        var shown = 0;
+        for (var i = 0; i < conversationIndex; i++) if (IsShown(Conversation[i])) shown++;
+        return shown;
+    }
+
+    private void OnConversationChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        switch (e.Action)
+        {
+            case NotifyCollectionChangedAction.Add:
+                var at = ShownIndex(e.NewStartingIndex);
+                foreach (WorkforceFeedItem item in e.NewItems!)
+                {
+                    if (IsShown(item)) Shown.Insert(at++, item);
+                }
+
+                break;
+            case NotifyCollectionChangedAction.Remove:
+                if (IsShown((WorkforceFeedItem)e.OldItems![0]!)) Shown.RemoveAt(ShownIndex(e.OldStartingIndex));
+                break;
+            default:
+                Shown.Clear();
+                foreach (var item in Conversation)
+                {
+                    if (IsShown(item)) Shown.Add(item);
+                }
+
+                break;
+        }
+    }
 
     [ObservableProperty]
     public partial bool HasConversation { get; set; }
@@ -166,9 +210,6 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(ConfigTip))]
     public partial string? Model { get; set; }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ConfigTip))]
-    public partial string? Effort { get; set; }
 
     [ObservableProperty]
     public partial int MemoryCount { get; set; }
@@ -176,11 +217,26 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// <summary>Tokens this agent has used today, over every model call.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ConfigTip))]
+    [NotifyPropertyChangedFor(nameof(UsageText))]
     public partial long Tokens { get; set; }
 
     /// <summary>Turns this agent has finished today.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UsageText))]
     public partial int Turns { get; set; }
+
+    /// <summary>
+    /// The plan windows of the account this agent runs on, shared with every agent on the same account; null for an
+    /// API endpoint, or before the account's first reading.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQuota))]
+    public partial WorkforceQuota? Quota { get; set; }
+
+    public bool HasQuota => Quota is not null;
+
+    /// <summary>What the agent used today, for the card's header.</summary>
+    public string UsageText => $"{MultiAgentViewModel.Compact(Tokens)} tokens · {Turns} {(Turns == 1 ? "turn" : "turns")} today";
 
     public bool IsWorking => State == WorkforceAgentState.Working;
 
@@ -199,12 +255,13 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// <summary>The account or endpoint without the CLI name in front ("Claude: me@x.com" reads "me@x.com").</summary>
     public string AccountLabel => ProfileLabel.IndexOf(": ", StringComparison.Ordinal) is >= 0 and var at ? ProfileLabel[(at + 2)..] : ProfileLabel;
 
-    public string EffortLabel => Effort is { Length: > 0 } effort ? char.ToUpperInvariant(effort[0]) + effort[1..] + " effort" : "Default effort";
+    /// <summary>The role's own effort, and the senior's for spillover coding ("High effort, Low when coding").</summary>
+    public string EffortLabel => WorkforceEffort.Describe(Role);
 
     /// <summary>What the agent runs with, for the card's tooltip. It is changed in Settings, under Agents.</summary>
     public string ConfigTip => $"{Role.Summary}\n{CliName} · {Model ?? "Default model"} · {EffortLabel}\n{AccountLabel}\n{MultiAgentViewModel.Compact(Tokens)} tokens today";
 
-    public WorkforceAgentConfig ToConfig() => new(Role.Id, CliId, Profile, Model, Effort);
+    public WorkforceAgentConfig ToConfig() => new(Role.Id, CliId, Profile, Model);
 }
 
 /// <summary>One task waiting for its time, as the tab's schedule list shows it.</summary>
@@ -242,7 +299,65 @@ public sealed partial class WorkforceQuota(string key, string label) : Observabl
     [NotifyPropertyChangedFor(nameof(Summary))]
     [NotifyPropertyChangedFor(nameof(Worst))]
     [NotifyPropertyChangedFor(nameof(Tip))]
+    [NotifyPropertyChangedFor(nameof(FiveHour))]
+    [NotifyPropertyChangedFor(nameof(HasFiveHour))]
+    [NotifyPropertyChangedFor(nameof(LongWindow))]
+    [NotifyPropertyChangedFor(nameof(HasLongWindow))]
+    [NotifyPropertyChangedFor(nameof(LongCaption))]
+    [NotifyPropertyChangedFor(nameof(WorstText))]
+    [NotifyPropertyChangedFor(nameof(FiveHourText))]
+    [NotifyPropertyChangedFor(nameof(LongText))]
+    [NotifyPropertyChangedFor(nameof(LongTitle))]
+    [NotifyPropertyChangedFor(nameof(FiveHourReset))]
+    [NotifyPropertyChangedFor(nameof(LongReset))]
     public partial RateLimitSnapshot Limits { get; set; }
+
+    /// <summary>The 5-hour window, 0 to 100, for its ring.</summary>
+    public double FiveHour => Math.Clamp((Limits.FiveHourUtilization ?? 0) * 100, 0, 100);
+
+    public bool HasFiveHour => Limits.FiveHourUtilization is not null;
+
+    /// <summary>The weekly (or monthly) window, 0 to 100, for its ring.</summary>
+    public double LongWindow => Math.Clamp((Limits.SevenDayUtilization ?? 0) * 100, 0, 100);
+
+    public bool HasLongWindow => Limits.SevenDayUtilization is not null;
+
+    public string LongCaption => LongName;
+
+    /// <summary>The CLI the account belongs to, for the board's compact label: "Claude" or "Codex".</summary>
+    public string CliName => Key.StartsWith("codex|", StringComparison.Ordinal) ? "Codex" : "Claude";
+
+    /// <summary>The account without its CLI prefix.</summary>
+    public string Account => Label.IndexOf(": ", StringComparison.Ordinal) is >= 0 and var at ? Label[(at + 2)..] : Label;
+
+    public string WorstText => $"{Worst:0}";
+
+    public string FiveHourText => $"{FiveHour:0}%";
+
+    public string LongText => $"{LongWindow:0}%";
+
+    public string LongTitle => LongName == "month" ? "Monthly limit" : "Weekly limit";
+
+    public string FiveHourReset => Countdown(Limits.FiveHourResetsAt);
+
+    public string LongReset => Countdown(Limits.SevenDayResetsAt);
+
+    /// <summary>The countdowns are read when the details open, so they are current then.</summary>
+    public void RefreshCountdowns()
+    {
+        OnPropertyChanged(nameof(FiveHourReset));
+        OnPropertyChanged(nameof(LongReset));
+    }
+
+    private static string Countdown(DateTimeOffset? at)
+    {
+        var remaining = (at ?? DateTimeOffset.MinValue) - DateTimeOffset.Now;
+        if (remaining <= TimeSpan.Zero) return "";
+        var text = remaining.TotalDays >= 1 ? $"{(int)remaining.TotalDays} d {remaining.Hours} hr"
+            : remaining.TotalHours >= 1 ? $"{(int)remaining.TotalHours} hr {remaining.Minutes} min"
+            : $"{Math.Max(1, remaining.Minutes)} min";
+        return "Resets in " + text;
+    }
 
     /// <summary>The window closest to running out, 0 to 100.</summary>
     public double Worst => Math.Clamp((Limits.WorstUtilization ?? 0) * 100, 0, 100);
@@ -310,7 +425,7 @@ public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, str
 }
 
 /// <summary>What an agent runs with once the saved setup is matched against the accounts that exist now.</summary>
-public sealed record WorkforceResolvedConfig(string CliId, string Profile, string ProfileLabel, string? Model, string? Effort)
+public sealed record WorkforceResolvedConfig(string CliId, string Profile, string ProfileLabel, string? Model)
 {
     /// <summary>
     /// The saved setup for a role, or the default (the chat's CLI and its first account). The row's own name is
@@ -324,11 +439,18 @@ public sealed record WorkforceResolvedConfig(string CliId, string Profile, strin
         var profile = config?.Profile ?? "";
         var choice = choices.FirstOrDefault(c => c.CliId == cli && string.Equals(c.Name, profile, StringComparison.OrdinalIgnoreCase))
             ?? (aliases.TryGetValue((cli, profile.ToLowerInvariant()), out var alias) ? alias : null);
-        return new(cli, choice?.Name ?? "", choice?.Label ?? (cli == "codex" ? "Codex" : "Claude") + ": Default account", config?.Model, config?.Effort);
+        return new(cli, choice?.Name ?? "", choice?.Label ?? (cli == "codex" ? "Codex" : "Claude") + ": Default account", config?.Model);
     }
+}
 
-    public static IReadOnlyList<string> Efforts(string cliId) =>
-        cliId == "codex" ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high", "xhigh", "max"];
+/// <summary>Each role's fixed effort, as the tab and Settings say it.</summary>
+public static class WorkforceEffort
+{
+    private static string Name(string level) => char.ToUpperInvariant(level[0]) + level[1..];
+
+    public static string Describe(WorkforceRole role) => role.OverflowEffort is { } coding && coding != role.Effort
+        ? $"{Name(role.Effort)} effort, {Name(coding)} when coding"
+        : $"{Name(role.Effort)} effort";
 }
 
 /// <summary>
@@ -370,6 +492,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         _mcp = mcp;
         _store = store;
         _extraRoots = extraRoots;
+        Attachments.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasAttachments));
 
         foreach (var role in WorkforceRole.All)
         {
@@ -389,6 +512,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             ShowUsage(_store.LoadUsage());
             foreach (var reading in _store.LoadQuotas()) Quotas.Add(new WorkforceQuota(reading.Key, reading.Label) { Limits = reading.Limits });
             HasQuotas = Quotas.Count > 0;
+            LinkQuotas();
         }
         catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
         {
@@ -416,7 +540,6 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             item.Profile = config.Profile;
             item.ProfileLabel = config.ProfileLabel;
             item.Model = config.Model;
-            item.Effort = config.Effort;
             if (item.ToConfig() != before) changed.Add(item);
         }
 
@@ -436,6 +559,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         _setupChanged = false;
         // An agent whose CLI, account, model or effort changed starts a fresh session on its next task.
         foreach (var agent in LoadSetup()) _ = _orchestrator.ReleaseAgentAsync(agent.Role.Id);
+        LinkQuotas();
         _ = RefreshMemoryCountsAsync();
         _ = RefreshQuotasAsync();
     }
@@ -526,9 +650,20 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             quota = new WorkforceQuota(key, agent.ProfileLabel);
             Quotas.Add(quota);
             HasQuotas = true;
+            LinkQuotas();
         }
 
         quota.Merge(limits);
+    }
+
+    /// <summary>Points each agent's card at its account's quota: agents on the same account share one.</summary>
+    private void LinkQuotas()
+    {
+        foreach (var agent in Agents)
+        {
+            var key = QuotaKey(agent);
+            agent.Quota = Quotas.FirstOrDefault(q => q.Key == key);
+        }
     }
 
     private void SaveQuotas()
@@ -568,6 +703,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
         foreach (var stale in Quotas.Where(q => !wanted.Contains(q.Key)).ToList()) Quotas.Remove(stale);
         HasQuotas = Quotas.Count > 0;
+        LinkQuotas();
         SaveQuotas();
     }
 
@@ -743,6 +879,68 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     [ObservableProperty]
     public partial string Draft { get; set; } = "";
 
+    /// <summary>Files staged in the composer for the next message to the manager, shown as chips.</summary>
+    public ObservableCollection<ComposerAttachment> Attachments { get; } = [];
+
+    public bool HasAttachments => Attachments.Count > 0;
+
+    /// <summary>Why the last attach was refused (too many, wrong type, too large), or "" when there is nothing to say.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAttachmentNotice))]
+    public partial string AttachmentNotice { get; set; } = "";
+
+    public bool HasAttachmentNotice => AttachmentNotice.Length > 0;
+
+    /// <summary>At most six files per message, as the chat composer allows.</summary>
+    public const int MaxAttachments = 6;
+
+    private const long MaxAttachmentBytes = 20 * 1024 * 1024;
+
+    /// <summary>Stages a picked file for the next message. Returns false (with a notice) when it cannot be used.</summary>
+    public bool TryAddAttachment(string path)
+    {
+        if (Attachments.Count >= MaxAttachments)
+        {
+            AttachmentNotice = $"Up to {MaxAttachments} attachments per message.";
+            return false;
+        }
+
+        var kind = TurnAttachment.KindOf(path);
+        if (kind is null)
+        {
+            AttachmentNotice = "Only images (png, jpg, gif, webp), PDFs, and text or code files can be attached.";
+            return false;
+        }
+
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            AttachmentNotice = $"{Path.GetFileName(path)} no longer exists.";
+            return false;
+        }
+
+        if (info.Length > MaxAttachmentBytes)
+        {
+            AttachmentNotice = $"{Path.GetFileName(path)} is larger than 20 MB.";
+            return false;
+        }
+
+        if (Attachments.Any(a => string.Equals(a.Path, path, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        AttachmentNotice = "";
+        Attachments.Add(new ComposerAttachment { Kind = kind.Value, Name = Path.GetFileName(path), Path = path });
+        return true;
+    }
+
+    public void RemoveAttachment(ComposerAttachment attachment)
+    {
+        AttachmentNotice = "";
+        Attachments.Remove(attachment);
+    }
+
     /// <summary>Anything has been said since the tab opened or was last started over.</summary>
     [ObservableProperty]
     public partial bool HasFeed { get; set; }
@@ -768,7 +966,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             CliId = item.CliId,
             WorkingDirectory = _projectPath,
             Model = model,
-            Effort = item.Effort,
+            Effort = role.Effort,
             Environment = environment,
             // The user's own MCP servers (asset generators, data tools) are part of each specialist's kit.
             McpServers = role.IsManager ? [] : _mcp.ExtensionServers(out _),
@@ -787,10 +985,15 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public void Send()
     {
         var text = Draft.Trim();
-        if (text.Length == 0 || _disposed) return;
+        var files = Attachments.Select(a => a.ToTurnAttachment()).ToList();
+        if ((text.Length == 0 && files.Count == 0) || _disposed) return;
         Draft = "";
+        Attachments.Clear();
+        AttachmentNotice = "";
         var manager = Manager;
-        Say(manager, WorkforceFeedKind.Human, "You", text, HumanId, HumanGlyph);
+        // The transcript keeps the names of the files sent with the words (the files themselves go to the agents).
+        var said = files.Count == 0 ? text : (text.Length == 0 ? "" : text + "\n\n") + "Attached: " + string.Join(", ", files.Select(f => f.Name));
+        Say(manager, WorkforceFeedKind.Human, "You", said, HumanId, HumanGlyph);
         _restTimer?.Stop();
         AddUsage(null, default, 0, 1);
         if (!IsBusy)
@@ -809,7 +1012,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         IsBusy = true;
         Signal?.Invoke(HumanId, WorkforceRole.ManagerId);
         ActivityChanged?.Invoke(this, EventArgs.Empty);
-        _ = _orchestrator.SendAsync(text);
+        _ = _orchestrator.SendAsync(text, files);
     }
 
     /// <summary>The team has nothing left to do: the job's end, however many messages it took.</summary>

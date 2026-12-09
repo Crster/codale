@@ -49,13 +49,52 @@ public sealed partial class WorkforceAgentCard : UserControl
         get => field!;
         set
         {
+            if (field is not null) field.PropertyChanged -= OnAgentPropertyChanged;
             field = value;
+            value.PropertyChanged += OnAgentPropertyChanged;
             EmptyTitle.Text = value.Role.IsManager ? "Your team is ready" : value.Role.Name + " is on call";
             EmptyText.Text = value.Role.IsManager
                 ? "Describe what you want below. The manager plans the job, calls the specialists it needs, checks their reports and answers you here."
                 : value.Role.Summary + " It starts when the manager calls it; its briefs, steps and reports show here.";
             Bindings.Update();
+            UpdateTaskLine();
         }
+    }
+
+    /// <summary>At least this wide, a grown card lays its activity into the first row instead of under it.</summary>
+    private const double WideWidth = 560;
+
+    private bool? _wide;
+
+    private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(WorkforceAgentItem.TaskText) or null) UpdateTaskLine();
+    }
+
+    /// <summary>The task line shows on a small card that has a task; an empty one takes no room.</summary>
+    private void UpdateTaskLine() =>
+        TaskLine.Visibility = !IsExpanded && !string.IsNullOrWhiteSpace(Agent?.TaskText) ? Visibility.Visible : Visibility.Collapsed;
+
+    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Arrange(e.NewSize.Width);
+
+    private void Arrange(double width)
+    {
+        var wide = IsExpanded && width >= WideWidth;
+        if (wide == _wide) return;
+        _wide = wide;
+
+        // Wide: avatar · identity | activity | tokens · rings · hint, all in one row.
+        // Otherwise: avatar · identity · rings · hint, and the activity across the card under them.
+        IdentityColumn.Width = wide ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+        ActivityColumn.Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        Header.RowSpacing = wide ? 0 : 8;
+
+        Grid.SetRow(Activity, wide ? 0 : 1);
+        Grid.SetColumn(Activity, wide ? 2 : 0);
+        Grid.SetColumnSpan(Activity, wide ? 1 : 6);
+        Activity.BorderThickness = wide ? new Thickness(1, 0, 0, 0) : new Thickness(0);
+        Activity.Padding = wide ? new Thickness(14, 2, 8, 2) : new Thickness(0);
+        Activity.Margin = wide ? new Thickness(6, 0, 0, 0) : new Thickness(0);
     }
 
     /// <summary>Grown: the conversation shows in place of the one-line task.</summary>
@@ -66,11 +105,16 @@ public sealed partial class WorkforceAgentCard : UserControl
         {
             field = value;
             // Only the grown card holds list rows: a small card's conversation costs nothing to keep off screen.
-            TalkList.ItemsSource = value ? Agent.Conversation : null;
+            TalkList.ItemsSource = value ? Agent.Shown : null;
             // Closed, it lets go of any earlier lines that were read back: they are still in the database.
             if (!value) Agent?.TrimToRecent();
             Talk.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            TaskLine.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+            // Small, the card is as tall as what it says, not as its slot on the board; grown, it fills the slot.
+            VerticalAlignment = value ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+            Tokens.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            UpdateTaskLine();
+            _wide = null;
+            Arrange(ActualWidth);
             if (value) Wash.Opacity = 0;
             GrowHint.Glyph = ((char)(value ? 0xE73F : 0xE740)).ToString();
         }

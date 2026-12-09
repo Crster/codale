@@ -3,8 +3,12 @@ using System.Text.RegularExpressions;
 
 namespace Codale.Agents.Workforce;
 
-/// <summary>A task the manager handed to a specialist.</summary>
-public sealed record WorkforceDelegation(string AgentId, string Task);
+/// <summary>
+/// A task the manager handed to a specialist. <paramref name="Writes"/> marks a coding task for a read-only role that
+/// takes overflow work (<see cref="WorkforceRole.TakesOverflow"/>): it may edit files for this task only.
+/// </summary>
+/// <param name="Effort">How hard the junior thinks on this task (low, medium, high), or null for its default.</param>
+public sealed record WorkforceDelegation(string AgentId, string Task, bool Writes = false, string? Effort = null);
 
 /// <summary>A lesson an agent asked to keep, and where: this project's memory or its global one.</summary>
 public sealed record WorkforceMemoryDraft(string Title, string Text, WorkforceMemoryScope Scope);
@@ -27,8 +31,8 @@ public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegati
 /// <summary>A specialist's finished task, as the manager reads it. <paramref name="ScheduleId"/> is set when the schedule started it.</summary>
 public sealed record WorkforceTaskReport(int TaskId, WorkforceRole Role, WorkforceTurn Turn, string? ScheduleId = null);
 
-/// <summary>A task handed out and not yet reported: waiting for its agent, or being worked on.</summary>
-public sealed record WorkforceTaskStatus(int TaskId, string AgentId, string Task, bool Running);
+/// <summary>A task handed out and not yet reported: waiting for its agent, or being worked on. <paramref name="Writes"/>: an overflow coding task.</summary>
+public sealed record WorkforceTaskStatus(int TaskId, string AgentId, string Task, bool Running, bool Writes = false);
 
 /// <summary>
 /// The plain-text protocol between the host and the team: the manager delegates with
@@ -40,7 +44,7 @@ public static partial class WorkforceProtocol
 {
     public const int MaxReportChars = 12000;
 
-    [GeneratedRegex("""<delegate\s+to\s*=\s*["']?([\w-]+)["']?\s*>(.*?)</delegate>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""<delegate(\s[^>]*)?>(.*?)</delegate>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex DelegateBlock();
 
     [GeneratedRegex("""<memory(\s[^>]*)?>(.*?)</memory>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
@@ -58,8 +62,10 @@ public static partial class WorkforceProtocol
     public static WorkforceReply Parse(string reply)
     {
         var delegations = DelegateBlock().Matches(reply)
-            .Select(m => new WorkforceDelegation(m.Groups[1].Value.Trim().ToLowerInvariant(), m.Groups[2].Value.Trim()))
-            .Where(d => d.Task.Length > 0).ToArray();
+            .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
+            .Where(m => m.Text.Length > 0)
+            .Select(m => new WorkforceDelegation((m.Attributes.GetValueOrDefault("to") ?? "").Trim().ToLowerInvariant(), m.Text,
+                IsYes(m.Attributes.GetValueOrDefault("writes")), EffortOf(m.Attributes.GetValueOrDefault("effort")))).ToArray();
         var memories = MemoryBlock().Matches(reply)
             .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
             .Where(m => m.Text.Length > 0)
@@ -85,6 +91,15 @@ public static partial class WorkforceProtocol
             attributes.TryAdd(m.Groups[1].Value, value.Trim());
         }
         return attributes;
+    }
+
+    private static bool IsYes(string? value) => value?.Trim().ToLowerInvariant() is "true" or "yes" or "1";
+
+    /// <summary>The effort a delegate asks for; anything other than low, medium or high is null, which keeps the role's default.</summary>
+    private static string? EffortOf(string? value)
+    {
+        var effort = value?.Trim().ToLowerInvariant();
+        return effort is "low" or "medium" or "high" ? effort : null;
     }
 
     /// <summary>A lesson is the project's unless the agent says it holds everywhere.</summary>
@@ -115,13 +130,22 @@ public static partial class WorkforceProtocol
 
             How to delegate: write one block per task anywhere in your reply.
             <delegate to="junior">A complete, self-contained brief.</delegate>
+            For the junior, an optional effort="low|medium|high" sets how hard it thinks on that task: low (the default) for simple, well-specified edits; medium for ordinary changes that need some reasoning; high for tricky logic, debugging or design. Leave it out when unsure.
 
             Rules:
             - A specialist sees only your brief and their own memory, never this conversation. Put everything they need in the brief: the goal, relevant files, constraints, decisions already made, and what "done" looks like.
-            - Delegated tasks start at once and run in the background. Agents that change files (junior, tester, devops) take turns: their tasks queue one after another in the order you wrote them. The others run side by side. An agent given a task while busy does it next.
+            - Delegated tasks start at once and run in the background. Agents that change files (junior, designer, tester, devops) take turns: their tasks queue one after another in the order you wrote them. The others run side by side. An agent given a task while busy does it next.
             - The reports for the tasks of one reply come back together, once all of them are done. If a task needs another task's result, delegate it after that report arrives.
             - Read reports critically: check each one against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human.
             - Use the smallest team that does the job well. Answer simple questions yourself. For real work, a good default is: senior plans when the approach is unclear, junior implements, tester verifies.
+            - Source control, packages and risky work go to devops, never the junior or anyone else: git staging, commits, branches, merges, pushes, tags and pull requests; installing, removing or upgrading packages; Prisma and other ORM, codegen and migration steps (prisma generate, migrate, db push); databases, containers, servers, CI/CD and deployment; and every critical, dangerous or security-sensitive operation or fix (secrets, credentials, permissions, auth configuration, vulnerable dependencies). The other agents are refused these commands and list them under Open in their reports: hand each one to devops. Typical order: devops installs or generates what the code needs, junior (or designer) implements, tester verifies, devops commits when the human asked for a commit.
+            - UI and UX design goes to the designer, never the junior: how something looks, is laid out or reads (screens, layouts, spacing, styling, themes, colour, typography, icons, visual polish, empty space, UX copy, accessibility, design reviews). The designer works in two steps, and you give it both:
+              1. <delegate to="designer">The request and everything it needs.</delegate> It plans (thinks hard, edits nothing) and reports a precise design plan.
+              2. When the plan comes back and it fits the request: <delegate to="designer" writes="true">The plan to carry out, in full.</delegate> It edits the UI markup and styles quickly, following the plan.
+              A tiny, fully specified UI change (one value, one string) may go straight to step 2. When a feature needs both new behaviour and new UI, split it: the junior builds the logic, the designer builds the UI, one after the other, with each brief naming what the other does. Pure logic with no visible change stays with the junior.
+            - Spillover coding: while the junior is busy (running or queued in [Team status]) and another coding task is unrelated to the junior's work, give it to the senior as a coding task instead of queueing it behind the junior:
+              <delegate to="senior" writes="true">A complete, self-contained brief: the change, the exact files to touch, and the files the junior is working on, which must not be touched.</delegate>
+              It runs at once, side by side with the junior; only that task lets the senior edit files. Use it only when the two tasks touch different files; when in doubt, or when the task builds on the junior's work, queue it for the junior. Have the tester verify the senior's code like the junior's.
             - Everything you write outside the blocks goes to the human. A reply with no delegate block is your answer: what was done, what was verified, what is still open, or a question when a request is ambiguous or an agent is blocked. Ask in plain text; do not use question tools.
             - Write to the human in plain, short language. Never show them the delegate or schedule syntax.
 
@@ -147,8 +171,33 @@ public static partial class WorkforceProtocol
         return text.ToString();
     }
 
+    /// <summary>Heads a spillover coding task for a read-only role: it may edit files for this task only.</summary>
+    public const string OverflowHeader =
+        "[Coding task from the Manager: spillover work while the Junior Developer is busy with something else. For this task only you may edit files " +
+        "and run builds and tests. Touch only the files this task needs, and never commit, push or switch branches.]";
+
+    /// <summary>Heads the designer's plain task: it plans on high effort and edits nothing.</summary>
+    public const string DesignPlanHeader =
+        "[Design task from the Manager: plan or review only. Do not edit any file; end with a precise design plan the edit task can carry out.]";
+
+    /// <summary>Heads the designer's edit task: it carries out a plan on low effort and may edit files.</summary>
+    public const string DesignEditHeader =
+        "[Edit task from the Manager: carry out the design plan below in the project's files. For this task you may edit files and run builds. " +
+        "Change only what the plan names, and never commit, push or switch branches.]";
+
+    /// <summary>For roles that ground their work in current sources (<see cref="WorkforceRole.SearchGrounded"/>).</summary>
+    private const string GroundingInstructions =
+        """
+        Search grounding: your training data may be out of date. Before you recommend or rely on a library, API, version, CLI flag, cloud service,
+        configuration option or practice, check it against current sources with web search and by reading the official documentation, release notes
+        or changelog. Prefer official and primary sources, note the version you checked, and say when sources disagree or you could not confirm
+        something. End your report with a "Sources:" list of the links you relied on. Never send secrets, connection strings, private code or
+        customer data in a search query or to a web page.
+
+        """;
+
     public static string SpecialistInstructions(WorkforceRole role, string project) =>
-        role.Instructions + "\n\nProject: " + project + "\n\n" +
+        role.Instructions + "\n\nProject: " + project + "\n\n" + (role.SearchGrounded ? GroundingInstructions : "") +
         """
         You work in a team run by a Manager. You receive one task at a time from the Manager and report back to the Manager, never to the human.
         Stay inside your role; if the task needs another specialist, say so in your report instead of doing their job.
@@ -233,7 +282,7 @@ public static partial class WorkforceProtocol
         text.Append("[Team status]\nNow: ").Append(WorkforceTime.Format(now, zone)).Append(", local time\n");
         if (status.Count == 0) text.Append("No task is running or queued.\n");
         foreach (var task in status)
-            text.Append("- task ").Append(task.TaskId).Append(", ").Append(task.AgentId).Append(", ").Append(task.Running ? "running" : "queued")
+            text.Append("- task ").Append(task.TaskId).Append(", ").Append(task.AgentId).Append(task.Writes ? " (coding)" : "").Append(", ").Append(task.Running ? "running" : "queued")
                 .Append(": ").Append(Brief(task.Task)).Append('\n');
         if (scheduled.Count > 0)
         {

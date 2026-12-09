@@ -99,6 +99,168 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task Only_devops_runs_source_control_and_package_commands()
+    {
+        static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
+        var factory = new ScriptedFactory((role, prompt) => role == "manager" && prompt.Contains("[Message from the human]")
+            ? "<delegate to=\"junior\">Fix.</delegate><delegate to=\"devops\">Commit.</delegate>" : "ok")
+        {
+            Approvals = role => role switch
+            {
+                "junior" => [("Bash", Input("""{"command":"dotnet build"}""")), ("Bash", Input("""{"command":"git commit -am fix"}""")),
+                    ("Bash", Input("""{"command":"npm install left-pad"}""")), ("Bash", Input("""{"command":"npx prisma generate"}"""))],
+                "devops" => [("Bash", Input("""{"command":"git commit -am fix"}"""))],
+                _ => [],
+            },
+        };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Fix and commit");
+
+        var junior = factory.Sessions.Single(s => s.Role == "junior").Decisions;
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny, ApprovalBehavior.Deny, ApprovalBehavior.Deny], junior.Select(d => d.Behavior));
+        Assert.Equal([ApprovalBehavior.Allow], factory.Sessions.Single(s => s.Role == "devops").Decisions.Select(d => d.Behavior));
+    }
+
+    [Fact]
+    public async Task The_senior_takes_spillover_coding_beside_a_busy_junior_and_may_edit_only_then()
+    {
+        static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
+        var junior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild checkout") => "<delegate to=\"junior\">Build checkout.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nFix the footer") =>
+                "<delegate to=\"senior\" writes=\"true\">Fix the footer in Footer.cs.</delegate><delegate to=\"senior\">Review the plan.</delegate>",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        {
+            Hold = (role, _) => role == "junior" ? junior.Task : Task.CompletedTask,
+            Approvals = role => role == "senior" ? [("Edit", Input("""{"file_path":"C:\\work\\shop\\Footer.cs"}"""))] : [],
+        };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var first = team.SendAsync("Build checkout");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        var second = team.SendAsync("Fix the footer");
+
+        // The coding task does not wait for the junior: both senior tasks finish and report while the junior still works.
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("from=\"senior\"")));
+        Assert.False(first.IsCompleted);
+        var seniorPrompts = factory.Prompts("senior");
+        Assert.StartsWith(WorkforceProtocol.OverflowHeader, seniorPrompts[0]);
+        Assert.StartsWith("[Task from the Manager]", seniorPrompts[1]);
+
+        // Only the coding task may edit files, and it runs on low effort; planning switches back to high in the same session.
+        var session = factory.Sessions.Single(s => s.Role == "senior");
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny], session.Decisions.Select(d => d.Behavior));
+        Assert.Equal("low", session.SpawnEffort);
+        Assert.Equal(["high"], session.EffortSwitches);
+        Assert.Equal("low", factory.Sessions.Single(s => s.Role == "junior").SpawnEffort);
+
+        junior.SetResult();
+        await first;
+        await second;
+    }
+
+    [Fact]
+    public async Task The_designer_plans_on_high_effort_without_editing_and_edits_on_low()
+    {
+        static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nTidy the card") =>
+                "<delegate to=\"designer\">Plan a tidier card.</delegate>",
+            "manager" when prompt.Contains("from=\"designer\"") && !prompt.Contains("task=\"2\"") =>
+                "<delegate to=\"designer\" writes=\"true\">Carry out the plan in Card.xaml.</delegate>",
+            "manager" => "Done.",
+            _ => "Result: " + role + " finished.",
+        })
+        {
+            Approvals = role => role == "designer" ? [("Edit", Input("""{"file_path":"C:\\work\\shop\\Card.xaml"}"""))] : [],
+        };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Tidy the card");
+
+        var prompts = factory.Prompts("designer");
+        Assert.Equal(2, prompts.Count);
+        Assert.StartsWith(WorkforceProtocol.DesignPlanHeader, prompts[0]);
+        Assert.StartsWith(WorkforceProtocol.DesignEditHeader, prompts[1]);
+
+        // Planning may not edit and runs on high effort; the edit task may, on low, in the same session.
+        var session = factory.Sessions.Single(s => s.Role == "designer");
+        Assert.Equal([ApprovalBehavior.Deny, ApprovalBehavior.Allow], session.Decisions.Select(d => d.Behavior));
+        Assert.Equal("high", session.SpawnEffort);
+        Assert.Equal(["low"], session.EffortSwitches);
+    }
+
+    [Fact]
+    public async Task Senior_and_devops_are_grounded_in_live_web_search()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role == "manager" && prompt.Contains("[Message from the human]")
+            ? "<delegate to=\"senior\">Pick a queue library.</delegate><delegate to=\"devops\">Set up CI.</delegate><delegate to=\"junior\">Build it.</delegate>"
+            : "Done.");
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Add a job queue");
+
+        foreach (var role in new[] { "senior", "devops" })
+        {
+            var request = factory.Sessions.Single(s => s.Role == role).Request;
+            Assert.Equal("live", request.CodexWebSearch);
+            Assert.Contains("Search grounding:", request.SystemPromptAppend);
+        }
+
+        var junior = factory.Sessions.Single(s => s.Role == "junior").Request;
+        Assert.Null(junior.CodexWebSearch);
+        Assert.DoesNotContain("Search grounding:", junior.SystemPromptAppend);
+    }
+
+    [Fact]
+    public void A_delegation_can_be_marked_as_a_coding_task()
+    {
+        var reply = WorkforceProtocol.Parse("<delegate to='senior' writes=\"true\">Fix it.</delegate><delegate writes=\"no\" to=\"junior\">Build it.</delegate>");
+        Assert.Equal([new("senior", "Fix it.", Writes: true), new("junior", "Build it.")], reply.Delegations);
+        Assert.Equal("", reply.Text);
+    }
+
+    [Fact]
+    public void A_delegation_can_set_the_junior_effort_and_a_bad_value_keeps_the_default()
+    {
+        var reply = WorkforceProtocol.Parse(
+            "<delegate to=\"junior\" effort=\"high\">Refactor.</delegate>" +
+            "<delegate to=\"junior\" effort=\"max\">Unknown level.</delegate>" +
+            "<delegate to=\"junior\" effort=' Medium '>Ordinary change.</delegate>" +
+            "<delegate to=\"junior\">No level.</delegate>");
+        Assert.Equal(
+            [new("junior", "Refactor.", Effort: "high"), new("junior", "Unknown level."), new("junior", "Ordinary change.", Effort: "medium"), new("junior", "No level.")],
+            reply.Delegations);
+    }
+
+    [Fact]
+    public async Task The_junior_runs_each_task_at_the_effort_the_manager_set_and_back_to_its_default()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild it") => "<delegate to=\"junior\" effort=\"high\">Build it.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nBuild again") => "<delegate to=\"junior\">Build again.</delegate>",
+            "manager" => "Done.",
+            _ => "Result: " + role + " finished.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Build it");
+        await team.SendAsync("Build again");
+
+        // Once the team is idle the junior's CLI ends, so each job starts its own session: one at the manager's level and one at the default.
+        // The factory keeps its sessions in a bag, so the levels are compared sorted.
+        var levels = factory.Sessions.Where(s => s.Role == "junior").Select(s => s.SpawnEffort).Order().ToList();
+        Assert.Equal(["high", "low"], levels);
+    }
+
+    [Fact]
     public async Task A_failed_specialist_is_reported_to_the_manager_not_thrown()
     {
         var factory = new ScriptedFactory((role, prompt) => role == "manager"
@@ -400,7 +562,7 @@ public sealed class WorkforceOrchestratorTests
             var instructions = request.SystemPromptAppend ?? "";
             var role = WorkforceRole.All.First(r => instructions.StartsWith(r.Instructions, StringComparison.Ordinal)).Id;
             Assert.Equal("manual", request.PermissionMode);
-            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold };
+            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold, SpawnEffort = request.Effort, Request = request };
             Sessions.Add(session);
             return session;
         }
@@ -418,6 +580,11 @@ public sealed class WorkforceOrchestratorTests
         public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
 
         public Func<string, string, Task>? Hold { get; init; }
+
+        /// <summary>The effort the session was started with, then each one it was switched to.</summary>
+        public string? SpawnEffort { get; init; }
+        public AgentSessionRequest Request { get; init; } = null!;
+        public List<string?> EffortSwitches { get; } = [];
 
         public Task SendAsync(UserTurn turn, CancellationToken ct = default)
         {
@@ -446,7 +613,7 @@ public sealed class WorkforceOrchestratorTests
 
         public Task InterruptAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task<bool> TrySetPermissionModeAsync(string mode, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> TrySetModelEffortAsync(string? model, string? effort, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> TrySetModelEffortAsync(string? model, string? effort, CancellationToken ct = default) { EffortSwitches.Add(effort); return Task.FromResult(true); }
         public Task RespondToApprovalAsync(string requestId, ApprovalDecision decision, CancellationToken ct = default) { Decisions.Add(decision); return Task.CompletedTask; }
         public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<AgentModelInfo>>([]);
         public ValueTask DisposeAsync() { Disposed = true; _events.Writer.TryComplete(); return ValueTask.CompletedTask; }

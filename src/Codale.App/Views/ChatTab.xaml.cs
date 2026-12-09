@@ -1991,10 +1991,6 @@ public sealed partial class ChatTab : UserControl
         }
     }
 
-    /// <summary>Where pasted text and images are written, created on demand.</summary>
-    private static string PasteDirectory() =>
-        Directory.CreateDirectory(Path.Combine(CodalePaths.TempDirectory, "paste")).FullName;
-
     private async void OnAttachClick(object sender, RoutedEventArgs e)
     {
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
@@ -2099,9 +2095,6 @@ public sealed partial class ChatTab : UserControl
         }
     }
 
-    /// <summary>Longest clipboard text, in characters, that goes straight into the composer.</summary>
-    private const int MaxInlinePasteChars = 255;
-
     /// <summary>
     /// Long text would swamp the composer (and a WinUI TextBox hangs or crashes natively
     /// on megabytes of wrapped text), so a paste past the limit is saved to a temp file
@@ -2125,16 +2118,14 @@ public sealed partial class ChatTab : UserControl
             return;
         }
 
-        if (text.Length <= MaxInlinePasteChars)
+        if (text.Length <= ClipboardAttachments.MaxInlinePasteChars)
         {
             // Compose the replacement in managed code and rewrite after the native paste event.
             InsertAtCaret(text);
             return;
         }
 
-        var path = Path.Combine(PasteDirectory(), $"pasted-{Guid.NewGuid().ToString("N")[..6]}.txt");
-        await File.WriteAllTextAsync(path, text);
-        ViewModel.TryAddAttachment(path);
+        ViewModel.TryAddAttachment(await ClipboardAttachments.SaveTextAsync(text));
     }
 
     /// <summary>Attachable files become chips; anything else goes in as an @path mention.</summary>
@@ -2180,7 +2171,7 @@ public sealed partial class ChatTab : UserControl
     {
         try
         {
-            if (await SaveClipboardImageAsync(content) is { } path)
+            if (await ClipboardAttachments.SaveImageAsync(content) is { } path)
             {
                 ViewModel.TryAddAttachment(path);
             }
@@ -2234,64 +2225,6 @@ public sealed partial class ChatTab : UserControl
         finally
         {
             _suppressSuggestions = false;
-        }
-    }
-
-    /// <summary>
-    /// Writes the clipboard bitmap to a temp PNG. Re-encodes through a decoder
-    /// rather than copying the raw stream, because whatever the source application
-    /// wrote - PNG, BMP, a bare DIB - has to come out a real PNG: the attachment
-    /// pipeline reads the media type from the extension.
-    /// </summary>
-    private static async Task<string?> SaveClipboardImageAsync(DataPackageView content)
-    {
-        try
-        {
-            // The clipboard is often still locked by the app that just wrote it (a
-            // screenshot tool, a browser), so a first read can fail; retry briefly.
-            Windows.Storage.Streams.IRandomAccessStreamWithContentType? clipboard = null;
-            for (var attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    var reference = await content.GetBitmapAsync();
-                    clipboard = await reference.OpenReadAsync();
-                    break;
-                }
-                catch (Exception ex) when (attempt < 5 && ex is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException or IOException)
-                {
-                    await Task.Delay(150 * (attempt + 1));
-                }
-            }
-
-            using var _ = clipboard;
-
-            var name = $"{Guid.NewGuid().ToString("N")[..6]}.png";
-            var tempFolder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(PasteDirectory());
-            var file = await tempFolder.CreateFileAsync(
-                name, Windows.Storage.CreationCollisionOption.ReplaceExisting);
-            using var target = await file.OpenAsync(Windows.Storage.FileAccessMode.ReadWrite);
-
-            var decoder = await BitmapDecoder.CreateAsync(clipboard);
-            var pixels = (await decoder.GetPixelDataAsync()).DetachPixelData();
-
-            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, target);
-            encoder.SetPixelData(
-                decoder.BitmapPixelFormat,
-                BitmapAlphaMode.Premultiplied,
-                decoder.PixelWidth,
-                decoder.PixelHeight,
-                decoder.DpiX,
-                decoder.DpiY,
-                pixels);
-            await encoder.FlushAsync();
-
-            return file.Path;
-        }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or TaskCanceledException
-            or InvalidOperationException or UnauthorizedAccessException or IOException)
-        {
-            return null;
         }
     }
 }

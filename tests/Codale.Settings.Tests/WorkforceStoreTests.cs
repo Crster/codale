@@ -35,7 +35,7 @@ public sealed class WorkforceStoreTests
             Assert.NotNull(store.Save("junior", "Shop layout", "Handlers live in src/Api.", Shop, WorkforceMemoryScope.Project));
             Assert.NotNull(store.Save("tester", "Flaky test", "Retry the socket test once.", Shop, WorkforceMemoryScope.Global));
             Assert.Null(store.Save("database", "Password", "password=hunter2secretvalue", Shop, WorkforceMemoryScope.Project));
-            store.SaveConfig([new("manager", "codex", "work", "gpt-5", "high")]);
+            store.SaveConfig([new("manager", "codex", "work", "gpt-5")]);
         }
 
         // A second open is another session of the app: everything is still there.
@@ -54,7 +54,7 @@ public sealed class WorkforceStoreTests
         Assert.Equal(["Build command"], later.Recall("junior", Blog, "anything", 5).Select(n => n.Title));
         Assert.Single(later.Recall("tester", Shop, "socket test fails", 5));
         Assert.Empty(later.List("database", Shop));
-        Assert.Equal(new WorkforceAgentConfig("manager", "codex", "work", "gpt-5", "high"), Assert.Single(later.LoadConfig()));
+        Assert.Equal(new WorkforceAgentConfig("manager", "codex", "work", "gpt-5"), Assert.Single(later.LoadConfig()));
 
         later.Clear("junior");
         Assert.Empty(later.List("junior"));
