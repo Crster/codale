@@ -38,6 +38,8 @@ public static class ProjectCommandRun
     /// </summary>
     public static string WorkingDirectoryFor(ProjectCommand command, string root)
     {
+        // A linked folder's command runs in that folder, not in the project.
+        root = command.Folder ?? root;
         if (string.IsNullOrWhiteSpace(command.WorkingDirectory))
         {
             return root;
@@ -51,6 +53,33 @@ public static class ProjectCommandRun
         {
             return root;
         }
+    }
+
+    /// <summary>
+    /// The commands of a workspace that spans several folders: the project's own (<paramref name="primary"/>),
+    /// then every linked folder's - its saved and detected commands - named "label: name" and set to run in
+    /// that folder. A folder that cannot be read contributes nothing.
+    /// </summary>
+    public static IReadOnlyList<ProjectCommand> ForWorkspace(
+        IProjectCommandService service, IReadOnlyList<ProjectCommand> primary, IEnumerable<(string Path, string Label)> linked)
+    {
+        var all = new List<ProjectCommand>(primary);
+        foreach (var (path, label) in linked)
+        {
+            IReadOnlyList<ProjectCommand> found;
+            try
+            {
+                found = Directory.Exists(path) ? service.Discover(path) : [];
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                continue;
+            }
+
+            all.AddRange(found.Select(command => command with { Name = $"{label}: {command.Name}", Folder = path, FolderLabel = label }));
+        }
+
+        return all;
     }
 
     /// <summary>

@@ -2232,6 +2232,14 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
 
             _connectedFolders = ExtraRoots;
 
+            // Linked folders are part of the project: the agent is told what they are, and Claude reads
+            // their CLAUDE.md files too (it skips those of --add-dir folders unless asked).
+            var foldersNote = _connectedFolders.Count > 0 ? ExtraFolders?.AgentContextNote() : null;
+            if (_connectedFolders.Count > 0 && !IsCodexSession)
+            {
+                environment["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1";
+            }
+
             var activeCli = SessionCli;
             var cliExecutable = activeCli.ResolvedPath ?? activeCli.Executable;
             var cliName = $"{activeCli.DisplayName} CLI";
@@ -2261,9 +2269,9 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
                 CodexFeatures = IsCodexSession ? _mcpSettings?.CodexFeatures() : null,
                 AdditionalDirectories = _connectedFolders,
                 AdditionalDirectoriesSource = () => ExtraRoots,
-                SystemPromptAppend = IsCodexSession
+                SystemPromptAppend = WithFoldersNote(IsCodexSession
                     ? (mcpServers.Count > 0 ? WithMcpDirective("", mcpServers).Trim() : null)
-                    : WithMcpDirective(shellGuard is null ? AlwaysPlanDirective : "", mcpServers).Trim(),
+                    : WithMcpDirective(shellGuard is null ? AlwaysPlanDirective : "", mcpServers).Trim(), foldersNote),
                 BackgroundShellGuardCommand = shellGuard,
                 DisallowedTools = IsCodexSession ? null : JoinTools(shellGuard is not null ? McpServerSettings.NativeTodoTools : null, _mcpSettings?.ClaudeDisallowedTools()),
                 Chrome = IsCodexSession ? null : _mcpSettings?.ClaudeChrome(),
@@ -2447,6 +2455,10 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Two comma-separated tool lists as one, or null when both are empty.</summary>
     private static string? JoinTools(string? a, string? b) =>
         string.Join(',', new[] { a, b }.Where(t => t is { Length: > 0 })) is { Length: > 0 } joined ? joined : null;
+
+    /// <summary>The system prompt addition with the linked-folders note after it; null when both are empty.</summary>
+    private static string? WithFoldersNote(string? text, string? note) =>
+        string.Join("\n\n", new[] { text, note }.Where(part => !string.IsNullOrWhiteSpace(part))) is { Length: > 0 } joined ? joined : null;
 
     private string WithMcpDirective(string directive, IReadOnlyList<McpServerSpec> servers)
     {

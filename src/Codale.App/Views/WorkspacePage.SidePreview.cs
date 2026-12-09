@@ -129,14 +129,13 @@ public sealed partial class WorkspacePage
         }
         else if (relative is not null)
         {
-            var resolved = ResolveGitPath(relative);
-            await _sideDiffViewModel!.LoadFileAsync(relative, resolved is not null && File.Exists(resolved));
+            var repository = RepositoryFolderOf(absolutePath);
+            await _sideDiffViewModel!.LoadFileAsync(relative, File.Exists(absolutePath), repository);
             _sidePreviewOpenInTab = async () =>
             {
                 EnsureDiffTab();
                 SelectTab(_diffTabItem);
-                var again = ResolveGitPath(relative);
-                await ViewModel.DiffViewer.LoadFileAsync(relative, again is not null && File.Exists(again));
+                await ViewModel.DiffViewer.LoadFileAsync(relative, File.Exists(absolutePath), repository);
             };
         }
     }

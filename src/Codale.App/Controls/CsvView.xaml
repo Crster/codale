@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Codale.App.Controls.CsvView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <UserControl.Resources>
+        <!--  One row: a stripe behind every other row, then the cells laid out by code  -->
+        <DataTemplate x:Key="RowTemplate">
+            <Grid>
+                <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" Visibility="Collapsed" />
+                <StackPanel Orientation="Horizontal" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid RowSpacing="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="6">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!--  The header stays put vertically and follows the rows' horizontal scroll  -->
+                <Border
+                    x:Name="HeaderBand"
+                    Background="{ThemeResource SubtleFillColorTertiaryBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="0,0,0,1">
+                    <ScrollViewer
+                        x:Name="HeaderScroller"
+                        HorizontalScrollBarVisibility="Hidden"
+                        HorizontalScrollMode="Disabled"
+                        IsTabStop="False"
+                        VerticalScrollBarVisibility="Disabled"
+                        VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="HeaderPanel" Orientation="Horizontal" />
+                    </ScrollViewer>
+                </Border>
+
+                <ListView
+                    x:Name="Rows"
+                    Grid.Row="1"
+                    ContainerContentChanging="OnContainerContentChanging"
+                    IsItemClickEnabled="False"
+                    ItemTemplate="{StaticResource RowTemplate}"
+                    ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                    ScrollViewer.HorizontalScrollMode="Enabled"
+                    ScrollViewer.IsHorizontalRailEnabled="True"
+                    SelectionMode="None">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="MinHeight" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Left" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
+                </ListView>
+
+                <TextBlock
+                    x:Name="EmptyNotice"
+                    Grid.RowSpan="2"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="This file has no rows."
+                    Visibility="Collapsed" />
+            </Grid>
+        </Border>
+
+        <TextBlock
+            x:Name="Summary"
+            Grid.Row="1"
+            FontSize="12"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+    </Grid>
+</UserControl>

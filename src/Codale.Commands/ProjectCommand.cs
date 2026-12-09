@@ -58,6 +58,20 @@ public sealed record ProjectCommand
     /// <summary>Which kind of script <see cref="Script"/> is; null when there is none.</summary>
     public string? ScriptKind { get; init; }
 
+    /// <summary>
+    /// The linked folder this command belongs to (absolute), for a workspace that spans several folders;
+    /// its working directory resolves against it. Null for the project's own commands.
+    /// </summary>
+    public string? Folder { get; init; }
+
+    /// <summary>The short name of <see cref="Folder"/> ("app"), which prefixes <see cref="Name"/>; null for the project's own.</summary>
+    public string? FolderLabel { get; init; }
+
+    /// <summary>The name inside its folder, without the folder prefix: what a folder's own submenu shows.</summary>
+    public string ShortName => FolderLabel is { } label && Name.StartsWith(label + ": ", StringComparison.Ordinal)
+        ? Name[(label.Length + 2)..]
+        : Name;
+
     public string SourceLabel => Source switch
     {
         CommandSource.Codale => "Codale",

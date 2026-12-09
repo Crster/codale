@@ -145,6 +145,50 @@
                 DocumentStyle="True" />
         </ScrollViewer>
 
+        <!--  CSV/TSV as a table, swapped in for the editor like the Markdown preview  -->
+        <controls:CsvView
+            x:Name="CsvPreview"
+            Grid.Row="1"
+            Margin="0,44,0,0"
+            Visibility="Collapsed" />
+
+        <!--  Preview / Edit switch for files with a rendered view (Markdown, CSV); on top of both  -->
+        <Border
+            x:Name="ModeSwitch"
+            Grid.Row="1"
+            Margin="0,6,22,0"
+            Padding="3"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Top"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="6"
+            Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+                <ToggleButton
+                    x:Name="PreviewModeButton"
+                    Padding="10,3"
+                    Click="OnPreviewModeClick"
+                    ToolTipService.ToolTip="Show the rendered file">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon FontSize="12" Glyph="&#xE7B3;" />
+                        <TextBlock FontSize="12" Text="Preview" />
+                    </StackPanel>
+                </ToggleButton>
+                <ToggleButton
+                    x:Name="EditModeButton"
+                    Padding="10,3"
+                    Click="OnEditModeClick"
+                    ToolTipService.ToolTip="Edit the source text">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon FontSize="12" Glyph="&#xE70F;" />
+                        <TextBlock FontSize="12" Text="Edit" />
+                    </StackPanel>
+                </ToggleButton>
+            </StackPanel>
+        </Border>
+
         <!--  Images: fitted to the tab when larger, zoomable (Ctrl+wheel), with size details below  -->
         <Grid
             Grid.Row="1"

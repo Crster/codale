@@ -22,7 +22,6 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     private readonly CliEndpointSettings _endpoints;
     private readonly McpServerSettings _mcp;
     private readonly IAgentSessionFactory _agentSessions;
-    private readonly IGitRepositoryFactory _gitRepositories;
     private readonly ISmartDecider _decider;
     private readonly IProjectCommandService _commands;
     private readonly CommandHistory _commandHistory;
@@ -36,14 +35,13 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     public SmartExperienceHost Smart { get; }
     public ICliHistoryReaderFactory CliHistory { get; }
 
-    public WorkspaceViewModel(string projectPath, IAgentSessionFactory agentSessions, IGitRepositoryFactory gitRepositories, SmartExperienceHost smart, ISmartDecider decider, IProjectCommandService commands, IWorkspaceDataFactory workspaceData, ICliHistoryReaderFactory cliHistory, ApplicationDatabase database, CommandHistory commandHistory, KeyboardShortcuts shortcuts, SyntaxSelection syntax)
+    public WorkspaceViewModel(string projectPath, IAgentSessionFactory agentSessions, IGitRepositoryFactory gitRepositories, SmartExperienceHost smart, ISmartDecider decider, IProjectCommandService commands, IWorkspaceDataFactory workspaceData, ICliHistoryReaderFactory cliHistory, ApplicationDatabase database, CommandHistory commandHistory, KeyboardShortcuts shortcuts, SyntaxSelection syntax, LinkedWorkspaces? linkedWorkspaces = null)
     {
         _agentSessions = agentSessions;
         CliHistory = cliHistory;
         Shortcuts = shortcuts;
         Syntax = syntax;
         _commandHistory = commandHistory;
-        _gitRepositories = gitRepositories;
         Smart = smart;
         _decider = decider;
         _commands = commands;
@@ -51,13 +49,14 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
         DisplayName = ProjectPaths.DisplayName(ProjectPath);
         Data = workspaceData.Open(ProjectPath);
 
-        ExtraFolders = new WorkspaceFolders(ProjectPath, Data.Config);
+        ExtraFolders = new WorkspaceFolders(ProjectPath, Data.Config, linkedWorkspaces);
+        ExtraFolders.Changed += (_, _) => _linkedCommands = null;
         Files = new FileTreeViewModel(ProjectPath, ExtraFolders);
-        Git = new GitViewModel(ProjectPath, gitRepositories, smart);
+        Git = new GitViewModel(ProjectPath, gitRepositories, smart, ExtraFolders);
         Features = new FeatureService(ProjectPath, smart, Data);
-        Search = new SearchViewModel(ProjectPath, smart, syntax, Features.Knowledge);
+        Search = new SearchViewModel(ProjectPath, smart, syntax, Features.Knowledge) { LinkedRoots = () => ExtraFolders.Folders };
         References = new SearchViewModel(ProjectPath, smart, syntax, Features.Knowledge);
-        Diff = new DiffViewModel(gitRepositories.Create(ProjectPath));
+        Diff = new DiffViewModel(Git.KnownRepositories, ProjectPath, Git.RepositoryAt(ProjectPath));
         DiffViewer = CreateDiffViewer();
         Sessions = new SessionsViewModel(Features);
         _endpoints = new CliEndpointSettings(smart.Settings);
@@ -87,7 +86,8 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
 
     public string ProjectPath { get; }
 
-    public DiffViewerViewModel CreateDiffViewer() => new(_gitRepositories.Create(ProjectPath));
+    /// <summary>A diff viewer reading the repository Source Control shows, or the one a caller names.</summary>
+    public DiffViewerViewModel CreateDiffViewer() => new(() => Git.ActiveRepositoryPath, Git.RepositoryAt);
 
     public string DisplayName { get; }
 
@@ -200,7 +200,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     {
         var shell = Codale.Terminal.TerminalSession.ResolveShell(Smart.Settings.TerminalShell);
         var powershell = Path.GetFileName(shell).ToLowerInvariant() is "pwsh.exe" or "powershell.exe";
-        return _mcp.RewriteCliLaunch(promptLine, session.ServersForTerminalCli(), session.TerminalLaunchKey, powershell);
+        return _mcp.RewriteCliLaunch(promptLine, session.ServersForTerminalCli(), session.TerminalLaunchKey, powershell, ExtraFolders.Folders);
     }
 
     /// <summary>
@@ -551,6 +551,28 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     /// <summary>The project's saved commands (not the ones discovered in project files), for the commands editor.</summary>
     public IReadOnlyList<ProjectCommand> SavedCommands() => _commands.Saved(ProjectPath);
 
+    /// <summary>
+    /// Each linked folder's commands - its own saved ones and those detected in its files (package.json
+    /// scripts, .NET projects...) - set to run in that folder; folders with none are left out.
+    /// </summary>
+    public IReadOnlyList<(WorkspaceRoot Root, IReadOnlyList<ProjectCommand> Commands)> LinkedFolderCommands()
+    {
+        // Quick search asks on every keystroke; detection reads files, so a few seconds' answer is reused.
+        if (_linkedCommands is { } cached && Environment.TickCount64 - cached.At < 5000)
+        {
+            return cached.Commands;
+        }
+
+        IReadOnlyList<(WorkspaceRoot Root, IReadOnlyList<ProjectCommand> Commands)> commands =
+        [.. ExtraFolders.Roots.Where(root => !root.IsPrimary)
+            .Select(root => (Root: root, Commands: ProjectCommandRun.ForWorkspace(_commands, [], [(root.Path, root.Label)])))
+            .Where(entry => entry.Commands.Count > 0)];
+        _linkedCommands = (Environment.TickCount64, commands);
+        return commands;
+    }
+
+    private (long At, IReadOnlyList<(WorkspaceRoot Root, IReadOnlyList<ProjectCommand> Commands)> Commands)? _linkedCommands;
+
     /// <summary>Saves a command from the editor; <paramref name="originalName"/> lets a rename replace the old entry.</summary>
     public ProjectCommand SaveCommand(string? originalName, ProjectCommandEdit edit) =>
         _commands.Save(ProjectPath, originalName, edit);
@@ -759,7 +781,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
             var files = new Dictionary<string, (int, int, bool, string?)>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in Diff.Files.ToList())
             {
-                var path = WorkspaceFullPath(file.Path);
+                var path = file.FullPath;
                 files[path] = (file.Added, file.Removed, file.IsDeleted,
                     file.IsDeleted || files.Count >= MaxBaselineFiles ? null : ReadSmallFile(path));
             }
@@ -792,7 +814,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in Diff.Files.ToList())
         {
-            var path = WorkspaceFullPath(file.Path);
+            var path = file.FullPath;
             seen.Add(path);
             if (chat.Status.CurrentPromptTouched(path) || OwnedElsewhere(path))
             {
@@ -822,7 +844,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
             }
 
             var newKind = file.IsNew ? FileChangeKind.Create : file.IsDeleted ? FileChangeKind.Delete : FileChangeKind.Update;
-            chat.Status.RecordFileChange(new FileChange { Kind = newKind, FilePath = path, NewContent = now }, file);
+            chat.Status.RecordFileChange(new FileChange { Kind = newKind, FilePath = path, NewContent = now }, file.Diff);
             recorded = true;
         }
 
@@ -842,18 +864,6 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
         }
 
         return recorded;
-    }
-
-    private string WorkspaceFullPath(string relative)
-    {
-        try
-        {
-            return System.IO.Path.GetFullPath(System.IO.Path.Combine(ProjectPath, relative));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or System.IO.PathTooLongException)
-        {
-            return relative;
-        }
     }
 
     private static string? ReadSmallFile(string path)
@@ -955,7 +965,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
         await Diff.RefreshAsync();
         if (TerminalSessions.Contains(session))
         {
-            _terminalBaselines[session] = Diff.Files.ToDictionary(f => f.Path, f => (f.Added, f.Removed), StringComparer.OrdinalIgnoreCase);
+            _terminalBaselines[session] = Diff.Files.ToDictionary(f => f.FullPath, f => (f.Added, f.Removed), StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -970,22 +980,23 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
         }
 
         var baseline = _terminalBaselines[session];
-        foreach (var file in Diff.Files)
+        foreach (var file in Diff.Files.ToList())
         {
-            if (baseline.TryGetValue(file.Path, out var before) && before == (file.Added, file.Removed))
+            // Keyed by the full path: the server's package.json and the app's are different files.
+            var path = file.FullPath;
+            if (baseline.TryGetValue(path, out var before) && before == (file.Added, file.Removed))
             {
                 continue;
             }
 
-            if (_changeOwners.TryGetValue(file.Path, out var owner) && !ReferenceEquals(owner, session))
+            if (_changeOwners.TryGetValue(path, out var owner) && !ReferenceEquals(owner, session))
             {
                 continue;
             }
 
-            _changeOwners[file.Path] = session;
+            _changeOwners[path] = session;
             var kind = file.IsNew ? FileChangeKind.Create : file.IsDeleted ? FileChangeKind.Delete : FileChangeKind.Update;
-            var path = System.IO.Path.GetFullPath(System.IO.Path.Combine(ProjectPath, file.Path));
-            session.Status.RecordFileChange(new FileChange { Kind = kind, FilePath = path }, file);
+            session.Status.RecordFileChange(new FileChange { Kind = kind, FilePath = path }, file.Diff);
         }
     }
 

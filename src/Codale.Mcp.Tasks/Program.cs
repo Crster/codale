@@ -55,11 +55,21 @@ if (name is null || !CodaleServers.All.Contains(name))
     return 1;
 }
 
+var projectDir = Environment.GetEnvironmentVariable("CODALE_PROJECT_DIR");
+
+// The folders linked beside the project live in the global settings; read on each call, so a folder
+// linked while the session runs is found too.
+using var settings = new ApplicationDatabase(CodalePaths.DataRoot);
+var linked = new LinkedWorkspaces(settings);
+
 var server = new McpServer(name, "1.0.0", TaskTools.Create(
     client,
-    Environment.GetEnvironmentVariable("CODALE_PROJECT_DIR"),
+    projectDir,
     Environment.GetEnvironmentVariable("CODALE_RUN_DIR"),
-    name))
+    name,
+    linkedFolders: string.IsNullOrWhiteSpace(projectDir)
+        ? null
+        : () => [.. linked.Load(projectDir).Where(folder => Directory.Exists(folder.Path)).Select(folder => (folder.Path, folder.Label))]))
 {
     Instructions = McpInstructions.Enabled ? CodaleServers.Instructions(name) : null,
 };

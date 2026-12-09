@@ -619,10 +619,9 @@ public sealed partial class FileTreeViewModel : ObservableObject, IDisposable
     {
         foreach (var hit in SearchResults)
         {
-            if (_lastMap is { } map && _lastMapRoot is { } root &&
-                WorkspacePaths.IsWithin(hit.FullPath, root, includeRoot: false))
+            if (MapFor(hit.FullPath) is { } found)
             {
-                var (status, ignored) = map.Classify(Path.GetRelativePath(root, hit.FullPath).Replace('\\', '/'));
+                var (status, ignored) = found.Map.Classify(Path.GetRelativePath(found.Root, hit.FullPath).Replace('\\', '/'));
                 hit.Node.GitStatus = status;
                 hit.Node.IsIgnored = ignored;
             }
@@ -960,8 +959,8 @@ public sealed partial class FileTreeViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Colours the tree from the repositories that live in sub folders, for a project
-    /// whose own root is not a repository (a parent holding an app and a server repo).
+    /// Colours the tree from every other repository of the workspace: the added folders',
+    /// and those in sub folders of a project whose own root is not a repository.
     /// </summary>
     public void ApplyNestedGitStatus(IReadOnlyList<GitSnapshot> snapshots)
     {
@@ -970,16 +969,36 @@ public sealed partial class FileTreeViewModel : ObservableObject, IDisposable
         RefreshGitStatus();
     }
 
-    /// <summary>The git state of one file from the last snapshot, or null when clean or outside the repository.</summary>
-    public GitChangeKind? GitStatusOf(string fullPath)
+    /// <summary>The git state of one file from the last snapshots, or null when clean or outside every repository.</summary>
+    public GitChangeKind? GitStatusOf(string fullPath) =>
+        MapFor(fullPath) is { } found
+            ? found.Map.Classify(Path.GetRelativePath(found.Root, fullPath).Replace('\\', '/')).Status
+            : null;
+
+    /// <summary>The status map of the repository holding <paramref name="fullPath"/>: the project's, else an added folder's or a nested one's.</summary>
+    private (GitStatusMap Map, string Root)? MapFor(string fullPath)
     {
-        return _lastMap is not { } map || _lastMapRoot is not { } root ||
-            !WorkspacePaths.IsWithin(fullPath, root, includeRoot: false)
-            ? null
-            : map.Classify(Path.GetRelativePath(root, fullPath).Replace('\\', '/')).Status;
+        if (_lastMap is { } map && _lastMapRoot is { } root && WorkspacePaths.IsWithin(fullPath, root, includeRoot: false))
+        {
+            return (map, root);
+        }
+
+        foreach (var (nestedRoot, nestedMap) in _nested)
+        {
+            if (WorkspacePaths.IsWithin(fullPath, nestedRoot, includeRoot: false))
+            {
+                return (nestedMap, nestedRoot);
+            }
+        }
+
+        return null;
     }
 
-    /// <summary>Re-applies the last snapshot, after lazily loading more of the tree.</summary>
+    /// <summary>
+    /// Re-applies the last snapshots, after lazily loading more of the tree. The project's own
+    /// repository colours its root; every added folder (and a non-repository project's sub
+    /// folders) is coloured from the repository that holds it.
+    /// </summary>
     public void RefreshGitStatus()
     {
         if (_snapshot is not { IsRepository: true } snapshot)
@@ -1001,7 +1020,14 @@ public sealed partial class FileTreeViewModel : ObservableObject, IDisposable
         _lastMapRoot = repositoryRoot;
         foreach (var node in Nodes)
         {
-            Walk(node, map, repositoryRoot);
+            if (node.IsWorkspaceRoot)
+            {
+                WalkNested(node);
+            }
+            else
+            {
+                Walk(node, map, repositoryRoot);
+            }
         }
 
         ClassifySearchResults();
@@ -1126,8 +1152,10 @@ public sealed partial class FileTreeViewModel : ObservableObject, IDisposable
     /// </summary>
     private static void Walk(FileNode node, GitStatusMap? map, string? repositoryRoot)
     {
-        // The snapshot is the project's repository; an added folder is outside it.
-        if (node.IsWorkspaceRoot)
+        // An added folder outside the repository being walked takes none of its colours.
+        if (node.IsWorkspaceRoot && (repositoryRoot is null ||
+            !(string.Equals(node.FullPath.TrimEnd('\\'), repositoryRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+              WorkspacePaths.IsWithin(node.FullPath, repositoryRoot, includeRoot: false))))
         {
             map = null;
         }

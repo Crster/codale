@@ -107,20 +107,46 @@
                             <StackPanel
                                 Width="284"
                                 Margin="8,0"
-                                Spacing="12">
-                                <Grid ColumnSpacing="8">
+                                Spacing="14">
+                                <!--  Header: title and source on the left; refresh and the provider's usage page as icons on the right  -->
+                                <Grid Margin="0,0,-6,0" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Style="{StaticResource RailFlyoutTitle}" Text="Usage" />
                                     <TextBlock
                                         Grid.Column="1"
-                                        HorizontalAlignment="Right"
                                         Style="{StaticResource RailFlyoutNote}"
                                         Text="{x:Bind UsageSource, Mode=OneWay}"
                                         TextTrimming="CharacterEllipsis"
                                         TextWrapping="NoWrap" />
+                                    <StackPanel
+                                        Grid.Column="2"
+                                        Orientation="Horizontal"
+                                        Spacing="2">
+                                        <Button
+                                            Width="24"
+                                            Height="24"
+                                            AutomationProperties.Name="Refresh usage"
+                                            Click="OnRefreshUsageClick"
+                                            IsEnabled="{x:Bind CanRefreshUsage, Mode=OneWay}"
+                                            Style="{StaticResource ShellIconButton}"
+                                            ToolTipService.ToolTip="Read the account's usage again now">
+                                            <FontIcon FontSize="12" Glyph="&#xE72C;" />
+                                        </Button>
+                                        <Button
+                                            Width="24"
+                                            Height="24"
+                                            AutomationProperties.Name="Usage details"
+                                            Click="OnUsageDetailsClick"
+                                            Style="{StaticResource ShellIconButton}"
+                                            ToolTipService.ToolTip="Open the account's usage page in your browser"
+                                            Visibility="{x:Bind HasUsagePage, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                            <FontIcon FontSize="12" Glyph="&#xE8A7;" />
+                                        </Button>
+                                    </StackPanel>
                                 </Grid>
 
                                 <TextBlock
@@ -163,63 +189,38 @@
                                     Background="{ThemeResource ShellHairlineBrush}"
                                     Visibility="{x:Bind Session.Status.HasContextWindow, Mode=OneWay, Converter={StaticResource BoolToVisibility}}" />
 
-                                <!--  Two columns: label, meter and note on the left; Compact beside them.  -->
-                                <Grid ColumnSpacing="12" Visibility="{x:Bind Session.Status.HasContextWindow, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel VerticalAlignment="Center" Spacing="5">
+                                <!--  Context: same shape as the limits above (full-width meter), with Compact on the label row.  -->
+                                <StackPanel Spacing="5" Visibility="{x:Bind Session.Status.HasContextWindow, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
                                         <TextBlock Style="{StaticResource RailMeterLabel}" Text="Context" />
-                                        <Grid AutomationProperties.Name="Session context" Style="{StaticResource RailMeterTrack}">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
-                                                <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
-                                            </Grid.ColumnDefinitions>
-                                            <Border Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
-                                        </Grid>
-                                        <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
-                                    </StackPanel>
-                                    <Button
-                                        Grid.Column="1"
-                                        Margin="0,0,-8,0"
-                                        VerticalAlignment="Center"
-                                        Click="OnCompactClick"
-                                        Style="{StaticResource ShellTextButton}"
-                                        ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)"
-                                        Visibility="{x:Bind HasSlashCommands, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon FontSize="10" Glyph="&#xF133;" />
-                                            <TextBlock Text="Compact" />
-                                        </StackPanel>
-                                    </Button>
-                                </Grid>
-
-                                <!--  Footer: read the account again now, or open the provider's own usage page  -->
-                                <Grid Margin="-8,-6,-8,-2">
-                                    <Button
-                                        HorizontalAlignment="Left"
-                                        Click="OnRefreshUsageClick"
-                                        IsEnabled="{x:Bind CanRefreshUsage, Mode=OneWay}"
-                                        Style="{StaticResource ShellTextButton}"
-                                        ToolTipService.ToolTip="Read the account's usage again now">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon FontSize="10" Glyph="&#xE72C;" />
-                                            <TextBlock Text="Refresh" />
-                                        </StackPanel>
-                                    </Button>
-                                    <Button
-                                        HorizontalAlignment="Right"
-                                        Click="OnUsageDetailsClick"
-                                        Style="{StaticResource ShellTextButton}"
-                                        ToolTipService.ToolTip="Open the account's usage page in your browser"
-                                        Visibility="{x:Bind HasUsagePage, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="Usage details" />
-                                            <FontIcon FontSize="10" Glyph="&#xE8A7;" />
-                                        </StackPanel>
-                                    </Button>
-                                </Grid>
+                                        <Button
+                                            Grid.Column="1"
+                                            Height="22"
+                                            Margin="0,-4,-8,-2"
+                                            Padding="8,0"
+                                            Click="OnCompactClick"
+                                            Style="{StaticResource ShellTextButton}"
+                                            ToolTipService.ToolTip="Summarise the conversation to free up context (/compact)"
+                                            Visibility="{x:Bind HasSlashCommands, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon FontSize="10" Glyph="&#xF133;" />
+                                                <TextBlock FontSize="11.5" Text="Compact" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                    <Grid AutomationProperties.Name="Session context" Style="{StaticResource RailMeterTrack}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />
+                                            <ColumnDefinition Width="{x:Bind Remainder(Session.Status.ContextPercent), Mode=OneWay}" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{x:Bind Session.Status.ContextPercent, Mode=OneWay, Converter={StaticResource UsageToBrush}}" CornerRadius="2" />
+                                    </Grid>
+                                    <TextBlock Style="{StaticResource RailRowNote}" Text="{x:Bind Session.Status.ContextSummary, Mode=OneWay}" />
+                                </StackPanel>
                             </StackPanel>
                         </Flyout>
                     </Button.Flyout>

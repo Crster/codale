@@ -30,6 +30,9 @@ public sealed partial class TerminalTab : UserControl, ITerminalHost
     /// <summary>The project window that owns this terminal's pickers and attention feedback.</summary>
     public IWindowOwner? Owner { get; set; }
 
+    /// <summary>The workspace's roots (the project and its linked folders), offered first in the folder menu; null for none.</summary>
+    public Func<IReadOnlyList<Codale.App.Services.WorkspaceRoot>>? WorkspaceRoots { get; set; }
+
     /// <summary>Output views this far outside the visible area are released; closer ones are kept.</summary>
     private const double RealizeMargin = 800;
 
@@ -468,6 +471,17 @@ public sealed partial class TerminalTab : UserControl, ITerminalHost
         if (!string.Equals(Path.TrimEndingDirectorySeparator(cwd), Path.TrimEndingDirectorySeparator(viewModel.HistoryKey), StringComparison.OrdinalIgnoreCase))
         {
             menu.Items.Add(Item("Back to the start folder", "", viewModel.HistoryKey));
+        }
+
+        // A workspace with linked folders: each root is one click away (the backend from the app's shell).
+        var roots = WorkspaceRoots?.Invoke() ?? [];
+        if (roots.Count > 1)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            foreach (var root in roots.Where(root => !string.Equals(Path.TrimEndingDirectorySeparator(root.Path), Path.TrimEndingDirectorySeparator(cwd), StringComparison.OrdinalIgnoreCase)))
+            {
+                menu.Items.Add(Item(root.IsPrimary ? $"{root.Label} (project)" : root.Label, "", root.Path));
+            }
         }
 
         var subfolders = Subfolders(cwd);

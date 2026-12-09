@@ -1,4 +1,5 @@
 using Codale.App.Controls;
+using Codale.App.Services;
 using Codale.Commands;
 
 using Microsoft.UI.Xaml;
@@ -96,11 +97,31 @@ public sealed partial class WorkspacePage
             Visibility = Visibility.Collapsed,
         };
 
+        // With linked folders, a command can run in one of them; it is still saved with the project.
+        var roots = ViewModel.ExtraFolders.Roots;
+        var runsIn = new ComboBox
+        {
+            Header = "Runs in",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = roots.Count > 1 ? Visibility.Visible : Visibility.Collapsed,
+        };
+        foreach (var root in roots)
+        {
+            var item = new ComboBoxItem { Content = root.IsPrimary ? $"{root.Label} (project)" : root.Label, Tag = root };
+            ToolTipService.SetToolTip(item, root.Path);
+            runsIn.Items.Add(item);
+        }
+
+        runsIn.SelectedIndex = 0;
+
+        // A working directory the editor does not show (set by an agent) is kept when the command runs in the project.
+        string? keptDirectory = null;
+
         var content = new StackPanel
         {
             Width = 440,
             Spacing = 12,
-            Children = { picker, name, body, error },
+            Children = { picker, name, body, runsIn, error },
         };
 
         var dialog = AppDialog.Apply(new ContentDialog
@@ -161,6 +182,14 @@ public sealed partial class WorkspacePage
             originalName = command?.Name;
             name.Text = command?.Name ?? "";
             body.Text = command?.Script ?? command?.Command ?? "";
+
+            var folderIndex = command?.WorkingDirectory is { Length: > 0 } directory
+                ? runsIn.Items.OfType<ComboBoxItem>().ToList().FindIndex(item =>
+                    item.Tag is WorkspaceRoot { IsPrimary: false } root &&
+                    string.Equals(root.Path.TrimEnd('\\'), directory.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                : -1;
+            runsIn.SelectedIndex = Math.Max(0, folderIndex);
+            keptDirectory = folderIndex < 0 ? command?.WorkingDirectory : null;
             deleteButton.Visibility = originalName is not null ? Visibility.Visible : Visibility.Collapsed;
             loading = false;
         }
@@ -194,7 +223,10 @@ public sealed partial class WorkspacePage
             DisarmDelete();
             ClearError();
             var detectedKind = ProjectCommandService.DetectScriptKind(body.Text);
-            var edit = new ProjectCommandEdit(name.Text, body.Text, null, detectedKind).Normalize();
+            var directory = (runsIn.SelectedItem as ComboBoxItem)?.Tag is WorkspaceRoot { IsPrimary: false } folder
+                ? folder.Path
+                : keptDirectory;
+            var edit = new ProjectCommandEdit(name.Text, body.Text, directory, detectedKind).Normalize();
             if (edit.Command.Length == 0)
             {
                 error.Text = "Enter the command line or script to run.";
@@ -271,4 +303,88 @@ public sealed partial class WorkspacePage
         await dialog.ShowAsync();
     }
 
+    private const string RunTogetherKey = "commands.run-together";
+
+    /// <summary>
+    /// Picks several commands - typically the backend's and the app's dev servers - and starts each in its own
+    /// terminal tab at once. The pick is remembered for next time.
+    /// </summary>
+    private async Task ShowRunTogetherAsync()
+    {
+        var all = new List<ProjectCommand>(ViewModel.SavedCommands());
+        try
+        {
+            all.AddRange(ViewModel.LinkedFolderCommands().SelectMany(entry => entry.Commands));
+        }
+        catch (Exception)
+        {
+        }
+
+        HashSet<string> remembered;
+        try
+        {
+            remembered = new HashSet<string>(ViewModel.Data.Config.GetJson<List<string>>(RunTogetherKey) ?? [], StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            remembered = new(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var boxes = all.Select(command =>
+        {
+            var box = new CheckBox { Content = command.Name, Tag = command, IsChecked = remembered.Contains(command.Name) };
+            ToolTipService.SetToolTip(box, command.Script ?? command.Command);
+            return box;
+        }).ToList();
+
+        var list = new StackPanel { Spacing = 2 };
+        foreach (var box in boxes)
+        {
+            list.Children.Add(box);
+        }
+
+        var dialog = AppDialog.Apply(new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Run several together",
+            Content = new StackPanel
+            {
+                Width = 440,
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Each command starts in its own terminal tab, in its own folder. A command already running is not started twice.",
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 12,
+                    },
+                    new ScrollViewer { MaxHeight = 320, Content = list },
+                },
+            },
+            PrimaryButtonText = "Run",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        }, DialogTone.Info, AppDialog.Glyphs.Terminal);
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var picked = boxes.Where(box => box.IsChecked == true).Select(box => (ProjectCommand)box.Tag).ToList();
+        try
+        {
+            ViewModel.Data.Config.SetJson(RunTogetherKey, picked.Select(command => command.Name).ToList());
+        }
+        catch (Exception)
+        {
+            // Remembering the pick is a convenience; the commands still run.
+        }
+
+        foreach (var command in picked)
+        {
+            OpenCommandTab(command);
+        }
+    }
 }

@@ -85,23 +85,101 @@ public sealed partial class MainWindow : Window, IWindowOwner
         }
     }
 
-    public void OpenProject(string projectPath)
-    {
-        if (_workspace is { RunningActivities.Count: > 0 })
-        {
-            _ = OpenProjectConfirmedAsync(projectPath);
-            return;
-        }
+    public void OpenProject(string projectPath) => _ = OpenProjectAsync(projectPath);
 
-        OpenProjectCore(projectPath);
+    private async Task OpenProjectAsync(string projectPath)
+    {
+        try
+        {
+            // A folder linked into another project's workspace opens that workspace (when the user agrees):
+            // its sessions, history and commands live with the project it was linked to.
+            if (await ResolveLinkedFolderAsync(projectPath) is not { } target)
+            {
+                return;
+            }
+
+            if (_workspace is { RunningActivities.Count: > 0 } && !await ConfirmRunningWorkAsync("Opening another project"))
+            {
+                return;
+            }
+
+            OpenProjectCore(target);
+        }
+        catch (Exception)
+        {
+            // async void at the root: an escaping exception would take the process down.
+        }
     }
 
-    private async Task OpenProjectConfirmedAsync(string projectPath)
+    /// <summary>
+    /// The folder to open for <paramref name="projectPath"/>: the project it is linked to, the folder itself
+    /// (not linked, or the user wants it alone), or null when the user cancelled.
+    /// </summary>
+    private async Task<string?> ResolveLinkedFolderAsync(string projectPath)
     {
-        if (await ConfirmRunningWorkAsync("Opening another project"))
+        string? primary;
+        try
         {
-            OpenProjectCore(projectPath);
+            primary = _services.LinkedWorkspaces.PrimaryFor(projectPath);
         }
+        catch (Exception)
+        {
+            return projectPath;
+        }
+
+        if (primary is null || !Directory.Exists(primary))
+        {
+            return projectPath;
+        }
+
+        // Its workspace is the one already open here: the folder is in it, so there is nothing to open.
+        if (string.Equals(_workspace?.ProjectPath, primary, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        // At launch the window may not be on screen yet; the dialog needs its XamlRoot.
+        if (RootGrid.XamlRoot is null)
+        {
+            var loaded = new TaskCompletionSource();
+            void OnLoaded(object sender, RoutedEventArgs e)
+            {
+                RootGrid.Loaded -= OnLoaded;
+                loaded.TrySetResult();
+            }
+
+            RootGrid.Loaded += OnLoaded;
+            await loaded.Task.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { }, TaskScheduler.Default);
+            if (RootGrid.XamlRoot is null)
+            {
+                return primary;
+            }
+        }
+
+        var folderName = Codale.Core.Projects.ProjectPaths.DisplayName(projectPath);
+        var primaryName = Codale.Core.Projects.ProjectPaths.DisplayName(primary);
+        var choice = await AppDialog.Apply(new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = $"Open the {primaryName} workspace?",
+            Content = new TextBlock
+            {
+                Text = $"{folderName} is linked to the {primaryName} workspace. Sessions, history, git and commands for both folders " +
+                    $"are kept there. Opening {folderName} alone starts a separate history.",
+                TextWrapping = TextWrapping.Wrap,
+            },
+            PrimaryButtonText = $"Open {primaryName}",
+            SecondaryButtonText = $"Open {folderName} alone",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        }, DialogTone.Info, AppDialog.Glyphs.Info).ShowAsync();
+
+        return choice switch
+        {
+            ContentDialogResult.Primary => primary,
+            ContentDialogResult.Secondary => projectPath,
+            _ => null,
+        };
     }
 
     private void OpenProjectCore(string projectPath)

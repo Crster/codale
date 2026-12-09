@@ -166,6 +166,7 @@ public sealed partial class EditorTab : UserControl
         StopMedia();
         ImagePreview.Source = null;
         HexView.Close();
+        CsvPreview.Clear();
         FileEditor.Close();
     }
 
@@ -218,7 +219,8 @@ public sealed partial class EditorTab : UserControl
             _focusQuery = "";
         }
 
-        ExitMarkdownPreview();
+        // Jumping to a match needs the source text, not the rendered view.
+        ExitRenderedPreview();
 
         _highlights = spans;
         _currentHighlight = spans.Count > 0 ? Math.Clamp(current, 0, spans.Count - 1) : -1;
@@ -241,14 +243,12 @@ public sealed partial class EditorTab : UserControl
         }
     }
 
-    /// <summary>Back from the rendered Markdown to the editor.</summary>
-    private void ExitMarkdownPreview()
+    /// <summary>Back from the rendered Markdown or table to the editor, without taking focus.</summary>
+    private void ExitRenderedPreview()
     {
         if (_previewing)
         {
-            _previewing = false;
-            MarkdownPreviewHost.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
-            FileEditor.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+            SetRendered(false, focusEditor: false);
         }
     }
 
@@ -581,7 +581,7 @@ public sealed partial class EditorTab : UserControl
     {
         // Highlights belong to the file they were found in, and so does a rendered preview.
         ClearHighlights();
-        ExitMarkdownPreview();
+        ExitRenderedPreview();
         ImagePreview.Source = null;
         StopMedia();
         HexView.Close();
@@ -622,6 +622,10 @@ public sealed partial class EditorTab : UserControl
             ApplyHighlighting(path);
             _ = RefreshDiffMarkersAsync(refetchHead: true);
         }
+
+        // Markdown and CSV open rendered; the switch (or a search jump) goes to the source.
+        // Anything else just hides the switch.
+        SetRendered(true, focusEditor: false);
     }
 
     private bool _isCheckingUpdate;
@@ -681,10 +685,7 @@ public sealed partial class EditorTab : UserControl
             {
                 _loadingText = false;
             }
-            if (_previewing)
-            {
-                MarkdownPreview.Markdown = text;
-            }
+            RefreshRendered();
             _ = RefreshDiffMarkersAsync(refetchHead: true);
             return true;
         }
@@ -750,6 +751,9 @@ public sealed partial class EditorTab : UserControl
             ApplyHighlighting(path);
             _ = RefreshDiffMarkersAsync(refetchHead: true);
         }
+
+        // Keeps the current mode and re-renders it from the reloaded text.
+        SetRendered(_previewing, focusEditor: false);
     }
 
     private void PauseMedia()
@@ -983,10 +987,6 @@ public sealed partial class EditorTab : UserControl
 
     private void OnEditorTextChanged()
     {
-        if (_previewing)
-        {
-            MarkdownPreview.Markdown = FileEditor.GetText();
-        }
         if (!_loadingText)
         {
             ViewModel.MarkDirty();

@@ -12,9 +12,26 @@ namespace Codale.App.ViewModels;
 /// One tab serves every diff request - each click replaces its contents - so reviewing
 /// a working tree of thirty agent-touched files does not bury the tab strip.
 /// </remarks>
-public sealed partial class DiffViewerViewModel(IGitRepository repository) : ObservableObject
+public sealed partial class DiffViewerViewModel(Func<string> activeRepositoryPath, Func<string, IGitRepository> repositoryAt) : ObservableObject
 {
-    private readonly IGitRepository _repository = repository;
+    /// <summary>A viewer that always reads one repository.</summary>
+    public DiffViewerViewModel(IGitRepository repository)
+        : this(() => "", _ => repository)
+    {
+    }
+
+    /// <summary>
+    /// The folder of the repository the shown git diff came from. A workspace with linked folders holds
+    /// several repositories, and a relative path in the diff is only meaningful against its own.
+    /// </summary>
+    public string? RepositoryPath { get; private set; }
+
+    /// <summary>The repository at <paramref name="folder"/>, or the one the Source Control panel shows.</summary>
+    private IGitRepository RepositoryFor(string? folder)
+    {
+        RepositoryPath = string.IsNullOrEmpty(folder) ? activeRepositoryPath() : folder;
+        return repositoryAt(RepositoryPath);
+    }
 
     public RangeObservableCollection<FileDiff> Files { get; } = [];
 
@@ -74,25 +91,28 @@ public sealed partial class DiffViewerViewModel(IGitRepository repository) : Obs
     }
 
     /// <summary>Loads one file's uncommitted diff - everything not yet committed for it.</summary>
-    public async Task LoadFileAsync(string path, bool existsOnDisk)
+    /// <remarks><paramref name="repositoryPath"/> names the repository's folder; null means the one Source Control shows.</remarks>
+    public async Task LoadFileAsync(string path, bool existsOnDisk, string? repositoryPath = null)
     {
         Commit = null;
         Title = Path.GetFileName(path);
         Subtitle = path;
         CanOpenFile = existsOnDisk;
 
-        await LoadAsync(async () => await _repository.GetFileDiffAsync(path)).ConfigureAwait(true);
+        var repository = RepositoryFor(repositoryPath);
+        await LoadAsync(async () => await repository.GetFileDiffAsync(path)).ConfigureAwait(true);
     }
 
     /// <summary>Loads every file a commit changed, first one selected.</summary>
-    public async Task LoadCommitAsync(GitCommit commit)
+    public async Task LoadCommitAsync(GitCommit commit, string? repositoryPath = null)
     {
         Commit = commit;
         Title = commit.Subject;
         Subtitle = $"{commit.ShortSha} · {commit.Author} · {commit.Date:yyyy-MM-dd HH:mm}";
         CanOpenFile = false;
 
-        await LoadAsync(async () => await _repository.GetCommitDiffAsync(commit.Sha)).ConfigureAwait(true);
+        var repository = RepositoryFor(repositoryPath);
+        await LoadAsync(async () => await repository.GetCommitDiffAsync(commit.Sha)).ConfigureAwait(true);
     }
 
     /// <summary>
@@ -105,6 +125,7 @@ public sealed partial class DiffViewerViewModel(IGitRepository repository) : Obs
         Title = title;
         Subtitle = subtitle;
         CanOpenFile = canOpenFile;
+        RepositoryPath = null;
         Error = null;
         IsLoading = false;
 

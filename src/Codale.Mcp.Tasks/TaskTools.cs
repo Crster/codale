@@ -25,13 +25,18 @@ public static class TaskTools
     /// </param>
     /// <param name="runDirectory">What a command's relative working directory resolves against; defaults to the project root.</param>
     /// <param name="server">One of <see cref="CodaleServers"/>: only that server's tools. Null for every tool.</param>
+    /// <param name="linkedFolders">
+    /// The folders linked to the project (path and short label), read on every call so a folder linked
+    /// after the session started counts too; null for none.
+    /// </param>
     public static IReadOnlyList<McpTool> Create(
-        ITaskService tasks, string? projectRoot = null, string? runDirectory = null, string? server = null, IProjectCommandService? commands = null) =>
+        ITaskService tasks, string? projectRoot = null, string? runDirectory = null, string? server = null, IProjectCommandService? commands = null,
+        Func<IReadOnlyList<(string Path, string Label)>>? linkedFolders = null) =>
     [
         .. new[]
         {
             TerminalTools(tasks),
-            string.IsNullOrWhiteSpace(projectRoot) ? [] : CommandTools(tasks, projectRoot, runDirectory ?? projectRoot, commands ?? new ProjectCommandService()),
+            string.IsNullOrWhiteSpace(projectRoot) ? [] : CommandTools(tasks, projectRoot, runDirectory ?? projectRoot, commands ?? new ProjectCommandService(), linkedFolders ?? (() => [])),
             string.IsNullOrWhiteSpace(projectRoot) ? [] : WorkspaceTools(projectRoot),
             Panel(tasks),
         }.SelectMany(tools => tools).Where(tool => server is null || CodaleServers.Of(tool.Name) == server),
@@ -130,21 +135,49 @@ public static class TaskTools
             }),
     ];
 
-    private static IReadOnlyList<McpTool> CommandTools(ITaskService tasks, string projectRoot, string runDirectory, IProjectCommandService commands) =>
+    /// <summary>Every command of the workspace: the project's, then each linked folder's as "label: name".</summary>
+    private static IReadOnlyList<ProjectCommand> AllCommands(IProjectCommandService commands, string projectRoot, Func<IReadOnlyList<(string Path, string Label)>> linkedFolders)
+    {
+        IReadOnlyList<(string Path, string Label)> linked;
+        try
+        {
+            linked = linkedFolders();
+        }
+        catch (Exception)
+        {
+            // The settings store is busy or unreadable: the project's own commands still answer.
+            linked = [];
+        }
+
+        return ProjectCommandRun.ForWorkspace(commands, commands.Discover(projectRoot), linked);
+    }
+
+    private static IReadOnlyList<McpTool> CommandTools(ITaskService tasks, string projectRoot, string runDirectory, IProjectCommandService commands,
+        Func<IReadOnlyList<(string Path, string Label)>> linkedFolders) =>
     [
         new McpTool(
             "list_commands",
             "Show the project's saved and auto-detected run commands: the entries in Codale's commands menu (saved in the workspace database, not in a project file), " +
             ".claude/launch.json, VS Code tasks.json/launch.json, package.json scripts, and detected project files (.NET, Gradle, Maven, Python, Cargo, Go, Composer, Laravel, Makefile, Justfile, Taskfile, Docker Compose, Prisma, etc.). One line each: name, source, command line. " +
+            "When the workspace links other folders (a backend beside an app), their commands follow under a heading, named \"label: name\" and run in that folder. " +
             "Read-only. Call it before run_command to get the exact name, or before add_command to avoid saving a duplicate.",
             McpTool.Schema(),
             async (_, _) =>
             {
-                var all = commands.Discover(projectRoot);
-                return await McpTool.Text(all.Count == 0
-                    ? "No commands saved. Use add_command to save one."
-                    : string.Join('\n', all.Select(c =>
-                        $"{c.Name}  [{c.SourceLabel}]  {c.Command}{(c.WorkingDirectory is { } d ? $"  (in {d})" : "")}")));
+                var all = AllCommands(commands, projectRoot, linkedFolders);
+                if (all.Count == 0)
+                {
+                    return await McpTool.Text("No commands saved. Use add_command to save one.");
+                }
+
+                static string Line(ProjectCommand c) =>
+                    $"{c.Name}  [{c.SourceLabel}]  {c.Command}{(c.WorkingDirectory is { } d ? $"  (in {d})" : "")}";
+
+                var sections = all.GroupBy(c => c.Folder ?? "")
+                    .Select(group => group.Key.Length == 0
+                        ? string.Join('\n', group.Select(Line))
+                        : $"# {group.First().FolderLabel} ({group.Key})\n" + string.Join('\n', group.Select(Line)));
+                return await McpTool.Text(string.Join("\n\n", sections));
             }),
 
         new McpTool(
@@ -156,7 +189,8 @@ public static class TaskTools
                 [
                     ("name", "string", "Short label shown in the menu, e.g. \"dev server\" or \"run tests\"."),
                     ("command", "string", "The command line to run (PowerShell syntax on Windows), e.g. \"npm run dev\"."),
-                    ("cwd", "string", "Optional working directory, relative to the project root. Omit to run at the root."),
+                    ("cwd", "string", "Optional working directory, relative to the project root (or to folder when given). Omit to run at the root."),
+                    ("folder", "string", "Optional linked folder to run in, by its label as list_commands shows it (e.g. \"app\") or its path. Omit for the project itself."),
                 ],
                 "name",
                 "command"),
@@ -165,6 +199,20 @@ public static class TaskTools
                 try
                 {
                     var (name, command, cwd) = (a.RequiredString("name"), a.RequiredString("command"), a.String("cwd"));
+                    if (a.String("folder") is { Length: > 0 } folderName)
+                    {
+                        // Saved with the project, running in the linked folder: the working directory is made absolute.
+                        var folder = linkedFolders().FirstOrDefault(f =>
+                            string.Equals(f.Label, folderName.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(Path.GetFullPath(f.Path).TrimEnd('\\'), Path.GetFullPath(folderName.Trim()).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+                        if (folder.Path is null)
+                        {
+                            throw new ArgumentException($"No linked folder \"{folderName}\". Linked: {string.Join(", ", linkedFolders().Select(f => f.Label))}.");
+                        }
+
+                        cwd = string.IsNullOrWhiteSpace(cwd) ? folder.Path : Path.GetFullPath(Path.Combine(folder.Path, cwd));
+                    }
+
                     ProjectCommand saved;
                     lock (CommandsFileLock)
                     {
@@ -193,7 +241,7 @@ public static class TaskTools
                 "name"),
             async (a, ct) =>
             {
-                var command = Resolve(commands.Discover(projectRoot), a.RequiredString("name"));
+                var command = Resolve(AllCommands(commands, projectRoot, linkedFolders), a.RequiredString("name"));
                 return Format(await Call(() => tasks.RunInTerminalAsync(
                     InDirectory(command, runDirectory), command.Name, a.Int("wait_seconds") ?? 3, ct)));
             }),
@@ -416,7 +464,7 @@ public static class TaskTools
     /// <summary>The command line, prefixed with a directory change when the entry names a working directory.</summary>
     private static string InDirectory(ProjectCommand command, string runDirectory)
     {
-        if (string.IsNullOrWhiteSpace(command.WorkingDirectory))
+        if (string.IsNullOrWhiteSpace(command.WorkingDirectory) && command.Folder is null)
         {
             return command.Command;
         }

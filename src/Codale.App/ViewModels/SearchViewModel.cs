@@ -173,6 +173,61 @@ public sealed partial class SearchViewModel : ObservableObject
         if (knowledge is null || !knowledge.HasSavedIndex(projectPath)) _index.Warm();
     }
 
+    /// <summary>The workspace's linked folders; each is searched with its own source index beside the project.</summary>
+    public Func<IReadOnlyList<string>>? LinkedRoots { get; init; }
+
+    private readonly Dictionary<string, SourceIndex> _linkedIndexes = new(StringComparer.OrdinalIgnoreCase);
+
+    private IReadOnlyList<SourceIndex> LinkedIndexes()
+    {
+        var list = new List<SourceIndex>();
+        foreach (var root in LinkedRoots?.Invoke() ?? [])
+        {
+            if (!_linkedIndexes.TryGetValue(root, out var index))
+            {
+                index = SourceIndex.For(root);
+                index.Warm();
+                _linkedIndexes[root] = index;
+            }
+
+            list.Add(index);
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// A keyword search of each linked folder (no model, no semantic index: those cover the project),
+    /// run beside the project's search. A folder that fails to search adds nothing.
+    /// </summary>
+    private static async Task<IReadOnlyList<DiscoveryResult>> SearchLinkedAsync(IReadOnlyList<SourceIndex> indexes, string query, CancellationToken ct)
+    {
+        var runs = indexes.Select(async index =>
+        {
+            try
+            {
+                return await new SourceExplorer(index, null) { ExactKeywordFirst = true, MaxRankedResults = 6 }.RunAsync(query, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return null;
+            }
+        });
+
+        return [.. (await Task.WhenAll(runs).ConfigureAwait(false)).OfType<DiscoveryResult>()];
+    }
+
+    /// <summary>The project's result with the linked folders' files after its own.</summary>
+    private static DiscoveryResult WithLinked(DiscoveryResult primary, IReadOnlyList<DiscoveryResult> linked) =>
+        linked.Count == 0
+            ? primary
+            : primary with
+            {
+                Files = [.. primary.Files, .. linked.SelectMany(result => result.Files)
+                    .Where(file => !primary.Files.Any(own => string.Equals(own.FilePath, file.FilePath, StringComparison.OrdinalIgnoreCase)))],
+                Keywords = [.. primary.Keywords.Concat(linked.SelectMany(result => result.Keywords)).Distinct(StringComparer.OrdinalIgnoreCase)],
+            };
+
     public RangeObservableCollection<SearchFileItem> Files { get; } = [];
 
     [ObservableProperty]
@@ -253,7 +308,8 @@ public sealed partial class SearchViewModel : ObservableObject
                 }
             });
 
-            var final = await discovery.RunAsync(query, cts.Token);
+            var linked = SearchLinkedAsync(LinkedIndexes(), query, cts.Token);
+            var final = WithLinked(await discovery.RunAsync(query, cts.Token), await linked);
             if (_inFlight != cts || cts.IsCancellationRequested) return;
             Show(final);
 

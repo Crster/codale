@@ -184,8 +184,13 @@ with(StringComparer.OrdinalIgnoreCase),         ".png", ".jpg", ".jpeg", ".gif",
     [NotifyPropertyChangedFor(nameof(ShowsEditorStatus))]
     public partial bool IsTabActive { get; set; }
 
-    /// <summary>True only while the editor tab is in front and showing an editable file.</summary>
-    public bool ShowsEditorStatus => HasFile && CanEdit && IsTabActive;
+    /// <summary>True while the tab shows a rendered Markdown or CSV view instead of the source text.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowsEditorStatus))]
+    public partial bool IsRendered { get; set; }
+
+    /// <summary>True only while the editor tab is in front and showing an editable file as text (no caret in a preview).</summary>
+    public bool ShowsEditorStatus => HasFile && CanEdit && IsTabActive && !IsRendered;
 
     /// <summary>Cursor position, with the selection length appended while text is selected.</summary>
     public string SelectionSummary => SelectionLength > 0
@@ -231,6 +236,7 @@ with(StringComparer.OrdinalIgnoreCase),         ".png", ".jpg", ".jpeg", ".gif",
         IsImage = false;
         IsMedia = false;
         IsBinary = false;
+        IsRendered = false;
         LoadedText = null;
         IsTabActive = false;
         CurrentText = null;

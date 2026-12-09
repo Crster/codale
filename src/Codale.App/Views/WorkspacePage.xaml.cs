@@ -931,7 +931,7 @@ public sealed partial class WorkspacePage : Page
         }
         else
         {
-            var notebook = new TerminalTab(ViewModel.Smart) { ViewModel = terminal, Owner = _window };
+            var notebook = new TerminalTab(ViewModel.Smart) { ViewModel = terminal, Owner = _window, WorkspaceRoots = () => ViewModel.ExtraFolders.Roots };
             notebook.BlockPopOutRequested += (_, block) => OpenBlockInNewTab(terminal, block);
             notebook.BlockDockRequested += (_, request) => DockBlock(terminal, request.Block, request.Dock);
             notebook.BlockDragStarted += (_, block) => BeginDockDrag(terminal, block);
@@ -1411,12 +1411,12 @@ public sealed partial class WorkspacePage : Page
             return;
         }
 
-        if (e.IsEdit && ToRepoRelative(e.Path) is { } relative)
+        if (e.IsEdit && ToRepoRelative(ResolveWorkspacePath(e.Path)) is { } relative)
         {
             EnsureDiffTab();
             SelectTab(_diffTabItem);
-            var absolute = ResolveGitPath(relative);
-            await ViewModel.DiffViewer.LoadFileAsync(relative, absolute is not null && File.Exists(absolute));
+            var absolute = ResolveWorkspacePath(e.Path);
+            await ViewModel.DiffViewer.LoadFileAsync(relative, File.Exists(absolute), RepositoryFolderOf(absolute));
         }
         else if (e.Line > 0 || !File.Exists(ResolveWorkspacePath(e.Path)))
         {
@@ -1759,15 +1759,26 @@ public sealed partial class WorkspacePage : Page
             return path;
         }
 
-        var root = ViewModel.Git.RepositoryRoot ?? ViewModel.ProjectPath;
-        var candidate = Path.Combine(root, path.Replace('/', '\\'));
-        return File.Exists(candidate) ? candidate : path;
+        // A relative path is tried under the primary project first, then under each linked folder.
+        foreach (var root in ViewModel.ExtraFolders.Roots.Select(r => r.Path).Prepend(ViewModel.Git.RepositoryRoot ?? ViewModel.ProjectPath))
+        {
+            var candidate = Path.Combine(root, path.Replace('/', '\\'));
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return path;
     }
 
-    /// <summary>Absolute tool path back to repository-relative, or null when the file sits outside the repo.</summary>
+    /// <summary>
+    /// Absolute tool path back to relative to the repository that holds it (the project's or a linked
+    /// folder's, see <see cref="RepositoryFolderOf"/>); null when the file sits outside every repository.
+    /// </summary>
     private string? ToRepoRelative(string path)
     {
-        var root = ViewModel.Git.RepositoryRoot ?? ViewModel.ProjectPath;
+        var root = ViewModel.Git.RepositoryFor(path)?.Root ?? ViewModel.Git.RepositoryRoot ?? ViewModel.ProjectPath;
         if (string.IsNullOrEmpty(root))
         {
             return null;
@@ -1783,22 +1794,27 @@ public sealed partial class WorkspacePage : Page
         }
     }
 
+    /// <summary>The folder of the repository holding <paramref name="absolutePath"/>; the one the panel shows when none is known to.</summary>
+    private string RepositoryFolderOf(string absolutePath) =>
+        ViewModel.Git.RepositoryFor(absolutePath)?.Directory ?? ViewModel.Git.ActiveRepositoryPath;
+
     private async Task ShowChangeDiffAsync(GitFileStatus change)
     {
         var absolute = ResolveGitPath(change.Path);
         EnsureDiffTab();
         SelectTab(_diffTabItem);
-        await ViewModel.DiffViewer.LoadFileAsync(change.Path, absolute is not null && File.Exists(absolute));
+        await ViewModel.DiffViewer.LoadFileAsync(change.Path, absolute is not null && File.Exists(absolute), ViewModel.Git.ActiveRepositoryPath);
     }
 
-    /// <summary>View diff on a file-tree node: same diff tab, path rewritten to repository-relative.</summary>
+    /// <summary>View diff on a file-tree node: same diff tab, path rewritten to relative to the repository holding it.</summary>
     private async Task ShowNodeDiffAsync(FileNode node)
     {
-        var root = ViewModel.Git.RepositoryRoot ?? ViewModel.ProjectPath;
+        var item = ViewModel.Git.RepositoryFor(node.FullPath);
+        var root = item?.Root ?? ViewModel.Git.RepositoryRoot ?? ViewModel.ProjectPath;
         var relative = Path.GetRelativePath(root, node.FullPath).Replace('\\', '/');
         EnsureDiffTab();
         SelectTab(_diffTabItem);
-        await ViewModel.DiffViewer.LoadFileAsync(relative, File.Exists(node.FullPath));
+        await ViewModel.DiffViewer.LoadFileAsync(relative, File.Exists(node.FullPath), item?.Directory ?? ViewModel.Git.ActiveRepositoryPath);
     }
 
     private bool CanCommit(bool isBusy, bool isGeneratingCommitMessage) =>
@@ -1939,10 +1955,43 @@ public sealed partial class WorkspacePage : Page
         }
     }
 
-    private string? ResolveGitPath(string relativePath) =>
-        ViewModel.Git.RepositoryRoot is { } root
-            ? WorkspacePaths.ResolveUnder(root, relativePath)
-            : null;
+    /// <summary>
+    /// A repository-relative path made absolute: under the repository the diff tab last read, else the one
+    /// the panel shows, else whichever other repository of the workspace has the file.
+    /// </summary>
+    private string? ResolveGitPath(string relativePath)
+    {
+        var roots = new List<string>();
+        foreach (var folder in new[] { ViewModel.DiffViewer.RepositoryPath, _sideDiffViewModel?.RepositoryPath })
+        {
+            if (folder is not null && ViewModel.Git.RepositoryFor(folder)?.Root is { } viewerRoot)
+            {
+                roots.Add(viewerRoot);
+            }
+        }
+
+        if (ViewModel.Git.RepositoryRoot is { } activeRoot)
+        {
+            roots.Add(activeRoot);
+        }
+
+        roots.AddRange(ViewModel.Git.KnownRepositories().Select(known => known.Root));
+
+        string? first = null;
+        foreach (var root in roots)
+        {
+            if (WorkspacePaths.ResolveUnder(root, relativePath) is { } candidate)
+            {
+                first ??= candidate;
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return first;
+    }
 
 
     /// <summary>
@@ -2396,28 +2445,95 @@ public sealed partial class WorkspacePage : Page
         }
 
         var commands = ViewModel.SavedCommands();
-        if (commands.Count == 0)
+        IReadOnlyList<(WorkspaceRoot Root, IReadOnlyList<ProjectCommand> Commands)> linked;
+        try
+        {
+            linked = ViewModel.LinkedFolderCommands();
+        }
+        catch (Exception)
+        {
+            linked = [];
+        }
+
+        MenuFlyoutItem CommandItem(ProjectCommand command, string text)
+        {
+            var item = new MenuFlyoutItem
+            {
+                Text = text,
+                Tag = command,
+                Icon = new FontIcon { Glyph = "\uE768" },
+            };
+            // A saved script's command line is Codale's own interpreter invocation; show the script instead.
+            ToolTipService.SetToolTip(item, (command.Script ?? command.Command) +
+                (command.Folder is { } folder ? $"\nRuns in {ProjectCommandRun.WorkingDirectoryFor(command, folder)}" : ""));
+            item.Click += OnCommandItemClick;
+            return item;
+        }
+
+        if (commands.Count == 0 && linked.Count == 0)
         {
             AddFlyoutHeader(menu, "No saved commands");
         }
         else
         {
+            if (linked.Count > 0 && commands.Count > 0)
+            {
+                AddFlyoutHeader(menu, ViewModel.DisplayName);
+            }
+
             foreach (var command in commands)
             {
-                var item = new MenuFlyoutItem
+                menu.Items.Add(CommandItem(command, command.Name));
+            }
+
+            // Each linked folder gets a submenu: its saved commands first, then the ones found in its files.
+            foreach (var (root, folderCommands) in linked)
+            {
+                var sub = new MenuFlyoutSubItem
                 {
-                    Text = command.Name,
-                    Tag = command,
-                    Icon = new FontIcon { Glyph = "\uE768" },
+                    Text = root.Label,
+                    Icon = new FontIcon { Glyph = "\uE8B7" },
                 };
-                // A saved script's command line is Codale's own interpreter invocation; show the script instead.
-                ToolTipService.SetToolTip(item, command.Script ?? command.Command);
-                item.Click += OnCommandItemClick;
-                menu.Items.Add(item);
+                ToolTipService.SetToolTip(sub, root.Path);
+
+                var saved = folderCommands.Where(c => c.Source == CommandSource.Codale).ToList();
+                var detected = folderCommands.Where(c => c.Source != CommandSource.Codale).ToList();
+                foreach (var command in saved)
+                {
+                    sub.Items.Add(CommandItem(command, command.ShortName));
+                }
+
+                if (saved.Count > 0 && detected.Count > 0)
+                {
+                    sub.Items.Add(new MenuFlyoutSeparator());
+                }
+
+                foreach (var command in detected)
+                {
+                    sub.Items.Add(CommandItem(command, $"{command.ShortName}  \u00B7  {command.SourceLabel}"));
+                }
+
+                menu.Items.Add(sub);
             }
         }
 
         menu.Items.Add(new MenuFlyoutSeparator());
+
+        // Several commands at once - the backend's and the app's dev servers - each in its own tab.
+        if (commands.Count + linked.Sum(entry => entry.Commands.Count) > 1)
+        {
+            var together = new MenuFlyoutItem
+            {
+                Text = "Run several together…",
+                Icon = new FontIcon { Glyph = "" },
+            };
+            together.Click += (_, _) =>
+            {
+                _commandsFlyout?.Hide();
+                _ = ShowRunTogetherAsync();
+            };
+            menu.Items.Add(together);
+        }
 
         var edit = new MenuFlyoutItem
         {
@@ -3068,6 +3184,102 @@ public sealed partial class WorkspacePage : Page
         }
     }
 
+    /// <summary>Renames the short label a linked folder goes by in Source Control, the commands menu and the agent's note.</summary>
+    private async Task RenameLinkedFolderAsync(string path)
+    {
+        try
+        {
+            var current = ViewModel.ExtraFolders.LabelOf(path) ?? Path.GetFileName(path);
+            var box = new TextBox { Text = current, PlaceholderText = Path.GetFileName(path.TrimEnd('\\')) };
+            box.Loaded += (_, _) =>
+            {
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+            };
+
+            var dialog = AppDialog.Apply(new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "Rename label",
+                Content = new StackPanel
+                {
+                    Width = 360,
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = $"A short name for {path}, such as \"server\" or \"app\". Source Control, the commands menu and the agent use it.",
+                            TextWrapping = TextWrapping.Wrap,
+                            FontSize = 12,
+                        },
+                        box,
+                    },
+                },
+                PrimaryButtonText = "Save",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+            }, DialogTone.Info, AppDialog.Glyphs.Rename);
+
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                ViewModel.ExtraFolders.Rename(path, box.Text);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Unlinks a folder. Its commands still running, or uncommitted work in its repository, are named first:
+    /// the folder leaves the agent's reach and Source Control, though nothing on disk changes.
+    /// </summary>
+    private async Task RemoveLinkedFolderAsync(string path)
+    {
+        try
+        {
+            var concerns = new List<string>();
+            foreach (var terminal in ViewModel.RunningCommands)
+            {
+                if (terminal.State.Cwd is { Length: > 0 } cwd && ProjectPaths.IsInside(path, cwd))
+                {
+                    concerns.Add($"Command running: {terminal.CommandName ?? "terminal"}");
+                }
+            }
+
+            if (ViewModel.Git.Repositories.FirstOrDefault(item => item.Root is not null && ProjectPaths.IsInside(path, item.Directory)) is { HasChanges: true } repository)
+            {
+                concerns.Add($"{repository.ChangeCount} uncommitted change{(repository.ChangeCount == 1 ? "" : "s")} on {repository.Branch}");
+            }
+
+            if (concerns.Count > 0)
+            {
+                var dialog = AppDialog.Apply(new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = $"Remove {ViewModel.ExtraFolders.LabelOf(path) ?? Path.GetFileName(path)} from the workspace?",
+                    Content = AppDialog.List(
+                        "Nothing on disk changes, but the agent loses access to the folder and Source Control stops showing it:",
+                        concerns),
+                    PrimaryButtonText = "Remove",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Close,
+                }, DialogTone.Warning, AppDialog.Glyphs.Warning);
+
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    return;
+                }
+            }
+
+            ViewModel.ExtraFolders.Remove(path);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private FileNode SelectedFileFolder()
     {
         var selected = ViewModel.Files.IsSearching
@@ -3370,7 +3582,8 @@ public sealed partial class WorkspacePage : Page
 
             if (isFolderRoot)
             {
-                menu.Items.Add(MenuAction("Remove from workspace", () => ViewModel.ExtraFolders.Remove(node.FullPath), ""));
+                menu.Items.Add(MenuAction("Rename label…", () => _ = RenameLinkedFolderAsync(node.FullPath), ""));
+                menu.Items.Add(MenuAction("Remove from workspace", () => _ = RemoveLinkedFolderAsync(node.FullPath), ""));
             }
             else
             {
@@ -3875,6 +4088,15 @@ public sealed partial class WorkspacePage : Page
     }
 
     /// <summary>Picks a branch from the flyout; the flyout only closes once git accepts.</summary>
+    /// <summary>A repository in the Source Control switcher: the panel's lists and actions move to it.</summary>
+    private void OnGitRepositoryClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is GitRepositoryItem item)
+        {
+            ViewModel.Git.ActiveRepository = item;
+        }
+    }
+
     private async void OnBranchClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not GitBranch branch)

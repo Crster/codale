@@ -333,7 +333,8 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
     /// <c>QWEN_CODE_SYSTEM_SETTINGS_PATH</c>, built on the machine's own system settings so none are lost.
     /// OpenCode: a config file named by <c>OPENCODE_CONFIG</c>, merged with the user's and project's.
     /// </remarks>
-    public string? RewriteCliLaunch(string promptLine, IReadOnlyList<McpServerSpec> sessionServers, string key, bool powershell)
+    /// <param name="folders">The workspace's linked folders: Claude and Codex are granted them with <c>--add-dir</c>, as a chat tab's session is.</param>
+    public string? RewriteCliLaunch(string promptLine, IReadOnlyList<McpServerSpec> sessionServers, string key, bool powershell, IReadOnlyList<string>? folders = null)
     {
         try
         {
@@ -352,14 +353,18 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
             var tail = rest.TrimEnd();
             var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
 
+            // One --add-dir per linked folder (each with a leading space); both CLIs take the flag repeated.
+            var addDirs = string.Concat((folders ?? []).Where(Directory.Exists)
+                .Select(folder => " --add-dir " + McpConfigText.Quote(powershell, folder)));
+
             return cli.Id switch
             {
                 // Last, because --mcp-config takes any number of values and would swallow a trailing prompt.
-                "claude" => StageClaude(key, servers, tail, powershell),
+                "claude" => StageClaude(key, servers, tail + addDirs, powershell),
                 "copilot" => $"copilot --additional-mcp-config {McpConfigText.Quote(powershell, "@" + Stage("copilot", key, McpConfigText.CopilotConfig(servers)))}{tail}",
                 "codex" => $"codex -c {McpConfigText.Quote(powershell, "tui.terminal_title=['session-id']")} " +
                     McpConfigText.CodexOverrides(powershell, servers) +
-                    (servers.Count > 0 ? McpConfigText.CodexFeatureOverrides(powershell, CodexFeatures()) : "") + tail,
+                    (servers.Count > 0 ? McpConfigText.CodexFeatureOverrides(powershell, CodexFeatures()) : "") + addDirs + tail,
                 "gemini" => McpConfigText.WithEnv(powershell, "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
                     StageSettings("gemini", key, servers, Path.Combine(programData, "gemini-cli", "settings.json"), "GEMINI_CLI_SYSTEM_SETTINGS_PATH"),
                     "gemini" + tail),

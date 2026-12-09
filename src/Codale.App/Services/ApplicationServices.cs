@@ -14,6 +14,9 @@ public sealed class ApplicationServices : IAsyncDisposable
     public KeyboardShortcuts Shortcuts { get; }
     public SyntaxSelection Syntax { get; }
     public RecentProjects RecentProjects { get; }
+
+    /// <summary>The folders each project has linked beside it, and which project a linked folder belongs to.</summary>
+    public LinkedWorkspaces LinkedWorkspaces { get; }
     public CommandHistory CommandHistory { get; }
     public ApplicationDatabase Database { get; }
     public IAgentSessionFactory AgentSessions { get; }
@@ -33,6 +36,7 @@ public sealed class ApplicationServices : IAsyncDisposable
         Codale.Core.Syntax.SyntaxService.Initialize(Path.Combine(Database.Folder, "syntax"));
         Syntax = new(Settings, Database.Folder, Codale.Core.Syntax.SyntaxService.Store, Codale.Core.Syntax.SyntaxService.Catalog);
         RecentProjects = new(Database);
+        LinkedWorkspaces = new(Database);
         CommandHistory = new(WorkspaceData.Open);
         Smart = new(Settings, WorkspaceData);
         AgentSessions = agentSessions ?? new AgentSessionFactory();
@@ -60,6 +64,6 @@ public sealed class ApplicationServices : IAsyncDisposable
     public WorkspaceViewModel CreateWorkspace(string projectPath)
     {
         ObjectDisposedException.ThrowIf(_shutdown is not null, this);
-        return new(projectPath, AgentSessions, GitRepositories, Smart, Decisions, Commands, WorkspaceData, CliHistory, Database, CommandHistory, Shortcuts, Syntax);
+        return new(projectPath, AgentSessions, GitRepositories, Smart, Decisions, Commands, WorkspaceData, CliHistory, Database, CommandHistory, Shortcuts, Syntax, LinkedWorkspaces);
     }
 }

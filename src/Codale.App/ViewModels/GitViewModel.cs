@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text;
 
 using Codale.App.Services;
@@ -25,8 +26,18 @@ namespace Codale.App.ViewModels;
 public sealed partial class GitViewModel : ObservableObject, IDisposable
 {
     private readonly string _projectPath;
-    private readonly IGitRepository _repository;
+
+    /// <summary>The repository the panel shows and writes to; the switcher changes it.</summary>
+    private IGitRepository _repository;
     private readonly IGitRepositoryFactory _repositories;
+    private readonly WorkspaceFolders? _folders;
+
+    /// <summary>One repository object per folder: each caches its own root.</summary>
+    private readonly Dictionary<string, IGitRepository> _repositoryCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Set when the workspace's folders changed, so the next refresh looks for repositories again.</summary>
+    private bool _repositoriesStale = true;
+    private int _refreshesSinceDiscovery;
     private readonly SmartExperienceHost _smart;
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueTimer _timer;
@@ -56,7 +67,7 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
         {
             var snapshot = await _repository.GetStagedDiffAsync(cancel.Token);
             if (string.IsNullOrWhiteSpace(snapshot.Diff)) { ActionError = "Stage changes before generating a commit message."; return; }
-            var result = await _smart.Instance.CommitMessageAsync(new(_projectPath, _projectPath, "commit"), cancel.Token);
+            var result = await _smart.Instance.CommitMessageAsync(new(_projectPath, ActiveRepositoryPath, "commit"), cancel.Token);
             var message = result?.Value;
             if (string.IsNullOrWhiteSpace(message)) { ActionError = "Could not generate a commit message. Try again."; return; }
             var current = await _repository.GetStagedDiffAsync(cancel.Token);
@@ -69,17 +80,118 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
         finally { _smartCommit = null; IsGeneratingCommitMessage = false; }
     }
 
-    public GitViewModel(string projectPath, IGitRepositoryFactory repositories, SmartExperienceHost smart)
+    public GitViewModel(string projectPath, IGitRepositoryFactory repositories, SmartExperienceHost smart, WorkspaceFolders? folders = null)
     {
         _projectPath = projectPath;
         _repositories = repositories;
         _smart = smart;
-        _repository = repositories.Create(projectPath);
+        _folders = folders;
+        _repository = RepositoryAt(projectPath);
+        ActiveRepositoryPath = projectPath;
 
         _timer = _dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(_smart.Settings.GitPollSeconds);
         _timer.Tick += (_, _) => _ = RefreshAsyncSafe();
+
+        folders?.Changed += (_, _) =>
+        {
+            _repositoriesStale = true;
+            _dispatcher.TryEnqueue(() => _ = RefreshAsyncSafe());
+        };
     }
+
+    /// <summary>
+    /// Every repository of the workspace: the project's, each linked folder's, and those one level
+    /// inside a root that is not a repository itself. The switcher above the panel lists them.
+    /// </summary>
+    public ObservableCollection<GitRepositoryItem> Repositories { get; } = [];
+
+    /// <summary>True when the workspace holds more than one repository, so the switcher shows.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ActiveRepositoryLabel))]
+    public partial bool HasMultipleRepositories { get; set; }
+
+    /// <summary>The repository the panel shows; picking another one in the switcher moves every list and action to it.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ActiveRepositoryLabel))]
+    public partial GitRepositoryItem? ActiveRepository { get; set; }
+
+    /// <summary>"app:" before the status bar's branch when the workspace has several repositories; null otherwise.</summary>
+    public string? ActiveRepositoryLabel => HasMultipleRepositories && ActiveRepository is { } active ? active.Label + ":" : null;
+
+    /// <summary>The folder of the repository the panel shows; the project folder until another is picked.</summary>
+    public string ActiveRepositoryPath { get; private set; }
+
+    partial void OnActiveRepositoryChanged(GitRepositoryItem? oldValue, GitRepositoryItem? newValue)
+    {
+        if (oldValue is not null)
+        {
+            oldValue.IsActive = false;
+        }
+
+        if (newValue is null)
+        {
+            return;
+        }
+
+        newValue.IsActive = true;
+        if (string.Equals(newValue.Directory, ActiveRepositoryPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ActiveRepositoryPath = newValue.Directory;
+        _repository = RepositoryAt(newValue.Directory);
+        _lastFingerprint = null;
+        CommitMessage = "";
+        ActionError = null;
+        SelectedChange = null;
+        Stashes.Clear();
+        _ = SwitchedAsync();
+    }
+
+    private async Task SwitchedAsync()
+    {
+        try
+        {
+            await RefreshCoreAsync(waitForRunning: true).ConfigureAwait(true);
+            ActiveRepositoryChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Raised after the switcher moved the panel to another repository and it has been read.</summary>
+    public event EventHandler? ActiveRepositoryChanged;
+
+    /// <summary>The repository object for a folder, made once and kept: it caches where its root is.</summary>
+    public IGitRepository RepositoryAt(string directory)
+    {
+        lock (_repositoryCache)
+        {
+            if (!_repositoryCache.TryGetValue(directory, out var repository))
+            {
+                repository = _repositories.Create(directory);
+                _repositoryCache[directory] = repository;
+            }
+
+            return repository;
+        }
+    }
+
+    /// <summary>The known repository whose root holds <paramref name="fullPath"/>, the innermost one; null when none does.</summary>
+    public GitRepositoryItem? RepositoryFor(string fullPath) =>
+        Repositories
+            .Where(item => item.Root is { } root && Codale.Core.Projects.ProjectPaths.IsInside(root, fullPath))
+            .OrderByDescending(item => item.Root!.Length)
+            .FirstOrDefault();
+
+    /// <summary>Every repository found, with its root: the diff and change tracking read each one.</summary>
+    public IReadOnlyList<(string Root, IGitRepository Repository)> KnownRepositories() => _known;
+
+    /// <summary>The list <see cref="KnownRepositories"/> returns, replaced whole so other threads can read it.</summary>
+    private volatile IReadOnlyList<(string Root, IGitRepository Repository)> _known = [];
 
     /// <summary>Working-tree changes not yet staged (untracked files included).</summary>
     public RangeObservableCollection<GitFileStatus> Changes { get; } = [];
@@ -294,20 +406,112 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
     /// a write (<paramref name="waitForRunning"/>) must see the write's result, which a
     /// refresh already in flight may have read git before, so it waits its turn.
     /// </summary>
-    private async Task<IReadOnlyList<GitSnapshot>> GetNestedSnapshotsAsync()
+    private static List<string> NestedRepositoryFolders(string root)
     {
         try
         {
-            var folders = Directory.EnumerateDirectories(_projectPath)
-                .Where(folder => Directory.Exists(Path.Combine(folder, ".git")) || File.Exists(Path.Combine(folder, ".git")))
-                .ToList();
-
-            var snapshots = await Task.WhenAll(folders.Select(folder => _repositories.Create(folder).GetSnapshotAsync())).ConfigureAwait(true);
-            return snapshots;
+            return [.. Directory.EnumerateDirectories(root)
+                .Where(folder => Directory.Exists(Path.Combine(folder, ".git")) || File.Exists(Path.Combine(folder, ".git")))];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return [];
+        }
+    }
+
+    private async Task<GitSnapshot> SnapshotOfAsync(string directory)
+    {
+        try
+        {
+            return await RepositoryAt(directory).GetSnapshotAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new GitSnapshot { IsRepository = false, Error = ex.Message };
+        }
+    }
+
+    /// <summary>
+    /// Finds the workspace's repositories: each root that is one (or lies inside one), else those one
+    /// level inside it. The project is always listed, so a project that is no repository can still be
+    /// initialised. Two folders of the same repository are listed once.
+    /// </summary>
+    private async Task DiscoverRepositoriesAsync()
+    {
+        var roots = _folders?.Roots ?? [new WorkspaceRoot(_projectPath, Codale.Core.Projects.ProjectPaths.DisplayName(_projectPath), IsPrimary: true)];
+        var found = new List<GitRepositoryItem>();
+        var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var root in roots)
+        {
+            var snapshot = await SnapshotOfAsync(root.Path).ConfigureAwait(true);
+            if (snapshot.IsRepository && snapshot.RepositoryRoot is { } repositoryRoot && !seenRoots.Add(repositoryRoot))
+            {
+                continue;
+            }
+
+            if (snapshot.IsRepository || root.IsPrimary)
+            {
+                found.Add(new GitRepositoryItem(root.Path, root.Label, root.IsPrimary) { Root = snapshot.IsRepository ? snapshot.RepositoryRoot : null });
+            }
+
+            if (snapshot.IsRepository)
+            {
+                continue;
+            }
+
+            var nested = NestedRepositoryFolders(root.Path);
+            var nestedSnapshots = await Task.WhenAll(nested.Select(SnapshotOfAsync)).ConfigureAwait(true);
+            for (var i = 0; i < nested.Count; i++)
+            {
+                if (nestedSnapshots[i] is { IsRepository: true, RepositoryRoot: { } nestedRoot } && seenRoots.Add(nestedRoot))
+                {
+                    found.Add(new GitRepositoryItem(nested[i], $"{root.Label}/{Path.GetFileName(nested[i])}", false) { Root = nestedRoot });
+                }
+            }
+        }
+
+        // Items keep their instance across a rediscovery, so the switcher's selection holds.
+        var merged = found.Select(item =>
+            Repositories.FirstOrDefault(existing => string.Equals(existing.Directory, item.Directory, StringComparison.OrdinalIgnoreCase)) is { } existing
+                ? existing.Update(item)
+                : item).ToList();
+
+        if (!Repositories.SequenceEqual(merged))
+        {
+            Repositories.Clear();
+            foreach (var item in merged)
+            {
+                Repositories.Add(item);
+            }
+        }
+
+        HasMultipleRepositories = Repositories.Count > 1;
+        _known = [.. Repositories.Where(item => item.Root is not null).Select(item => (item.Root!, RepositoryAt(item.Directory)))];
+
+        // The panel stays on the repository it shows while it is still listed; otherwise it goes to the
+        // project's, or - when the project is no repository - to the first repository there is.
+        var active = Repositories.FirstOrDefault(item => string.Equals(item.Directory, ActiveRepositoryPath, StringComparison.OrdinalIgnoreCase));
+        if (active is null || (ActiveRepository is null && active is { IsPrimary: true, Root: null }))
+        {
+            active = Repositories.FirstOrDefault(item => item is { IsPrimary: true, Root: not null })
+                ?? Repositories.FirstOrDefault(item => item.Root is not null)
+                ?? Repositories.FirstOrDefault();
+        }
+
+        if (active is not null && !ReferenceEquals(active, ActiveRepository))
+        {
+            active.IsActive = true;
+            if (ActiveRepository is { } previous)
+            {
+                previous.IsActive = false;
+            }
+
+            // Set the backing state first, so the change handler does not start a second refresh.
+            ActiveRepositoryPath = active.Directory;
+            _repository = RepositoryAt(active.Directory);
+            _lastFingerprint = null;
+            ActiveRepository = active;
         }
     }
 
@@ -324,17 +528,50 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
 
         try
         {
-            var snapshot = await _repository.GetSnapshotAsync().ConfigureAwait(true);
+            // Folders change rarely; a repository can appear (git init, a clone) at any time, so the
+            // search runs again every so often too.
+            if (_repositoriesStale || ++_refreshesSinceDiscovery >= 12)
+            {
+                _repositoriesStale = false;
+                _refreshesSinceDiscovery = 0;
+                await DiscoverRepositoriesAsync().ConfigureAwait(true);
+            }
+
+            var items = Repositories.ToList();
+            var others = items.Where(item => !string.Equals(item.Directory, ActiveRepositoryPath, StringComparison.OrdinalIgnoreCase)).ToList();
+            var activeTask = _repository.GetSnapshotAsync();
+            var otherSnapshots = await Task.WhenAll(others.Select(item => SnapshotOfAsync(item.Directory))).ConfigureAwait(true);
+            var snapshot = await activeTask.ConfigureAwait(true);
+
+            for (var i = 0; i < others.Count; i++)
+            {
+                others[i].Apply(otherSnapshots[i]);
+            }
+
+            ActiveRepository?.Apply(snapshot);
+
+            // The file tree is coloured from every repository at once: the project's own as the
+            // primary, the rest (linked folders, nested repositories) beside it.
+            var all = others.Zip(otherSnapshots).Select(pair => (pair.First, Snapshot: pair.Second))
+                .Append((First: ActiveRepository!, Snapshot: snapshot))
+                .Where(pair => pair.First is not null)
+                .ToList();
+            var primary = all.FirstOrDefault(pair => pair.First.IsPrimary).Snapshot
+                ?? (ActiveRepository is null ? snapshot : new GitSnapshot { IsRepository = false });
+            var treeOthers = all.Where(pair => !pair.First.IsPrimary && pair.Snapshot.IsRepository).Select(pair => pair.Snapshot).ToList();
+            var fingerprint = HashCode.Combine(
+                ActiveRepositoryPath.ToUpperInvariant(),
+                all.Aggregate(0, (hash, pair) => HashCode.Combine(hash, pair.Snapshot.IsRepository ? pair.Snapshot.Fingerprint : -1)));
 
             // The 5-second poll lands here too; when git's raw output is byte-identical
-            // to last time, re-running the whole apply (and the file-tree recolour hung
-            // off SnapshotRefreshed) is work for nothing.
-            if (snapshot.IsRepository && snapshot.Fingerprint == _lastFingerprint)
+            // to last time in every repository, re-running the whole apply (and the
+            // file-tree recolour hung off SnapshotRefreshed) is work for nothing.
+            if (snapshot.IsRepository && fingerprint == _lastFingerprint)
             {
                 return;
             }
 
-            _lastFingerprint = snapshot.IsRepository ? snapshot.Fingerprint : null;
+            _lastFingerprint = snapshot.IsRepository ? fingerprint : null;
 
             IsRepository = snapshot.IsRepository;
             Error = snapshot.Error;
@@ -377,11 +614,8 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
                 Replace(Branches, snapshot.Branches, b => b.Name);
             }
 
-            SnapshotRefreshed?.Invoke(this, snapshot);
-
-            // A project folder that is not itself a repository may hold some one level down;
-            // the panel stays on the root, but the file tree can still show their status.
-            NestedSnapshotsRefreshed?.Invoke(this, snapshot.IsRepository ? [] : await GetNestedSnapshotsAsync().ConfigureAwait(true));
+            SnapshotRefreshed?.Invoke(this, primary);
+            NestedSnapshotsRefreshed?.Invoke(this, treeOthers);
         }
         finally
         {
@@ -571,6 +805,7 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
     {
         try
         {
+            _repositoriesStale = true;
             await RunWriteAsync(_repository.InitAsync()).ConfigureAwait(true);
         }
         catch (Exception ex)

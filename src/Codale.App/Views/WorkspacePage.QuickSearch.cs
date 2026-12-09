@@ -232,7 +232,7 @@ public sealed partial class WorkspacePage : IQuickSearchSource
         IReadOnlyList<Codale.Commands.ProjectCommand> commands;
         try
         {
-            commands = ViewModel.SavedCommands();
+            commands = [.. ViewModel.SavedCommands(), .. ViewModel.LinkedFolderCommands().SelectMany(entry => entry.Commands)];
         }
         catch (Exception)
         {

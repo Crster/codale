@@ -13,6 +13,47 @@ public sealed class ProjectCommandRunTests
     ];
 
     [Fact]
+    public void ALinkedFoldersCommandIsPrefixedAndRunsInThatFolder()
+    {
+        var root = Directory.CreateTempSubdirectory("codale-linked-commands-");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root.FullName, "server")).FullName;
+            var app = Directory.CreateDirectory(Path.Combine(root.FullName, "app")).FullName;
+
+            // A detector stands in for the app's package.json: "dev" runs vite.
+            var service = new ProjectCommandService(detectors: [new FolderDetector(app, Cmd("dev", "npm run dev"))]);
+            var all = ProjectCommandRun.ForWorkspace(service, [Cmd("build", "dotnet build")], [(app, "app")]);
+
+            var dev = Assert.Single(all, c => c.Folder is not null);
+            Assert.StartsWith("app: ", dev.Name, StringComparison.Ordinal);
+            Assert.Equal("app", dev.FolderLabel);
+            Assert.DoesNotContain("app: ", dev.ShortName, StringComparison.Ordinal);
+            Assert.Equal(app, ProjectCommandRun.WorkingDirectoryFor(dev, project));
+
+            // The project's own commands keep their names and run at the project root.
+            var build = Assert.Single(all, c => c.Name == "build");
+            Assert.Equal(project, ProjectCommandRun.WorkingDirectoryFor(build, project));
+
+            // "app: dev" and the project's own commands resolve side by side.
+            Assert.Same(dev, ProjectCommandRun.Resolve(all, dev.Name));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    /// <summary>Finds one command, in one folder only.</summary>
+    private sealed class FolderDetector(string folder, ProjectCommand command) : IProjectCommandDetector
+    {
+        public string Id => "test";
+        public IReadOnlyList<ProjectCommand> Discover(string projectRoot) =>
+            string.Equals(projectRoot, folder, StringComparison.OrdinalIgnoreCase) ? [command] : [];
+    }
+
+    [Fact]
+    public void AnAbsoluteWorkingDirectoryRunsThereWhateverTheRoot() =>
+        Assert.Equal(@"X:\elsewhere\app", ProjectCommandRun.WorkingDirectoryFor(Cmd("dev", cwd: @"X:\elsewhere\app"), @"X:\project"));
+
+    [Fact]
     public void AnExactNameWinsCaseInsensitively() =>
         Assert.Equal("build", ProjectCommandRun.Resolve(Commands, " BUILD ").Name);
 
