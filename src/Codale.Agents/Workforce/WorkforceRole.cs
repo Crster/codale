@@ -56,21 +56,45 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
 /// <summary>Which CLI, account or endpoint, model and effort one team member runs with. Saved globally.</summary>
 public sealed record WorkforceAgentConfig(string AgentId, string CliId, string Profile, string? Model, string? Effort);
 
-/// <summary>A lesson an agent keeps from its work, across every project.</summary>
-public sealed record WorkforceMemoryNote(string Id, string AgentId, string Title, string Text, string Project, DateTimeOffset SavedAt);
+/// <summary>
+/// Where a lesson lives. <see cref="Global"/> notes follow the agent into every project (Codale's application
+/// database); <see cref="Project"/> notes belong to one workspace (that workspace's own database).
+/// </summary>
+public enum WorkforceMemoryScope
+{
+    Global,
+    Project,
+}
 
-/// <summary>Each agent's own long-term memory. Global: it lives outside any workspace.</summary>
+/// <summary>A lesson an agent keeps from its work: in one project, or across every project.</summary>
+public sealed record WorkforceMemoryNote(string Id, string AgentId, string Title, string Text, string Project, DateTimeOffset SavedAt)
+{
+    public WorkforceMemoryScope Scope { get; init; }
+}
+
+/// <summary>
+/// Each agent's long-term memory, read from and written to the database on demand: nothing is held between
+/// calls, so the app's memory does not grow with the number of notes or projects.
+/// </summary>
 public interface IWorkforceMemory
 {
-    /// <summary>The agent's notes that relate to <paramref name="query"/>, then its most recent ones, at most <paramref name="limit"/>.</summary>
-    IReadOnlyList<WorkforceMemoryNote> Recall(string agentId, string query, int limit);
+    /// <summary>
+    /// The agent's notes that relate to <paramref name="query"/>, from the project's memory and its global one
+    /// (the project's first on a tie), then its most recent ones, at most <paramref name="limit"/>.
+    /// </summary>
+    IReadOnlyList<WorkforceMemoryNote> Recall(string agentId, string projectPath, string query, int limit);
 
-    /// <summary>Saves a note; one with the same title replaces the old. Null when refused (empty, or it holds a secret).</summary>
-    WorkforceMemoryNote? Save(string agentId, string title, string text, string project);
+    /// <summary>Saves a note; one with the same title in the same place replaces the old. Null when refused (empty, or it holds a secret).</summary>
+    WorkforceMemoryNote? Save(string agentId, string title, string text, string projectPath, WorkforceMemoryScope scope);
 
-    IReadOnlyList<WorkforceMemoryNote> List(string agentId);
+    /// <summary>The agent's global notes, or with <paramref name="projectPath"/> that project's notes; newest first.</summary>
+    IReadOnlyList<WorkforceMemoryNote> List(string agentId, string? projectPath = null);
 
-    void Clear(string agentId);
+    /// <summary>How many notes <see cref="List"/> would return, counted without reading them.</summary>
+    int Count(string agentId, string? projectPath = null);
+
+    /// <summary>Forgets the agent's global notes, or with <paramref name="projectPath"/> that project's notes.</summary>
+    void Clear(string agentId, string? projectPath = null);
 }
 
 /// <summary>

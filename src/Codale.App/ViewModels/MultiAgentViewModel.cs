@@ -17,8 +17,18 @@ namespace Codale.App.ViewModels;
 /// <summary>One team member as its card shows it: what it is doing, what it has said, and what it runs with.</summary>
 public sealed partial class WorkforceAgentItem : ObservableObject
 {
-    /// <summary>The lines kept in memory per agent: older ones drop off, so a long session does not grow without end.</summary>
-    private const int MaxConversation = 200;
+    /// <summary>
+    /// The lines kept in memory per agent. Every line is in the workspace's database as soon as it is saved, so older
+    /// ones drop off here and are read back a page at a time when the conversation is scrolled to its start.
+    /// </summary>
+    public const int RecentWindow = 120;
+
+    /// <summary>How many earlier lines one "Show earlier" reads from the database.</summary>
+    public const int EarlierPage = 50;
+
+    /// <summary>The most lines held now: the window, plus what was read back while the card was open.</summary>
+    private int _cap = RecentWindow;
+    private bool _loadingEarlier;
     private static readonly Brush IdleBorder = new SolidColorBrush(Color.FromArgb(0x38, 0x80, 0x80, 0x80));
     private static readonly Brush IdleDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x94, 0xA3, 0xB8));
     private static readonly Brush DoneDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0xD3, 0x99));
@@ -55,18 +65,75 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     [ObservableProperty]
     public partial bool HasConversation { get; set; }
 
+    /// <summary>Older lines are in the database but not in memory: the conversation can show them on request.</summary>
+    [ObservableProperty]
+    public partial bool HasEarlier { get; set; }
+
+    /// <summary>Reads up to <see cref="EarlierPage"/> lines said before the given sequence number, oldest first. Set by the tab.</summary>
+    internal Func<long, Task<IReadOnlyList<WorkforceFeedItem>>>? EarlierSource { get; set; }
+
+    /// <summary>The same step twice in a row says nothing new: such an entry is not added (and not saved).</summary>
+    public bool IsRepeat(WorkforceFeedItem item) =>
+        item.Kind == WorkforceFeedKind.Step && Conversation.LastOrDefault() is { Kind: WorkforceFeedKind.Step } last && last.Text == item.Text;
+
     public void Say(WorkforceFeedItem item)
     {
-        // The same step twice in a row says nothing new.
-        if (item.Kind == WorkforceFeedKind.Step && Conversation.LastOrDefault() is { Kind: WorkforceFeedKind.Step } last && last.Text == item.Text) return;
+        if (IsRepeat(item)) return;
         Conversation.Add(item);
-        while (Conversation.Count > MaxConversation) Conversation.RemoveAt(0);
+        Trim();
         HasConversation = true;
+    }
+
+    private void Trim()
+    {
+        while (Conversation.Count > _cap)
+        {
+            Conversation.RemoveAt(0);
+            HasEarlier = true;
+        }
+    }
+
+    /// <summary>Shows a session read back from the database: its newest lines only.</summary>
+    internal void Restore(IReadOnlyList<WorkforceFeedItem> items, bool more)
+    {
+        foreach (var item in items) Conversation.Add(item);
+        Trim();
+        HasEarlier = more || HasEarlier;
+        HasConversation = Conversation.Count > 0;
+    }
+
+    /// <summary>Reads the page before the oldest line shown from the database and puts it on top.</summary>
+    public async Task ShowEarlierAsync()
+    {
+        if (EarlierSource is null || _loadingEarlier || !HasEarlier) return;
+        _loadingEarlier = true;
+        try
+        {
+            var before = Conversation.Count > 0 ? Conversation[0].Seq : long.MaxValue;
+            var page = await EarlierSource(before);
+            HasEarlier = page.Count >= EarlierPage;
+            for (var i = page.Count - 1; i >= 0; i--) Conversation.Insert(0, page[i]);
+            _cap += page.Count;
+            HasConversation = Conversation.Count > 0;
+        }
+        finally
+        {
+            _loadingEarlier = false;
+        }
+    }
+
+    /// <summary>Lets go of what was read back: the card closed, so only the recent window stays in memory.</summary>
+    public void TrimToRecent()
+    {
+        _cap = RecentWindow;
+        Trim();
     }
 
     public void ClearConversation()
     {
         Conversation.Clear();
+        _cap = RecentWindow;
+        HasEarlier = false;
         HasConversation = false;
     }
 
@@ -214,6 +281,9 @@ public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, str
     /// <summary>Whose colour the entry wears: an agent's id, "human" or "notice". Saved with the session in place of the brush.</summary>
     public string AccentId { get; init; } = "";
 
+    /// <summary>Its place in the agent's conversation, as stored in the workspace's database.</summary>
+    public long Seq { get; init; }
+
     /// <summary>One plain line for a folded entry's header: the text's opening words without Markdown marks.</summary>
     public string Preview
     {
@@ -288,7 +358,12 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         _store = store;
         _extraRoots = extraRoots;
 
-        foreach (var role in WorkforceRole.All) Agents.Add(new WorkforceAgentItem(role));
+        foreach (var role in WorkforceRole.All)
+        {
+            var agent = new WorkforceAgentItem(role);
+            agent.EarlierSource = before => EarlierLinesAsync(agent, before);
+            Agents.Add(agent);
+        }
         LoadSetup();
         _orchestrator = new WorkforceOrchestrator(agentSessions, store, projectPath, extraRoots(), RequestFor);
         _orchestrator.Event += OnWorkforceEvent;
@@ -491,10 +566,13 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     private Brush AccentOf(string id) => id == HumanId ? HumanBrush : id == NoticeId ? NoticeBrush : Agents.FirstOrDefault(a => a.Role.Id == id)?.Accent ?? NoticeBrush;
 
-    /// <summary>Adds an entry to an agent's conversation and schedules the session to be saved.</summary>
+    /// <summary>Adds an entry to an agent's conversation and queues it to be written to the workspace's database.</summary>
     private void Say(WorkforceAgentItem agent, WorkforceFeedKind kind, string title, string text, string accentId, string glyph, bool folded = false)
     {
-        agent.Say(new(kind, title, text, AccentOf(accentId), glyph) { IsFolded = folded, AccentId = accentId });
+        var item = new WorkforceFeedItem(kind, title, text, AccentOf(accentId), glyph) { IsFolded = folded, AccentId = accentId, Seq = NextSeq() };
+        if (agent.IsRepeat(item)) return;
+        agent.Say(item);
+        lock (_unsaved) _unsaved.Add(new(agent.Role.Id, kind.ToString(), title, text, folded, accentId, glyph) { Seq = item.Seq });
         HasFeed = true;
         SaveSoon();
     }
@@ -504,25 +582,68 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     private DispatcherQueueTimer? _saveTimer;
     private DispatcherQueueTimer? _restTimer;
 
+    /// <summary>Lines said but not yet written; only these are written on the next save.</summary>
+    private readonly List<Codale.Settings.WorkforceSavedLine> _unsaved = [];
+
+    /// <summary>One save at a time, so lines reach the database in the order they were said.</summary>
+    private readonly SemaphoreSlim _saving = new(1, 1);
+
+    /// <summary>The CLI conversations as last written, so they are written again only when one changes.</summary>
+    private IReadOnlyList<WorkforceSavedSession> _savedSessions = [];
+
+    private long _lastSeq;
+
+    /// <summary>Orders lines across restarts: time-based, and always above the last one.</summary>
+    private long NextSeq() => _lastSeq = Math.Max(_lastSeq + 1, DateTime.UtcNow.Ticks);
+
     /// <summary>How long the manager's CLI process is kept running with nothing to do before it is let go.</summary>
     private static readonly TimeSpan RestAfter = TimeSpan.FromMinutes(5);
 
-    /// <summary>Brings back the project's last session: what each agent said, and the CLI conversation each one continues.</summary>
+    private WorkforceFeedItem? ToFeed(Codale.Settings.WorkforceSavedLine line) =>
+        Enum.TryParse<WorkforceFeedKind>(line.Kind, out var kind)
+            ? new(kind, line.Title, line.Text, AccentOf(line.Accent), line.Glyph) { IsFolded = line.Folded, AccentId = line.Accent, Seq = line.Seq }
+            : null;
+
+    /// <summary>
+    /// Brings back the project's last session from the workspace's database: each agent's newest lines (older ones
+    /// are read when asked for), and the CLI conversation each one continues.
+    /// </summary>
     private void RestoreSession()
     {
-        WorkforceSession? saved;
-        try { saved = _store.LoadSession(_projectPath); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { return; }
-        if (saved is null) return;
-
-        foreach (var line in saved.Lines)
+        try
         {
-            if (Agents.FirstOrDefault(a => a.Role.Id == line.AgentId) is not { } agent || !Enum.TryParse<WorkforceFeedKind>(line.Kind, out var kind)) continue;
-            agent.Say(new(kind, line.Title, line.Text, AccentOf(line.Accent), line.Glyph) { IsFolded = line.Folded, AccentId = line.Accent });
-            HasFeed = true;
-        }
+            _store.ImportLegacySession(_projectPath);
+            foreach (var agent in Agents)
+            {
+                var lines = _store.RecentLines(_projectPath, agent.Role.Id, WorkforceAgentItem.RecentWindow);
+                var items = lines.Select(ToFeed).OfType<WorkforceFeedItem>().ToArray();
+                if (lines.Count > 0) _lastSeq = Math.Max(_lastSeq, lines[^1].Seq);
+                agent.Restore(items, more: lines.Count >= WorkforceAgentItem.RecentWindow);
+                if (items.Length > 0) HasFeed = true;
+            }
 
-        _orchestrator.RestoreSessions(saved.Sessions);
+            _savedSessions = _store.LoadCliSessions(_projectPath);
+            _orchestrator.RestoreSessions(_savedSessions);
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // The tab starts empty; nothing that was saved is lost.
+        }
+    }
+
+    /// <summary>Reads the agent's lines said before <paramref name="before"/> from the database, once the queue is written.</summary>
+    private async Task<IReadOnlyList<WorkforceFeedItem>> EarlierLinesAsync(WorkforceAgentItem agent, long before)
+    {
+        await SaveSessionAsync();
+        try
+        {
+            var lines = await Task.Run(() => _store.LinesBefore(_projectPath, agent.Role.Id, before, WorkforceAgentItem.EarlierPage));
+            return [.. lines.Select(ToFeed).OfType<WorkforceFeedItem>()];
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     /// <summary>Saves a moment after the last change, so a burst of steps is one write.</summary>
@@ -541,17 +662,37 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         _saveTimer.Start();
     }
 
-    private WorkforceSession Snapshot() => new(DateTimeOffset.Now,
-        [.. Agents.SelectMany(agent => agent.Conversation.Select(line =>
-            new WorkforceSavedLine(agent.Role.Id, line.Kind.ToString(), line.Title, line.Text, line.IsFolded, line.AccentId, line.Glyph)))],
-        _orchestrator.SavedSessions());
-
+    /// <summary>
+    /// Writes what is new since the last save: the lines said since, and the CLI conversations if one changed.
+    /// Lines that could not be written stay queued for the next try.
+    /// </summary>
     private async Task SaveSessionAsync()
     {
-        if (_disposed || !HasFeed) return;
-        var session = Snapshot();
-        try { await Task.Run(() => _store.SaveSession(_projectPath, session)); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+        await _saving.WaitAsync();
+        try
+        {
+            Codale.Settings.WorkforceSavedLine[] lines;
+            lock (_unsaved) lines = [.. _unsaved];
+            var sessions = _orchestrator.SavedSessions();
+            var sessionsChanged = !sessions.SequenceEqual(_savedSessions);
+            if (lines.Length == 0 && !sessionsChanged) return;
+
+            await Task.Run(() =>
+            {
+                _store.AppendLines(_projectPath, lines);
+                if (sessionsChanged) _store.SaveCliSessions(_projectPath, sessions);
+            });
+            lock (_unsaved) _unsaved.RemoveRange(0, Math.Min(lines.Length, _unsaved.Count));
+            _savedSessions = sessions;
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // The database is busy: the queue is kept and written with the next save.
+        }
+        finally
+        {
+            _saving.Release();
+        }
     }
 
     /// <summary>
@@ -675,8 +816,18 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         await _orchestrator.ResetAsync();
         _saveTimer?.Stop();
         HasFeed = false;
-        try { await Task.Run(() => _store.DeleteSession(_projectPath)); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+        await _saving.WaitAsync();
+        try
+        {
+            lock (_unsaved) _unsaved.Clear();
+            _savedSessions = [];
+            await Task.Run(() => _store.DeleteSession(_projectPath));
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException) { }
+        finally
+        {
+            _saving.Release();
+        }
         foreach (var agent in Agents)
         {
             agent.ClearConversation();
@@ -750,7 +901,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     {
         try
         {
-            var counts = await Task.Run(() => WorkforceRole.All.ToDictionary(role => role.Id, role => _store.List(role.Id).Count));
+            // Counted by key in both databases: the notes themselves are not read.
+            var counts = await Task.Run(() => WorkforceRole.All.ToDictionary(role => role.Id,
+                role => _store.Count(role.Id) + _store.Count(role.Id, _projectPath)));
             if (_disposed) return;
             foreach (var agent in Agents) agent.MemoryCount = counts[agent.Role.Id];
         }
@@ -765,17 +918,12 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         if (_disposed) return;
         _saveTimer?.Stop();
         _restTimer?.Stop();
-        // The last word: what was said since the last save, and the CLI conversations to continue next time.
-        var last = HasFeed ? Snapshot() : null;
         _disposed = true;
-        if (last is not null)
-        {
-            try { await Task.Run(() => _store.SaveSession(_projectPath, last)); }
-            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
-        }
-
         WorkforceStore.Changed -= OnStoreChanged;
         _orchestrator.Event -= OnWorkforceEvent;
         await _orchestrator.DisposeAsync();
+        // The last word: what was said since the last save, and the CLI conversations to continue next time.
+        await SaveSessionAsync();
+        foreach (var agent in Agents) agent.EarlierSource = null;
     }
 }

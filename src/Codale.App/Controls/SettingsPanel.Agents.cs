@@ -183,7 +183,7 @@ public sealed partial class SettingsPanel
         rows.Children.Add(AgentRow("Effort", "How long the model reasons before it acts.", effortBox));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
 
-        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = "Lessons the agent saved while working. It recalls them on later jobs, in any project." };
+        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = "Global lessons the agent saved while working; it recalls them on later jobs in any project. What it learns about one project is kept in that workspace." };
         var view = new Button { Content = "View" };
         var clear = new Button { Content = "Clear" };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
@@ -195,7 +195,7 @@ public sealed partial class SettingsPanel
         async Task CountAsync()
         {
             var count = 0;
-            try { count = await Task.Run(() => _workforce.List(role.Id).Count); }
+            try { count = await Task.Run(() => _workforce.Count(role.Id)); }
             catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
             memoryTitle.Text = count == 0 ? "Memory" : $"Memory · {count} {(count == 1 ? "lesson" : "lessons")}";
             view.IsEnabled = clear.IsEnabled = count > 0;
@@ -208,7 +208,7 @@ public sealed partial class SettingsPanel
             {
                 XamlRoot = XamlRoot,
                 Title = $"Clear the {role.Name}'s memory?",
-                Content = "Everything this agent has learned is deleted, for every project. This cannot be undone.",
+                Content = "This agent's global lessons are deleted. What it knows about each project stays with that project. This cannot be undone.",
                 PrimaryButtonText = "Clear",
                 CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close,

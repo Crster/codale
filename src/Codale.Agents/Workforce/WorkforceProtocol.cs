@@ -6,12 +6,16 @@ namespace Codale.Agents.Workforce;
 /// <summary>A task the manager handed to a specialist.</summary>
 public sealed record WorkforceDelegation(string AgentId, string Task);
 
+/// <summary>A lesson an agent asked to keep, and where: this project's memory or its global one.</summary>
+public sealed record WorkforceMemoryDraft(string Title, string Text, WorkforceMemoryScope Scope);
+
 /// <summary>What an agent's reply holds once its protocol blocks are taken out.</summary>
-public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegation> Delegations, IReadOnlyList<(string Title, string Text)> Memories);
+public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegation> Delegations, IReadOnlyList<WorkforceMemoryDraft> Memories);
 
 /// <summary>
 /// The plain-text protocol between the host and the team: the manager delegates with
-/// <c>&lt;delegate to="id"&gt;</c> blocks, and any agent keeps a lesson with a <c>&lt;memory title="..."&gt;</c> block.
+/// <c>&lt;delegate to="id"&gt;</c> blocks, and any agent keeps a lesson with a
+/// <c>&lt;memory title="..." scope="project|global"&gt;</c> block.
 /// Text works the same in every CLI, so no agent needs a special tool.
 /// </summary>
 public static partial class WorkforceProtocol
@@ -21,8 +25,11 @@ public static partial class WorkforceProtocol
     [GeneratedRegex("""<delegate\s+to\s*=\s*["']?([\w-]+)["']?\s*>(.*?)</delegate>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex DelegateBlock();
 
-    [GeneratedRegex("""<memory(?:\s+title\s*=\s*["']([^"']*)["'])?\s*>(.*?)</memory>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""<memory(\s[^>]*)?>(.*?)</memory>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex MemoryBlock();
+
+    [GeneratedRegex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")]
+    private static partial Regex Attribute();
 
     public static WorkforceReply Parse(string reply)
     {
@@ -30,11 +37,31 @@ public static partial class WorkforceProtocol
             .Select(m => new WorkforceDelegation(m.Groups[1].Value.Trim().ToLowerInvariant(), m.Groups[2].Value.Trim()))
             .Where(d => d.Task.Length > 0).ToArray();
         var memories = MemoryBlock().Matches(reply)
-            .Select(m => (Title: m.Groups[1].Value.Trim(), Text: m.Groups[2].Value.Trim()))
+            .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
             .Where(m => m.Text.Length > 0)
-            .Select(m => (m.Title.Length > 0 ? m.Title : FirstWords(m.Text), m.Text)).ToArray();
+            .Select(m => new WorkforceMemoryDraft(
+                m.Attributes.GetValueOrDefault("title") is { Length: > 0 } title ? title : FirstWords(m.Text), m.Text,
+                ScopeOf(m.Attributes.GetValueOrDefault("scope")))).ToArray();
         return new(Visible(reply), delegations, memories);
     }
+
+    private static Dictionary<string, string> Attributes(string text)
+    {
+        var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in Attribute().Matches(text))
+        {
+            var value = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Success ? m.Groups[3].Value : m.Groups[4].Value;
+            attributes.TryAdd(m.Groups[1].Value, value.Trim());
+        }
+        return attributes;
+    }
+
+    /// <summary>A lesson is the project's unless the agent says it holds everywhere.</summary>
+    private static WorkforceMemoryScope ScopeOf(string? scope) => scope?.Trim().ToLowerInvariant() switch
+    {
+        "global" or "all" or "everywhere" or "all-projects" or "user" => WorkforceMemoryScope.Global,
+        _ => WorkforceMemoryScope.Project,
+    };
 
     /// <summary>The reply as a person should read it: protocol blocks removed.</summary>
     public static string Visible(string reply) =>
@@ -89,18 +116,36 @@ public static partial class WorkforceProtocol
 
     private const string MemoryInstructions =
         """
-        Your memory: you keep your own notes across all projects, and the relevant ones are shown at the start of a task. When you learn something durable that will make you better next time (a convention, a pitfall and its fix, a preference of the human, a command that works), add at the end of your reply:
-        <memory title="Short title">The lesson, written to stand alone.</memory>
+        Your memory: you keep two sets of notes, and the ones that relate to a task are shown at its start.
+        - Project knowledge (scope="project", the default): facts about this workspace, such as its conventions, layout, build and test commands, pitfalls and the decisions taken here.
+        - Global knowledge (scope="global"): what holds in every project, such as the human's preferences, general techniques, and tool or CLI pitfalls.
+        When you learn something durable that will make you better next time, add at the end of your reply:
+        <memory title="Short title" scope="project">The lesson, written to stand alone.</memory>
+        A note with the same title and scope replaces the old one, so correct an outdated note by saving it again under its title.
         Save lessons only, never task progress, and never secrets, passwords or keys.
         """;
 
     public static string WithMemory(string task, IReadOnlyList<WorkforceMemoryNote> notes, string header)
     {
         if (notes.Count == 0) return header + "\n" + task;
-        var text = new StringBuilder("[Your memory: lessons from earlier work. Use what applies.]\n");
-        foreach (var note in notes)
-            text.Append("- ").Append(note.Title).Append(" (").Append(note.Project).Append("): ").Append(note.Text.ReplaceLineEndings(" ")).Append('\n');
-        return text.Append('\n').Append(header).Append('\n').Append(task).ToString();
+        var text = new StringBuilder();
+        void Section(string title, IEnumerable<WorkforceMemoryNote> section, bool showProject)
+        {
+            var any = false;
+            foreach (var note in section)
+            {
+                if (!any) text.Append(title).Append('\n');
+                any = true;
+                text.Append("- ").Append(note.Title);
+                if (showProject && note.Project.Length > 0) text.Append(" (").Append(note.Project).Append(')');
+                text.Append(": ").Append(note.Text.ReplaceLineEndings(" ")).Append('\n');
+            }
+            if (any) text.Append('\n');
+        }
+
+        Section("[Your memory of this project]", notes.Where(n => n.Scope == WorkforceMemoryScope.Project), showProject: false);
+        Section("[Your global memory: lessons from every project. Use what applies.]", notes.Where(n => n.Scope == WorkforceMemoryScope.Global), showProject: true);
+        return text.Append(header).Append('\n').Append(task).ToString();
     }
 
     public static string ReportsMessage(IReadOnlyList<(WorkforceRole Role, WorkforceTurn Turn)> reports)

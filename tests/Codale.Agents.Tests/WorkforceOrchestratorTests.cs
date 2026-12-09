@@ -13,19 +13,21 @@ public sealed class WorkforceOrchestratorTests
     {
         var reply = WorkforceProtocol.Parse(
             "I'll get this built.\n<delegate to=\"Junior\">Add the endpoint.</delegate>\n<delegate to='tester'>Test it.</delegate>\n" +
-            "<memory title=\"Build\">Use dotnet build.</memory><memory>No title here, just a lesson.</memory>");
+            "<memory title=\"Build\">Use dotnet build.</memory><memory>No title here, just a lesson.</memory>" +
+            "<memory scope='global' title=\"Prefers tabs\">The human prefers tabs.</memory>");
 
         Assert.Equal("I'll get this built.", reply.Text);
         Assert.Equal([new("junior", "Add the endpoint."), new("tester", "Test it.")], reply.Delegations);
-        Assert.Equal(("Build", "Use dotnet build."), reply.Memories[0]);
+        Assert.Equal(new WorkforceMemoryDraft("Build", "Use dotnet build.", WorkforceMemoryScope.Project), reply.Memories[0]);
         Assert.Equal("No title here, just a lesson.", reply.Memories[1].Title);
+        Assert.Equal(new WorkforceMemoryDraft("Prefers tabs", "The human prefers tabs.", WorkforceMemoryScope.Global), reply.Memories[2]);
     }
 
     [Fact]
     public async Task Manager_delegates_then_answers_once_the_reports_are_in()
     {
         var memory = new FakeMemory();
-        memory.Save("junior", "House style", "Use file-scoped namespaces.", "old-project");
+        memory.Save("junior", "House style", "Use file-scoped namespaces.", @"C:\work\old-project", WorkforceMemoryScope.Global);
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
@@ -61,7 +63,9 @@ public sealed class WorkforceOrchestratorTests
         // Each agent recalls its own memory and adds to it; nobody else's notes reach it.
         Assert.Contains("House style", factory.Prompts("junior")[0]);
         Assert.DoesNotContain("House style", factory.Prompts("tester")[0]);
-        Assert.Contains(memory.List("junior"), note => note is { Title: "Build command", Project: "shop" });
+        // A lesson with no scope is the project's: it stays with this workspace, not the agent's global memory.
+        Assert.Contains(memory.List("junior", @"C:\work\shop"), note => note is { Title: "Build command", Project: "shop", Scope: WorkforceMemoryScope.Project });
+        Assert.DoesNotContain(memory.List("junior"), note => note.Title == "Build command");
 
         // Specialists end with the job; the manager stays on for the human.
         Assert.All(factory.Sessions.Where(s => s.Role != "manager"), s => Assert.True(s.Disposed));
@@ -115,16 +119,21 @@ public sealed class WorkforceOrchestratorTests
 
     private sealed class FakeMemory : IWorkforceMemory
     {
-        private readonly List<WorkforceMemoryNote> _notes = [];
-        public IReadOnlyList<WorkforceMemoryNote> Recall(string agentId, string query, int limit) => List(agentId).Take(limit).ToArray();
-        public WorkforceMemoryNote? Save(string agentId, string title, string text, string project)
+        private readonly List<(string? Path, WorkforceMemoryNote Note)> _notes = [];
+        public IReadOnlyList<WorkforceMemoryNote> Recall(string agentId, string projectPath, string query, int limit) =>
+            [.. List(agentId, projectPath).Concat(List(agentId)).Take(limit)];
+        public WorkforceMemoryNote? Save(string agentId, string title, string text, string projectPath, WorkforceMemoryScope scope)
         {
-            var note = new WorkforceMemoryNote(title, agentId, title, text, project, DateTimeOffset.Now);
-            lock (_notes) _notes.Add(note);
+            var note = new WorkforceMemoryNote(title, agentId, title, text, Path.GetFileName(projectPath), DateTimeOffset.Now) { Scope = scope };
+            lock (_notes) _notes.Add((scope == WorkforceMemoryScope.Project ? projectPath : null, note));
             return note;
         }
-        public IReadOnlyList<WorkforceMemoryNote> List(string agentId) { lock (_notes) return _notes.Where(n => n.AgentId == agentId).ToArray(); }
-        public void Clear(string agentId) { lock (_notes) _notes.RemoveAll(n => n.AgentId == agentId); }
+        public IReadOnlyList<WorkforceMemoryNote> List(string agentId, string? projectPath = null)
+        {
+            lock (_notes) return [.. _notes.Where(n => n.Note.AgentId == agentId && n.Path == projectPath).Select(n => n.Note)];
+        }
+        public int Count(string agentId, string? projectPath = null) => List(agentId, projectPath).Count;
+        public void Clear(string agentId, string? projectPath = null) { lock (_notes) _notes.RemoveAll(n => n.Note.AgentId == agentId && n.Path == projectPath); }
     }
 
     /// <summary>Sessions that answer each prompt from a script; a null answer fails the turn.</summary>

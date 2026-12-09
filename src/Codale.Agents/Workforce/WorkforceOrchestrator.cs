@@ -23,7 +23,7 @@ public sealed record WorkforceDelegated(string AgentId, string Task) : Workforce
 /// <summary>A specialist reported back to the manager.</summary>
 public sealed record WorkforceReported(string AgentId, string Report, bool Failed) : WorkforceEvent;
 
-public sealed record WorkforceMemorySaved(string AgentId, string Title) : WorkforceEvent;
+public sealed record WorkforceMemorySaved(string AgentId, string Title, WorkforceMemoryScope Scope = WorkforceMemoryScope.Global) : WorkforceEvent;
 
 /// <summary>An agent finished a turn: the tokens it used.</summary>
 public sealed record WorkforceUsed(string AgentId, Codale.Core.Agents.UsageSnapshot Tokens) : WorkforceEvent;
@@ -47,6 +47,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
     private readonly IWorkforceMemory _memory;
     private readonly string _project;
+    private readonly string _projectPath;
     private readonly Dictionary<string, WorkforceAgent> _agents = [with(StringComparer.Ordinal)];
     private CancellationTokenSource? _job;
     private Task? _running;
@@ -55,6 +56,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         Func<WorkforceRole, AgentSessionRequest> requestFor)
     {
         _memory = memory;
+        _projectPath = projectPath;
         _project = Path.GetFileName(projectPath.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : projectPath;
         foreach (var role in WorkforceRole.All)
         {
@@ -90,7 +92,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         var manager = _agents[WorkforceRole.ManagerId];
         try
         {
-            var prompt = WorkforceProtocol.WithMemory(human, _memory.Recall(manager.Role.Id, human, 8), "[Message from the human]");
+            var prompt = WorkforceProtocol.WithMemory(human, Recall(manager.Role.Id, human), "[Message from the human]");
             for (var round = 0; ; round++)
             {
                 var turn = await manager.RunAsync(prompt, ct);
@@ -170,7 +172,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     {
         Raise(new WorkforceDelegated(role.Id, task));
         Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, "Starting", task));
-        var prompt = WorkforceProtocol.WithMemory(task, _memory.Recall(role.Id, task, 8), "[Task from the Manager]");
+        var prompt = WorkforceProtocol.WithMemory(task, Recall(role.Id, task), "[Task from the Manager]");
         var turn = await _agents[role.Id].RunAsync(prompt, ct);
         var reply = WorkforceProtocol.Parse(turn.Text);
         Remember(role, reply);
@@ -181,13 +183,30 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         return report;
     }
 
+    /// <summary>How many notes are put in front of a task: this project's and the global ones together.</summary>
+    private const int RecallLimit = 10;
+
+    /// <summary>Reads the notes that relate to this task from the database, now: nothing is kept between turns.</summary>
+    private IReadOnlyList<WorkforceMemoryNote> Recall(string agentId, string query)
+    {
+        try
+        {
+            return _memory.Recall(agentId, _projectPath, query, RecallLimit);
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or TimeoutException or UnauthorizedAccessException)
+        {
+            // A memory that cannot be read must not stop the job: the agent works without it this turn.
+            return [];
+        }
+    }
+
     private void Remember(WorkforceRole role, WorkforceReply reply)
     {
-        foreach (var (title, text) in reply.Memories)
+        foreach (var (title, text, scope) in reply.Memories)
         {
             try
             {
-                if (_memory.Save(role.Id, title, text, _project) is { } saved) Raise(new WorkforceMemorySaved(role.Id, saved.Title));
+                if (_memory.Save(role.Id, title, text, _projectPath, scope) is { } saved) Raise(new WorkforceMemorySaved(role.Id, saved.Title, saved.Scope));
             }
             catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or TimeoutException)
             {

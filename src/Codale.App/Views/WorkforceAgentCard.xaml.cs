@@ -67,6 +67,8 @@ public sealed partial class WorkforceAgentCard : UserControl
             field = value;
             // Only the grown card holds list rows: a small card's conversation costs nothing to keep off screen.
             TalkList.ItemsSource = value ? Agent.Conversation : null;
+            // Closed, it lets go of any earlier lines that were read back: they are still in the database.
+            if (!value) Agent?.TrimToRecent();
             Talk.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
             TaskLine.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             if (value) Wash.Opacity = 0;
@@ -75,6 +77,18 @@ public sealed partial class WorkforceAgentCard : UserControl
     }
 
     public Visibility Not(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    private async void OnShowEarlierClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await Agent.ShowEarlierAsync();
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
+        {
+            // Nothing more could be read now; the button stays for another try.
+        }
+    }
 
     /// <summary>A small card is one big button. A grown one toggles from its header only, so its conversation can be read and selected.</summary>
     private void OnTapped(object sender, TappedRoutedEventArgs e)

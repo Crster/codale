@@ -246,6 +246,17 @@
                     Padding="14,4,14,10"
                     IsItemClickEnabled="False"
                     SelectionMode="None">
+                    <!--  Older lines live in the workspace's database; they are read back a page at a time.  -->
+                    <ListView.Header>
+                        <HyperlinkButton
+                            Margin="0,4,0,2"
+                            Padding="6,2"
+                            HorizontalAlignment="Center"
+                            Click="OnShowEarlierClick"
+                            Content="Show earlier"
+                            FontSize="12"
+                            Visibility="{x:Bind Agent.HasEarlier, Mode=OneWay}" />
+                    </ListView.Header>
                     <ListView.ItemsPanel>
                         <ItemsPanelTemplate>
                             <ItemsStackPanel VerticalAlignment="Bottom" ItemsUpdatingScrollMode="KeepLastItemInView" />
