@@ -25,7 +25,7 @@ namespace Codale.App.ViewModels;
 /// Owns one agent session and projects its event stream onto the transcript.
 /// All mutation happens on the UI thread; the session raises events on a reader task.
 /// </summary>
-public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
+public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, IBackgroundTaskOwner
 {
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly IAgentSessionFactory _agentSessions;

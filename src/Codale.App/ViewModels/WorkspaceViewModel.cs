@@ -268,7 +268,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
 
     /// <summary>The team for the Multi Agent tab: its memory and settings live in the global application database.</summary>
     public MultiAgentViewModel OpenMultiAgent() => MultiAgent ??= new MultiAgentViewModel(ProjectPath, _agentSessions, Smart.Settings, _endpoints,
-        CliEndpoint, _mcp, new WorkforceStore(_database), () => ExtraFolders.Folders);
+        CliEndpoint, _mcp, new WorkforceStore(_database), () => ExtraFolders.Folders, owner => new TerminalSource(this, owner));
 
     /// <summary>The Multi Agent tab closed: its job stops and every agent's CLI ends.</summary>
     public async Task CloseMultiAgentAsync()
@@ -372,7 +372,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     }
 
     /// <summary>The open terminals as the agent's terminal tools read them; safe to call off the UI thread.</summary>
-    private sealed class TerminalSource(WorkspaceViewModel workspace, ChatViewModel owner) : ITerminalSource
+    private sealed class TerminalSource(WorkspaceViewModel workspace, IBackgroundTaskOwner owner) : ITerminalSource
     {
         public async Task<TaskSnapshot?> StartAsync(string command, string? name, int waitSeconds, CancellationToken ct)
         {

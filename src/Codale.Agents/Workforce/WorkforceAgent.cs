@@ -292,6 +292,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 case CliInformation { IsRetry: false } information:
                     said.Add(information.Text);
                     break;
+                // Codale's own shell guard refusing a background shell is guidance for the agent (use run_in_terminal), not a block.
+                case PermissionDenied denied when IsShellGuardRefusal(denied):
+                    break;
                 case PermissionDenied denied:
                     return StopForBlock($"{denied.ToolName} was refused. Check the provider policy or grant the access needed for this operation.");
                 case UnknownEvent unknown:
@@ -318,6 +321,12 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         }
         return new(string.Join("\n\n", messages), true, error ?? "The CLI stopped before finishing.");
     }
+
+    /// <summary>The refusal Codale's PreToolUse guard gives a background shell: the agent reads it and retries in a terminal.</summary>
+    internal static bool IsShellGuardRefusal(PermissionDenied denied) =>
+        BackgroundTaskDetector.IsShellTool(denied.ToolName) &&
+        (denied.Reason?.Contains(BackgroundTaskDetector.BackgroundBlockedMessage[..40], StringComparison.Ordinal) == true ||
+         denied.Message?.Contains(BackgroundTaskDetector.BackgroundBlockedMessage[..40], StringComparison.Ordinal) == true);
 
     // Retained while the orchestrator still supplies advisory workspace roots.
     public void SetRoots(string cwd, IReadOnlyList<string> extraRoots) { }

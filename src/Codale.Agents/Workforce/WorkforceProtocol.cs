@@ -666,7 +666,9 @@ public static partial class WorkforceProtocol
             .Append("- Conventions: how similar things are already done in this project (naming, patterns, error handling), with one example path.\n")
             .Append("- Tests: the tests that cover this code (path and test names) and how the project runs them.\n");
         if (design)
-            text.Append("- Look: the markup of the screen or component, its sizes, spacing, colours, fonts, icons and every state (hover, focus, disabled, empty, loading, error), ")
+            text.Append("- Product: what the app is for and who uses it (their age, how technical they are, the setting they use it in), from the README, docs, store or about text and the app's own copy, quoted with paths; and what users do on this screen.\n")
+                .Append("- App style: the spacing scale, corner radii, colours, type sizes and icon set the app uses, and the layout and density of one or two neighbouring screens, with paths.\n")
+                .Append("- Look: the markup of the screen or component, its sizes, spacing, colours, fonts, icons and every state (hover, focus, disabled, empty, loading, error), ")
                 .Append("the shared styles, resources, themes and tokens it uses or could reuse (with their keys and values), and its UX copy.\n")
                 .Append("- Reaching it: how to see this UI running: the URL or route, the window, page or tab and the clicks that lead there, how the app is started, and whether it is running now. ")
                 .Append("Then a screenshot of it is one precise step, not a hunt.\n");

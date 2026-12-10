@@ -177,6 +177,18 @@ public sealed partial class MultiAgentTab : UserControl
 
     private void OnAgentSettingsClick(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
 
+    /// <summary>Visible when false: the empty-state line of the task list.</summary>
+    public static Visibility Collapsed(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    private void OnStopBackgroundTaskClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: WorkforceBackgroundTask task }) ViewModel.StopBackgroundTask(task);
+    }
+
+    private void OnStopAllTasksClick(object sender, RoutedEventArgs e) => ViewModel.StopAllBackgroundTasks();
+
+    private void OnClearFinishedTasksClick(object sender, RoutedEventArgs e) => ViewModel.ClearFinishedTasks();
+
     /// <summary>Redraws the share bar: one segment per agent that has used tokens, as wide as its share.</summary>
     private void OnUsageChanged(object? sender, EventArgs e)
     {

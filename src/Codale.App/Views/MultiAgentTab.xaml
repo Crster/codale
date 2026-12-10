@@ -261,6 +261,164 @@
                     Grid.Column="4"
                     Orientation="Horizontal"
                     Spacing="2">
+                    <!--  The specialists' background tasks (dev servers, watchers, long builds run in Codale's terminals).
+                          The badge counts the running ones; the flyout lists them all so a hung one can be stopped.  -->
+                    <Button
+                        x:Name="TasksButton"
+                        AutomationProperties.Name="{x:Bind ViewModel.RunningTasksLabel, Mode=OneWay}"
+                        Style="{StaticResource ShellIconButton}"
+                        ToolTipService.ToolTip="{x:Bind ViewModel.RunningTasksLabel, Mode=OneWay}">
+                        <Grid>
+                            <FontIcon FontSize="13" Glyph="&#xE756;" />
+                            <Border
+                                MinWidth="14"
+                                Height="14"
+                                Margin="0,-9,-11,0"
+                                Padding="3,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                Background="{StaticResource StatusRunningBrush}"
+                                CornerRadius="7"
+                                IsHitTestVisible="False"
+                                Visibility="{x:Bind ViewModel.HasRunningTasks, Mode=OneWay}">
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    FontSize="9.5"
+                                    FontWeight="SemiBold"
+                                    Foreground="Black"
+                                    Text="{x:Bind ViewModel.RunningTaskCount, Mode=OneWay}" />
+                            </Border>
+                        </Grid>
+                        <Button.Flyout>
+                            <Flyout FlyoutPresenterStyle="{StaticResource RailFlyout}" Placement="BottomEdgeAlignedRight">
+                                <StackPanel
+                                    Width="380"
+                                    Margin="8,0"
+                                    Spacing="10">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            VerticalAlignment="Center"
+                                            Style="{StaticResource RailFlyoutTitle}"
+                                            Text="Background tasks" />
+                                        <HyperlinkButton
+                                            Grid.Column="1"
+                                            Padding="4,2"
+                                            Click="OnClearFinishedTasksClick"
+                                            Content="Clear finished"
+                                            FontSize="12"
+                                            Visibility="{x:Bind ViewModel.HasFinishedTasks, Mode=OneWay}" />
+                                        <HyperlinkButton
+                                            Grid.Column="2"
+                                            Padding="4,2"
+                                            Click="OnStopAllTasksClick"
+                                            Content="Stop all"
+                                            FontSize="12"
+                                            Visibility="{x:Bind ViewModel.HasRunningTasks, Mode=OneWay}" />
+                                    </Grid>
+
+                                    <TextBlock
+                                        Style="{StaticResource RailFlyoutNote}"
+                                        Text="No background tasks. Dev servers, watchers and long builds the specialists start show up here."
+                                        TextWrapping="Wrap"
+                                        Visibility="{x:Bind views:MultiAgentTab.Collapsed(ViewModel.HasBackgroundTasks), Mode=OneWay}" />
+
+                                    <ListView
+                                        MaxHeight="360"
+                                        ItemsSource="{x:Bind ViewModel.BackgroundTasks}"
+                                        SelectionMode="None"
+                                        Visibility="{x:Bind ViewModel.HasBackgroundTasks, Mode=OneWay}">
+                                        <ListView.ItemContainerStyle>
+                                            <Style TargetType="ListViewItem">
+                                                <Setter Property="MinHeight" Value="0" />
+                                                <Setter Property="Padding" Value="4,5" />
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            </Style>
+                                        </ListView.ItemContainerStyle>
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:WorkforceBackgroundTask">
+                                                <Grid ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind Task.TitleTip}">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Ellipse
+                                                        Width="8"
+                                                        Height="8"
+                                                        Margin="0,5,0,0"
+                                                        VerticalAlignment="Top"
+                                                        Fill="{x:Bind Accent}" />
+                                                    <StackPanel Grid.Column="1" Spacing="1">
+                                                        <TextBlock
+                                                            FontSize="12.5"
+                                                            Text="{x:Bind Task.DisplayTitle, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis"
+                                                            TextWrapping="NoWrap" />
+                                                        <TextBlock
+                                                            FontFamily="Cascadia Mono, Consolas"
+                                                            FontSize="10.5"
+                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                            Text="{x:Bind Task.CommandOf()}"
+                                                            TextTrimming="CharacterEllipsis"
+                                                            TextWrapping="NoWrap" />
+                                                        <TextBlock
+                                                            FontSize="11"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            Text="{x:Bind AgentName}" />
+                                                    </StackPanel>
+                                                    <StackPanel
+                                                        Grid.Column="2"
+                                                        Margin="0,3,0,0"
+                                                        VerticalAlignment="Top"
+                                                        Orientation="Horizontal"
+                                                        Spacing="5">
+                                                        <Ellipse
+                                                            Width="6"
+                                                            Height="6"
+                                                            VerticalAlignment="Center"
+                                                            Fill="{StaticResource StatusRunningBrush}"
+                                                            views:Pulse.IsActive="{x:Bind Task.IsRunning, Mode=OneWay}"
+                                                            Visibility="{x:Bind Task.IsRunning, Mode=OneWay}" />
+                                                        <TextBlock
+                                                            FontSize="10.5"
+                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                            Text="{x:Bind Task.StatusLabel, Mode=OneWay}" />
+                                                        <TextBlock
+                                                            FontFamily="Cascadia Mono, Consolas"
+                                                            FontSize="10.5"
+                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                            Text="{x:Bind Task.Elapsed, Mode=OneWay}" />
+                                                    </StackPanel>
+                                                    <Button
+                                                        Grid.Column="3"
+                                                        Width="24"
+                                                        Height="24"
+                                                        Padding="0"
+                                                        VerticalAlignment="Top"
+                                                        Background="Transparent"
+                                                        BorderThickness="0"
+                                                        Click="OnStopBackgroundTaskClick"
+                                                        CornerRadius="5"
+                                                        Tag="{x:Bind}"
+                                                        ToolTipService.ToolTip="Stop this task"
+                                                        Visibility="{x:Bind Task.CanStop, Mode=OneWay}">
+                                                        <FontIcon FontSize="10" Glyph="&#xE71A;" />
+                                                    </Button>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
                     <!--  Start over: a broom (sweep the board clean), not a refresh arrow, so it does not read as reload.
                           Drawn as a small path (no broom glyph is used elsewhere in the app); it takes the button's foreground.  -->
                     <Button

@@ -354,6 +354,18 @@ public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> n
 /// A message you sent that the manager has not read yet: it waits above the composer, where it can still be edited or
 /// removed, and moves into the conversation when the manager takes it.
 /// </summary>
+/// <summary>A terminal a specialist started, shown in the top bar's task list with the agent it belongs to.</summary>
+public sealed class WorkforceBackgroundTask(WorkforceAgentItem agent, RunningTaskItem task)
+{
+    public WorkforceAgentItem Agent { get; } = agent;
+
+    public RunningTaskItem Task { get; } = task;
+
+    public string AgentName => Agent.Role.Name;
+
+    public Brush Accent => Agent.Accent;
+}
+
 public sealed class WorkforceQueuedMessage(long id, string text, IReadOnlyList<ComposerAttachment> attachments)
 {
     public long Id { get; } = id;
@@ -568,6 +580,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly string _projectPath;
     private readonly Func<IReadOnlyList<string>> _extraRoots;
+    private readonly Func<IBackgroundTaskOwner, Codale.Core.Tasks.ITerminalSource>? _terminals;
     private static readonly Brush HumanBrush = new SolidColorBrush(Color.FromArgb(255, 0x60, 0xA5, 0xFA));
     private static readonly Brush NoticeBrush = new SolidColorBrush(Color.FromArgb(255, 0xFB, 0xBF, 0x24));
     private static readonly string HumanGlyph = ((char)0xE77B).ToString();
@@ -582,8 +595,10 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public const string HumanId = "human";
 
     public MultiAgentViewModel(string projectPath, IAgentSessionFactory agentSessions, AppSettingsStore settings, CliEndpointSettings endpoints,
-        CliEndpointViewModel profiles, McpServerSettings mcp, WorkforceStore store, Func<IReadOnlyList<string>> extraRoots)
+        CliEndpointViewModel profiles, McpServerSettings mcp, WorkforceStore store, Func<IReadOnlyList<string>> extraRoots,
+        Func<IBackgroundTaskOwner, Codale.Core.Tasks.ITerminalSource>? terminals = null)
     {
+        _terminals = terminals;
         _projectPath = projectPath;
         _settings = settings;
         _endpoints = endpoints;
@@ -1122,6 +1137,15 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         var directive = _mcp.Directive([.. tools.Where(server => server.Name != McpServerSettings.ComputerName)]);
         if (tools.Any(server => server.Name == McpServerSettings.ComputerName))
             directive = (directive + " " + TeamDesktopDirective).TrimStart();
+        // Long-running commands run in Codale's terminals, listed in the tab's task tray where the human can stop them;
+        // the CLI's own background shells are refused, since they die with the CLI and nobody could see or stop them.
+        var taskServers = role.IsManager ? [] : TaskServersFor(role);
+        string? shellGuard = null;
+        if (taskServers.Count > 0)
+        {
+            directive = (directive + " " + TeamTasksDirective).TrimStart();
+            shellGuard = codex ? null : _mcp.TasksGuardCommand();
+        }
         return new AgentSessionRequest
         {
             CliId = item.CliId,
@@ -1131,8 +1155,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             Environment = environment,
             // Codale's tools the role needs (browser, desktop, phone), then the user's own MCP servers (asset generators,
             // data tools), which are part of each specialist's kit.
-            McpServers = role.IsManager ? [] : [.. tools, .. _mcp.ExtensionServers(out _)],
+            McpServers = role.IsManager ? [] : [.. tools, .. taskServers, .. _mcp.ExtensionServers(out _)],
             SystemPromptAppend = directive,
+            BackgroundShellGuardCommand = shellGuard,
             AdditionalDirectories = roots,
             AdditionalDirectoriesSource = _extraRoots,
             CodexFeatures = codex && !role.IsManager ? _mcp.CodexFeatures() : null,
@@ -1744,6 +1769,176 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
     }
 
+    #region Background Tasks
+
+    /// <summary>What a specialist reads about long-running commands; short, since it rides in every request.</summary>
+    private const string TeamTasksDirective =
+        "Background shells are refused here (run_in_background, &, Start-Job, nohup). For a dev server, watcher or any command " +
+        "that keeps running, call mcp__codale-terminal__run_in_terminal; read_terminal follows its output and stop_terminal ends it. " +
+        "Quick commands run normally. Stop the terminals you started once your task no longer needs them.";
+
+    /// <summary>The terminals the specialists started, each with the agent that started it, newest first.</summary>
+    public ObservableCollection<WorkforceBackgroundTask> BackgroundTasks { get; } = [];
+
+    /// <summary>How many are still running: the count on the top bar's badge.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasRunningTasks))]
+    [NotifyPropertyChangedFor(nameof(RunningTasksLabel))]
+    public partial int RunningTaskCount { get; set; }
+
+    public bool HasRunningTasks => RunningTaskCount > 0;
+
+    public bool HasBackgroundTasks => BackgroundTasks.Count > 0;
+
+    public bool HasFinishedTasks => BackgroundTasks.Any(t => !t.Task.IsRunning);
+
+    public string RunningTasksLabel => RunningTaskCount switch
+    {
+        0 => "No background tasks running",
+        1 => "1 background task running",
+        _ => $"{RunningTaskCount} background tasks running",
+    };
+
+    private readonly Dictionary<string, WorkforceTaskHost> _taskHosts = [];
+    private DispatcherQueueTimer? _taskTimer;
+
+    /// <summary>
+    /// The specialist's own terminal and command servers, wired to a pipe of its own so each terminal is listed under the
+    /// agent that started it. Empty when the tasks server did not ship or the tab has no workspace terminals.
+    /// </summary>
+    private IReadOnlyList<McpServerSpec> TaskServersFor(WorkforceRole role)
+    {
+        if (_terminals is null || !_mcp.TasksAvailable || _disposed) return [];
+        WorkforceTaskHost host;
+        lock (_taskHosts)
+        {
+            if (!_taskHosts.TryGetValue(role.Id, out host!))
+            {
+                host = new WorkforceTaskHost(this, role);
+                host.Start(_terminals(host));
+                _taskHosts[role.Id] = host;
+            }
+        }
+        return [.. _mcp.TaskServerSpecs(host.Pipe, host.Token)
+            .Where(server => server.Name is Codale.Mcp.CodaleServers.Terminal or Codale.Mcp.CodaleServers.Command)];
+    }
+
+    /// <summary>A terminal a specialist opened: listed (on the UI thread) and started hidden, as a chat's are.</summary>
+    private void TrackTerminal(WorkforceRole role, TerminalViewModel terminal)
+    {
+        var task = new RunningTaskItem
+        {
+            ToolUseId = "workforce-terminal-" + terminal.Id,
+            IsWorkspaceTerminal = true,
+            ShellId = terminal.Id,
+            Kind = RunningTaskKind.Shell,
+            Title = terminal.CommandText ?? "Terminal",
+            Description = terminal.CommandName is { } name && name != terminal.CommandText ? name : "",
+            Header = RunningTaskItem.CommandHeader(terminal.CommandText ?? ""),
+        };
+
+        void OnOutput(object? sender, string output) => task.AppendOutput(output);
+        void Detach()
+        {
+            terminal.OutputReceived -= OnOutput;
+            terminal.PropertyChanged -= OnChanged;
+        }
+        void OnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(TerminalViewModel.Activity) || terminal.Activity == TerminalActivity.Busy) return;
+            task.Status = terminal.Activity == TerminalActivity.Error ? RunningTaskStatus.Failed : RunningTaskStatus.Completed;
+            Detach();
+        }
+
+        // Closing the terminal ends its whole process tree: what a hung command needs.
+        task.Cancel = () =>
+        {
+            Detach();
+            terminal.Close();
+            task.Status = RunningTaskStatus.Ended;
+        };
+        task.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(RunningTaskItem.Status)) CountTasks();
+        };
+        terminal.OutputReceived += OnOutput;
+        terminal.PropertyChanged += OnChanged;
+
+        BackgroundTasks.Insert(0, new WorkforceBackgroundTask(Agent(role.Id), task));
+        // Only the latest finished ones are kept, so the list does not grow for the life of the tab.
+        foreach (var old in BackgroundTasks.Where(t => !t.Task.IsRunning).Skip(20).ToList()) BackgroundTasks.Remove(old);
+        CountTasks();
+        terminal.Toggle();
+    }
+
+    private void CountTasks()
+    {
+        RunningTaskCount = BackgroundTasks.Count(t => t.Task.IsRunning);
+        OnPropertyChanged(nameof(HasBackgroundTasks));
+        OnPropertyChanged(nameof(HasFinishedTasks));
+        if (RunningTaskCount > 0)
+        {
+            if (_taskTimer is null)
+            {
+                _taskTimer = _dispatcher.CreateTimer();
+                _taskTimer.Interval = TimeSpan.FromSeconds(1);
+                _taskTimer.Tick += (_, _) =>
+                {
+                    foreach (var running in BackgroundTasks.Where(t => t.Task.IsRunning)) running.Task.RefreshElapsed();
+                };
+            }
+            if (!_taskTimer.IsRunning) _taskTimer.Start();
+        }
+        else _taskTimer?.Stop();
+    }
+
+    /// <summary>Stops a running task: the human's way out of a hung or forgotten command.</summary>
+    public void StopBackgroundTask(WorkforceBackgroundTask task)
+    {
+        if (task.Task.CanStop) task.Task.Cancel?.Invoke();
+    }
+
+    public void StopAllBackgroundTasks()
+    {
+        foreach (var task in BackgroundTasks.Where(t => t.Task.CanStop).ToList()) task.Task.Cancel?.Invoke();
+    }
+
+    public void ClearFinishedTasks()
+    {
+        foreach (var done in BackgroundTasks.Where(t => !t.Task.IsRunning).ToList()) BackgroundTasks.Remove(done);
+        CountTasks();
+    }
+
+    /// <summary>One specialist's end of Codale's task tools: its pipe, and the owner of the terminals it opens.</summary>
+    private sealed class WorkforceTaskHost(MultiAgentViewModel team, WorkforceRole role) : IBackgroundTaskOwner, IDisposable
+    {
+        private Codale.Core.Tasks.TaskPipeServer? _pipe;
+
+        public string Pipe => _pipe!.PipeName;
+
+        public string Token => _pipe!.Token;
+
+        public void Start(Codale.Core.Tasks.ITerminalSource terminals)
+        {
+            _pipe = new Codale.Core.Tasks.TaskPipeServer(new Codale.Core.Tasks.LocalTaskService(terminals));
+            _pipe.Start();
+        }
+
+        public void StartBackgroundTerminal(TerminalViewModel terminal)
+        {
+            if (team._disposed)
+            {
+                terminal.Close();
+                return;
+            }
+            team.TrackTerminal(role, terminal);
+        }
+
+        public void Dispose() => _pipe?.Dispose();
+    }
+
+    #endregion
+
     private async Task RefreshMemoryCountsAsync()
     {
         try
@@ -1769,6 +1964,14 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         WorkforceStore.Changed -= OnStoreChanged;
         _orchestrator.Event -= OnWorkforceEvent;
         await _orchestrator.DisposeAsync();
+        // The team's terminals end with the tab, as a chat's do with the chat.
+        StopAllBackgroundTasks();
+        _taskTimer?.Stop();
+        lock (_taskHosts)
+        {
+            foreach (var host in _taskHosts.Values) host.Dispose();
+            _taskHosts.Clear();
+        }
         // The last word: what was said since the last save, and the CLI conversations to continue next time.
         await SaveSessionAsync();
         foreach (var agent in Agents) agent.EarlierSource = null;
