@@ -143,7 +143,7 @@ public sealed class WorkforceStoreTests
         Assert.Equal(new WorkforceSavedSession("manager", "manager-session", "manager-key"), Assert.Single(store.LoadCliSessions(Shop)));
 
         store.SaveCliSessions(Shop, [new("junior", "legacy-only", "legacy-key")]);
-        Assert.Empty(store.LoadCliSessions(Shop));
+        Assert.Equal(new WorkforceSavedSession("manager", "manager-session", "manager-key"), Assert.Single(store.LoadCliSessions(Shop)));
     });
 
     [Fact]
