@@ -143,12 +143,13 @@
             <!--
                 Who it is and how much of its account's plan is left, then what it is doing. Clicking here grows the
                 card, or shrinks it again. Small, the card holds only that; grown, it adds today's tokens beside the
-                rings. A wide card (the grown one) lays the activity into the first row too, so it stays one line tall.
+                rings. A wide card (the grown one) lays the activity into the first row too, beside the name.
                 OnSizeChanged moves the pieces.
             -->
             <Grid
                 x:Name="Header"
                 Padding="12,10,10,10"
+                SizeChanged="OnHeaderSizeChanged"
                 ColumnSpacing="10"
                 RowSpacing="8"
                 ToolTipService.ToolTip="{x:Bind Agent.ConfigTip, Mode=OneWay}">
@@ -195,7 +196,7 @@
                         TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 
-                <!--  What it is doing: its state and, on a small card, the task it has or last had, in one line.  -->
+                <!--  What it is doing: its state ("Idle" with no task) and, while it works, the task it is on (small or grown).  -->
                 <Border
                     x:Name="Activity"
                     Grid.Row="1"
@@ -208,7 +209,6 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Ellipse
                                 Width="8"
@@ -218,25 +218,10 @@
                             <TextBlock
                                 Grid.Column="1"
                                 FontSize="12"
-                                MaxLines="1"
+                                MaxLines="2"
                                 Text="{x:Bind Agent.StatusText, Mode=OneWay}"
-                                TextTrimming="CharacterEllipsis" />
-                            <StackPanel
-                                Grid.Column="2"
-                                VerticalAlignment="Center"
-                                Opacity="0.8"
-                                Orientation="Horizontal"
-                                Spacing="4"
-                                ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
-                                <FontIcon
-                                    FontSize="11"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Glyph="&#xE82D;" />
-                                <TextBlock
-                                    FontSize="11"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
-                            </StackPanel>
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="Wrap" />
                         </Grid>
                         <TextBlock
                             x:Name="TaskLine"
@@ -244,9 +229,9 @@
                             FontSize="11.5"
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             IsHitTestVisible="False"
-                            MaxLines="1"
+                            IsTextSelectionEnabled="False"
                             Text="{x:Bind Agent.TaskText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="Wrap"
                             Visibility="Collapsed" />
                     </StackPanel>
                 </Border>
@@ -271,18 +256,43 @@
                         Text="{x:Bind Agent.UsageText, Mode=OneWay}" />
                 </StackPanel>
 
-                <!--  How much of its account's 5-hour window is used (shared by every agent on that account).  -->
+                <!--
+                    How much of its account's 5-hour window is used (shared by every agent on that account; the
+                    tooltip names the window), then the lessons it has saved, side by side.
+                -->
                 <StackPanel
-                    x:Name="Quota"
                     Grid.Column="4"
                     VerticalAlignment="Center"
                     Orientation="Horizontal"
-                    ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
-                    Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
-                    <views:QuotaRing
-                        Caption="5h"
-                        Value="{x:Bind Agent.Quota.FiveHour, Mode=OneWay, FallbackValue=0}"
-                        Visibility="{x:Bind Agent.Quota.HasFiveHour, Mode=OneWay, FallbackValue=Collapsed}" />
+                    Spacing="10">
+                    <StackPanel
+                        x:Name="Quota"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        AutomationProperties.Name="5-hour usage"
+                        ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
+                        Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
+                        <views:QuotaRing
+                            Value="{x:Bind Agent.Quota.FiveHour, Mode=OneWay, FallbackValue=0}"
+                            Visibility="{x:Bind Agent.Quota.HasFiveHour, Mode=OneWay, FallbackValue=Collapsed}" />
+                    </StackPanel>
+                    <StackPanel
+                        x:Name="Memory"
+                        VerticalAlignment="Center"
+                        Opacity="0.8"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        AutomationProperties.Name="Saved lessons"
+                        ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
+                        <FontIcon
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Glyph="&#xE82D;" />
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
+                    </StackPanel>
                 </StackPanel>
 
                 <FontIcon

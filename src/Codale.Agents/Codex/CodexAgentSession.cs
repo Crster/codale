@@ -412,6 +412,38 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
     /// <summary>The folder set the thread was last told about, so a change is announced once.</summary>
     private string _announcedFolders = "";
 
+    public string? CurrentTurnId => _currentTurnId;
+
+    /// <summary>
+    /// <c>turn/steer</c>: adds text to the running turn, guarded by the expected turn id so a message can never land in a
+    /// later turn. A JSON-RPC error means it was refused; a broken pipe or a timeout leaves it unknown, and it is not sent again.
+    /// </summary>
+    public async Task<SteerOutcome> SteerAsync(UserTurn turn, string? expectedTurnId, CancellationToken ct = default)
+    {
+        if (expectedTurnId is not { Length: > 0 } || _currentTurnId != expectedTurnId || turn.ProviderText.Length == 0 || turn.Attachments.Count > 0)
+            return SteerOutcome.Rejected;
+
+        var parameters = new Dictionary<string, object?>
+        {
+            ["threadId"] = RequireThread(),
+            ["expectedTurnId"] = expectedTurnId,
+            ["input"] = new List<object> { new { type = "text", text = turn.ProviderText } },
+        };
+        try
+        {
+            await SendRequestAsync("turn/steer", request => CopyParams(request, parameters), ct).ConfigureAwait(false);
+            return SteerOutcome.Delivered;
+        }
+        catch (InvalidOperationException)
+        {
+            return SteerOutcome.Rejected;
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException or ObjectDisposedException)
+        {
+            return SteerOutcome.Ambiguous;
+        }
+    }
+
     public async Task InterruptAsync(CancellationToken ct = default)
     {
         if (_planReview is { } review)

@@ -44,6 +44,7 @@ public sealed partial class WorkforceAgentItem : ObservableObject
             WorkforceRole.ManagerId => Color.FromArgb(255, 0xA7, 0x8B, 0xFA),
             "senior" => Color.FromArgb(255, 0x38, 0xBD, 0xF8),
             "junior" => Color.FromArgb(255, 0x34, 0xD3, 0x99),
+            WorkforceRole.Junior2Id => Color.FromArgb(255, 0x2D, 0xD4, 0xBF),
             "designer" => Color.FromArgb(255, 0xF4, 0x72, 0xB6),
             "tester" => Color.FromArgb(255, 0xFB, 0xBF, 0x24),
             _ => Color.FromArgb(255, 0xFB, 0x92, 0x3C),
@@ -277,6 +278,69 @@ public sealed class WorkforceScheduleItem(WorkforceScheduledTask task, string ag
     public string Task { get; } = task.Task.ReplaceLineEndings(" ");
 }
 
+/// <summary>One line of the manager's checklist, as the tab shows it: what you asked for, where it stands and who is on it.</summary>
+public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> nameOf)
+{
+    private static readonly Brush PendingBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x94, 0xA3, 0xB8));
+    private static readonly Brush DoingBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x38, 0xBD, 0xF8));
+    private static readonly Brush BlockedBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0xFB, 0xBF, 0x24));
+    private static readonly Brush DoneBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0xD3, 0x99));
+
+    public string Id => todo.Id;
+
+    public string Title => todo.Title;
+
+    public bool IsOpen => todo.IsOpen;
+
+    /// <summary>A closed item steps back, so the open ones are what the eye lands on.</summary>
+    public double Opacity => todo.IsOpen ? 1 : 0.55;
+
+    public Windows.UI.Text.TextDecorations Strike =>
+        todo.State == WorkforceTodoState.Dropped ? Windows.UI.Text.TextDecorations.Strikethrough : Windows.UI.Text.TextDecorations.None;
+
+    public string Glyph => ((char)(todo.State switch
+    {
+        WorkforceTodoState.Done => 0xE73E,     // check mark
+        WorkforceTodoState.Dropped => 0xE711,  // cancel
+        WorkforceTodoState.Blocked => 0xE769,  // pause
+        WorkforceTodoState.Doing => 0xE768,    // play
+        _ => 0xEA3A,                           // empty circle
+    })).ToString();
+
+    public Brush Tint => todo.State switch
+    {
+        WorkforceTodoState.Done => DoneBrush,
+        WorkforceTodoState.Blocked => BlockedBrush,
+        WorkforceTodoState.Doing => DoingBrush,
+        _ => PendingBrush,
+    };
+
+    /// <summary>Who is on it now, or what it waits for.</summary>
+    public string Status
+    {
+        get
+        {
+            var running = todo.Work.Where(w => w.Running).Select(w => nameOf(w.AgentId)).Distinct().ToArray();
+            var queued = todo.Work.Where(w => !w.Running).Select(w => nameOf(w.AgentId)).Distinct().Except(running).ToArray();
+            var who = string.Join(" · ", new[]
+            {
+                running.Length > 0 ? string.Join(", ", running) + " working" : null,
+                queued.Length > 0 ? "queued for " + string.Join(", ", queued) : null,
+            }.OfType<string>());
+            return todo.State switch
+            {
+                WorkforceTodoState.Done => todo.Note.Length > 0 ? "Done · " + todo.Note : "Done",
+                WorkforceTodoState.Dropped => todo.Note.Length > 0 ? "Dropped · " + todo.Note : "Dropped",
+                WorkforceTodoState.Blocked => "Blocked" + (todo.Note.Length > 0 ? " · " + todo.Note : "") + (who.Length > 0 ? " · " + who : ""),
+                WorkforceTodoState.Doing => who.Length > 0 ? who : "In progress · with the manager",
+                _ => who.Length > 0 ? who : "Not started",
+            };
+        }
+    }
+
+    public string Tip => $"{todo.Title}\n{Status}\n({todo.Id})";
+}
+
 /// <summary>
 /// A message you sent that the manager has not read yet: it waits above the composer, where it can still be edited or
 /// removed, and moves into the conversation when the manager takes it.
@@ -465,14 +529,26 @@ public sealed record WorkforceResolvedConfig(string CliId, string Profile, strin
     }
 }
 
-/// <summary>Each role's fixed effort, as the tab and Settings say it.</summary>
+/// <summary>Each role's effort, as the tab and Settings say it.</summary>
 public static class WorkforceEffort
 {
     private static string Name(string level) => char.ToUpperInvariant(level[0]) + level[1..];
 
-    public static string Describe(WorkforceRole role) => role.OverflowEffort is { } coding && coding != role.Effort
-        ? $"{Name(role.Effort)} effort, {Name(coding)} when coding"
+    /// <summary>
+    /// A junior's effort is chosen by the manager for each task (low, medium or high; its own when not given), as the
+    /// orchestrator does in Dispatch. Every other role keeps a fixed one.
+    /// </summary>
+    public static bool IsPerTask(WorkforceRole role) => role.PerTaskEffort;
+
+    public static string Describe(WorkforceRole role) =>
+        IsPerTask(role) ? "Low to high, per task"
+        : role.OverflowEffort is { } coding && coding != role.Effort ? $"{Name(role.Effort)} effort, {Name(coding)} when coding"
         : $"{Name(role.Effort)} effort";
+
+    /// <summary>The Settings row's explanation under "Effort".</summary>
+    public static string Explain(WorkforceRole role) => IsPerTask(role)
+        ? $"How long the model reasons before it acts. The manager picks it for each task: low for simple, clear edits, medium for ordinary changes, high for tricky logic or debugging. {Name(role.Effort)} when it does not say."
+        : "How long the model reasons before it acts. Set for each role, to suit its work.";
 }
 
 /// <summary>
@@ -523,9 +599,10 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             Agents.Add(agent);
         }
         LoadSetup();
-        _orchestrator = new WorkforceOrchestrator(agentSessions, store, projectPath, extraRoots(), RequestFor, schedule: store);
+        _orchestrator = new WorkforceOrchestrator(agentSessions, store, projectPath, extraRoots(), RequestFor, schedule: store, todos: store);
         _orchestrator.Event += OnWorkforceEvent;
         ShowSchedule(_orchestrator.Scheduled);
+        ShowTodos(_orchestrator.Todos);
         WorkforceStore.Changed += OnStoreChanged;
         RestoreSession();
 
@@ -1012,7 +1089,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     private static string TeamToolNote(WorkforceRole role, IReadOnlyList<McpServerSpec> tools)
     {
         var asking = tools.SelectMany(s => s.AskTools).ToArray();
-        var trusted = asking.Where(role.TrustedTools.Contains).ToArray();
+        var trusted = role.FullMcp ? asking : asking.Where(role.TrustedTools.Contains).ToArray();
         var refused = asking.Except(trusted).ToArray();
         var note = "In this team nobody approves tool calls: " +
             (trusted.Length > 0 ? "you may use " + string.Join(", ", trusted) + " unasked; " : "") +
@@ -1194,6 +1271,39 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         ReturnQueueToComposer();
     }
 
+    #region Todos
+
+    /// <summary>The manager's checklist: open items first (in the order asked), then what was closed, newest first.</summary>
+    public ObservableCollection<WorkforceTodoItem> Todos { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasTodos { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasClosedTodos { get; set; }
+
+    [ObservableProperty]
+    public partial string TodoLabel { get; set; } = "";
+
+    private void ShowTodos(IReadOnlyList<WorkforceTodo> todos)
+    {
+        string NameOf(string id) => Agents.FirstOrDefault(a => a.Role.Id == id)?.Role.Name ?? id;
+        Todos.Clear();
+        foreach (var todo in todos.Where(t => t.IsOpen).Concat(todos.Where(t => !t.IsOpen).OrderByDescending(t => t.UpdatedAt)))
+            Todos.Add(new WorkforceTodoItem(todo, NameOf));
+        var open = todos.Count(t => t.IsOpen);
+        HasTodos = todos.Count > 0;
+        HasClosedTodos = open < todos.Count;
+        TodoLabel = open == 0 ? $"Todos · all {todos.Count} done" : $"Todos · {open} open" + (open < todos.Count ? $", {todos.Count - open} done" : "");
+    }
+
+    /// <summary>Takes a todo off the list. The manager is told with your next message when it was still open.</summary>
+    public void RemoveTodo(string id) => _orchestrator.RemoveTodo(id);
+
+    public void ClearClosedTodos() => _orchestrator.ClearClosedTodos();
+
+    #endregion
+
     #region Schedule
 
     /// <summary>Work set for later, soonest first.</summary>
@@ -1280,7 +1390,12 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 // "Thinking" between every tool call would bury the steps worth reading.
                 if (changed.State == WorkforceAgentState.Working && changed.Detail is { Length: > 0 } and not "Thinking")
                     Say(agent, WorkforceFeedKind.Step, DateTime.Now.ToString("HH:mm:ss"), changed.Detail, agent.Role.Id, "");
-                if (changed.Task is { } task) agent.TaskText = task.ReplaceLineEndings(" ");
+                if (changed.Task is { } task)
+                {
+                    // The card wraps the task; 255 characters is what it makes room for.
+                    var line = task.ReplaceLineEndings(" ").Trim();
+                    agent.TaskText = line.Length > 255 ? line[..254] + "…" : line;
+                }
                 ActivityChanged?.Invoke(this, EventArgs.Empty);
                 break;
             case WorkforceManagerSaid said:
@@ -1332,6 +1447,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             case WorkforceScheduleChanged schedule:
                 ShowSchedule(schedule.Tasks);
                 break;
+            case WorkforceTodosChanged list:
+                ShowTodos(list.Todos);
+                break;
             case WorkforceScheduleFired fired:
                 var target = Agent(fired.Task.AgentId);
                 Say(manager, WorkforceFeedKind.Notice, $"Scheduled task {fired.Task.Id} is due" + (target.Role.IsManager ? "" : " · " + target.Role.Name),
@@ -1347,7 +1465,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         {
             // Counted by key in both databases: the notes themselves are not read.
             var counts = await Task.Run(() => WorkforceRole.All.ToDictionary(role => role.Id,
-                role => _store.Count(role.Id) + _store.Count(role.Id, _projectPath)));
+                role => _store.Count(role.MemoryId) + _store.Count(role.MemoryId, _projectPath)));
             if (_disposed) return;
             foreach (var agent in Agents) agent.MemoryCount = counts[agent.Role.Id];
         }

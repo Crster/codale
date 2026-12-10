@@ -146,23 +146,39 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
-                        <!--  One account, as the session panel's usage icon: its CLI and a ring with the tightest window's
-                              percentage inside. Clicked, every window as a meter with when it resets.  -->
+                        <!--  One account: its CLI and a ring with its weekly (or monthly) window's percentage inside,
+                              always that window, so the number means the same thing every time. Not reported yet, the
+                              ring is an empty track with a dash. Clicked, every window as a meter with when it resets.  -->
                         <DataTemplate x:DataType="vm:WorkforceQuota">
                             <Button
                                 Padding="6,2"
-                                AutomationProperties.Name="{x:Bind Label}"
+                                AutomationProperties.Name="{x:Bind views:MultiAgentTab.WeeklyName(Label, HasLongWindow, LongTitle, LongWindow), Mode=OneWay}"
                                 Background="Transparent"
                                 BorderThickness="0"
                                 CornerRadius="6"
-                                ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
+                                ToolTipService.ToolTip="{x:Bind views:MultiAgentTab.WeeklyTip(Tip, HasLongWindow, LongTitle), Mode=OneWay}">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <TextBlock
                                         VerticalAlignment="Center"
                                         FontSize="12"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         Text="{x:Bind CliName}" />
-                                    <views:QuotaRing Value="{x:Bind Worst, Mode=OneWay}" />
+                                    <Grid VerticalAlignment="Center">
+                                        <views:QuotaRing Value="{x:Bind LongWindow, Mode=OneWay}" Visibility="{x:Bind HasLongWindow, Mode=OneWay}" />
+                                        <Grid
+                                            Width="26"
+                                            Height="26"
+                                            Visibility="{x:Bind views:MultiAgentTab.Unless(HasLongWindow), Mode=OneWay}">
+                                            <Ellipse Stroke="{ThemeResource SubtleFillColorSecondaryBrush}" StrokeThickness="3" />
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="10"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                Text="–" />
+                                        </Grid>
+                                    </Grid>
                                 </StackPanel>
                                 <Button.Flyout>
                                     <Flyout
@@ -233,12 +249,18 @@
                     Grid.Column="4"
                     Orientation="Horizontal"
                     Spacing="2">
+                    <!--  Start over: a broom (sweep the board clean), not a refresh arrow, so it does not read as reload.
+                          Drawn as a small path (no broom glyph is used elsewhere in the app); it takes the button's foreground.  -->
                     <Button
+                        AutomationProperties.Name="Start over"
                         Click="OnStartOverClick"
                         IsEnabled="{x:Bind ViewModel.HasFeed, Mode=OneWay}"
                         Style="{StaticResource ShellIconButton}"
                         ToolTipService.ToolTip="Start over: clear every conversation and start each agent fresh. Memories and today's usage are kept.">
-                        <FontIcon FontSize="13" Glyph="&#xE72C;" />
+                        <PathIcon
+                            Width="14"
+                            Height="14"
+                            Data="M13.2,1.2 L14.8,2.8 L9.6,8 L8,6.4 Z M6.6,7.4 L9.4,10.2 C9.4,12 8.2,14 6.4,14.8 L1.2,14.8 C2.6,13 3.4,10.6 6.6,7.4 Z" />
                     </Button>
                     <Button
                         Click="OnAgentSettingsClick"
@@ -262,42 +284,68 @@
                 <ColumnDefinition x:Name="RightColumn" Width="*" />
             </Grid.ColumnDefinitions>
 
-            <Grid x:Name="LeftSide" RowSpacing="12">
-                <Grid.RowDefinitions>
-                    <RowDefinition MinHeight="100" />
-                    <RowDefinition MinHeight="100" />
-                </Grid.RowDefinitions>
-                <views:WorkforceAgentCard x:Name="SeniorCard" Toggled="OnCardToggled" />
-                <views:WorkforceAgentCard
-                    x:Name="JuniorCard"
-                    Grid.Row="1"
-                    Toggled="OnCardToggled" />
-            </Grid>
+            <!--
+                Each side scrolls on its own: when its cards' minimums (a wrapped task, the grown card's room) are more
+                than the window's height, the side grows past it instead of cutting the bottom card off. FitRows sets the
+                side's height: the viewport's when everything fits, so the star rows share it as before.
+            -->
+            <ScrollViewer
+                x:Name="LeftScroll"
+                AutomationProperties.Name="Senior and Junior Developers"
+                HorizontalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Disabled"
+                SizeChanged="OnSideSizeChanged"
+                VerticalScrollBarVisibility="Auto"
+                ViewChanged="OnSideViewChanged">
+                <Grid x:Name="LeftSide" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition MinHeight="100" />
+                        <RowDefinition MinHeight="100" />
+                        <RowDefinition MinHeight="100" />
+                    </Grid.RowDefinitions>
+                    <views:WorkforceAgentCard x:Name="SeniorCard" Toggled="OnCardToggled" />
+                    <views:WorkforceAgentCard
+                        x:Name="JuniorCard"
+                        Grid.Row="1"
+                        Toggled="OnCardToggled" />
+                    <views:WorkforceAgentCard
+                        x:Name="Junior2Card"
+                        Grid.Row="2"
+                        Toggled="OnCardToggled" />
+                </Grid>
+            </ScrollViewer>
 
             <views:WorkforceAgentCard
                 x:Name="ManagerCard"
                 Grid.Column="1"
                 Toggled="OnCardToggled" />
 
-            <Grid
-                x:Name="RightSide"
+            <ScrollViewer
+                x:Name="RightScroll"
                 Grid.Column="2"
-                RowSpacing="12">
-                <Grid.RowDefinitions>
-                    <RowDefinition MinHeight="100" />
-                    <RowDefinition MinHeight="100" />
-                    <RowDefinition MinHeight="100" />
-                </Grid.RowDefinitions>
-                <views:WorkforceAgentCard x:Name="DesignerCard" Toggled="OnCardToggled" />
-                <views:WorkforceAgentCard
-                    x:Name="TesterCard"
-                    Grid.Row="1"
-                    Toggled="OnCardToggled" />
-                <views:WorkforceAgentCard
-                    x:Name="DevOpsCard"
-                    Grid.Row="2"
-                    Toggled="OnCardToggled" />
-            </Grid>
+                AutomationProperties.Name="Designer, Tester and DevOps"
+                HorizontalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Disabled"
+                SizeChanged="OnSideSizeChanged"
+                VerticalScrollBarVisibility="Auto"
+                ViewChanged="OnSideViewChanged">
+                <Grid x:Name="RightSide" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition MinHeight="100" />
+                        <RowDefinition MinHeight="100" />
+                        <RowDefinition MinHeight="100" />
+                    </Grid.RowDefinitions>
+                    <views:WorkforceAgentCard x:Name="DesignerCard" Toggled="OnCardToggled" />
+                    <views:WorkforceAgentCard
+                        x:Name="TesterCard"
+                        Grid.Row="1"
+                        Toggled="OnCardToggled" />
+                    <views:WorkforceAgentCard
+                        x:Name="DevOpsCard"
+                        Grid.Row="2"
+                        Toggled="OnCardToggled" />
+                </Grid>
+            </ScrollViewer>
         </Grid>
 
         <!--  The human's input, the start of every wire: the same composer card as a chat's prompt.  -->
@@ -317,6 +365,109 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+
+                <StackPanel>
+                    <!--  The manager's checklist: everything you asked for and where it stands, so nothing is buried in the chat.  -->
+                    <StackPanel
+                        Margin="0,0,0,6"
+                        Padding="0,0,0,8"
+                        BorderBrush="{ThemeResource ShellInputStrokeBrush}"
+                        BorderThickness="0,0,0,1"
+                        Spacing="4"
+                        Visibility="{x:Bind ViewModel.HasTodos, Mode=OneWay}">
+                        <Grid Margin="2,0,0,2" ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon
+                                VerticalAlignment="Center"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Glyph="&#xE9D5;" />
+                            <TextBlock
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                AutomationProperties.HeadingLevel="Level2"
+                                FontSize="11.5"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="{x:Bind ViewModel.TodoLabel, Mode=OneWay}" />
+                            <Button
+                                Grid.Column="2"
+                                Height="22"
+                                Padding="8,0"
+                                AutomationProperties.Name="Clear finished todos"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="OnClearTodosClick"
+                                FontSize="11.5"
+                                ToolTipService.ToolTip="Take the done and dropped items off the list"
+                                Visibility="{x:Bind ViewModel.HasClosedTodos, Mode=OneWay}">
+                                Clear done
+                            </Button>
+                        </Grid>
+                        <ScrollViewer MaxHeight="132" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{x:Bind ViewModel.Todos}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Spacing="2" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:WorkforceTodoItem">
+                                        <Grid
+                                            Padding="8,3,4,3"
+                                            ColumnSpacing="8"
+                                            CornerRadius="6"
+                                            Opacity="{x:Bind Opacity}"
+                                            ToolTipService.ToolTip="{x:Bind Tip}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <FontIcon
+                                                VerticalAlignment="Center"
+                                                FontSize="12"
+                                                Foreground="{x:Bind Tint}"
+                                                Glyph="{x:Bind Glyph}" />
+                                            <TextBlock
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                FontSize="12.5"
+                                                Text="{x:Bind Title}"
+                                                TextDecorations="{x:Bind Strike}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                Grid.Column="2"
+                                                MaxWidth="360"
+                                                VerticalAlignment="Center"
+                                                FontSize="11.5"
+                                                Foreground="{x:Bind Tint}"
+                                                Text="{x:Bind Status}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <Button
+                                                Grid.Column="3"
+                                                Width="24"
+                                                Height="24"
+                                                Padding="0"
+                                                VerticalAlignment="Center"
+                                                AutomationProperties.Name="Remove this todo"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Click="OnRemoveTodoClick"
+                                                Tag="{x:Bind Id}"
+                                                ToolTipService.ToolTip="Remove from the list">
+                                                <FontIcon FontSize="10" Glyph="&#xE711;" />
+                                            </Button>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </StackPanel>
 
                 <!--  Messages sent while the manager is busy: they wait here, oldest first, until it reads them.
                       Until then each can be taken back to edit, or removed.  -->
@@ -410,6 +561,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
+                </StackPanel>
                 </StackPanel>
 
                 <views:PillRichEditBox

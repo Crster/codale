@@ -1,3 +1,4 @@
+using Codale.Agents.Workforce;
 using Codale.App.ViewModels;
 
 using Microsoft.UI.Xaml;
@@ -68,14 +69,30 @@ public sealed partial class WorkforceAgentCard : UserControl
 
     private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(WorkforceAgentItem.TaskText) or null) UpdateTaskLine();
+        if (e.PropertyName is nameof(WorkforceAgentItem.TaskText) or nameof(WorkforceAgentItem.State) or null) UpdateTaskLine();
     }
 
-    /// <summary>The task line shows on a small card that has a task; an empty one takes no room.</summary>
+    /// <summary>
+    /// The task line shows, small or grown, only while the agent is working on its task. TaskText keeps the last
+    /// task after it ends, so a done, failed or idle agent shows just its status ("Idle", "Reported to the
+    /// manager", the error): an old task is never shown as current work. It stays in the conversation.
+    /// </summary>
     private void UpdateTaskLine() =>
-        TaskLine.Visibility = !IsExpanded && !string.IsNullOrWhiteSpace(Agent?.TaskText) ? Visibility.Visible : Visibility.Collapsed;
+        TaskLine.Visibility = Agent is { State: WorkforceAgentState.Working } agent
+            && !string.IsNullOrWhiteSpace(agent.TaskText) ? Visibility.Visible : Visibility.Collapsed;
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Arrange(e.NewSize.Width);
+
+    /// <summary>
+    /// How tall the card has to be to show its header whole, wrapped task line included (plus its border). The header sits
+    /// in an Auto row, so this is what it needs even when the slot it was given is shorter.
+    /// </summary>
+    public double NaturalHeight => Header.DesiredSize.Height + 2;
+
+    /// <summary>The header grew or shrank (its text wrapped differently): the board makes the card's slot fit.</summary>
+    public event EventHandler? NaturalHeightChanged;
+
+    private void OnHeaderSizeChanged(object sender, SizeChangedEventArgs e) => NaturalHeightChanged?.Invoke(this, EventArgs.Empty);
 
     private void Arrange(double width)
     {
@@ -97,7 +114,7 @@ public sealed partial class WorkforceAgentCard : UserControl
         Activity.Margin = wide ? new Thickness(6, 0, 0, 0) : new Thickness(0);
     }
 
-    /// <summary>Grown: the conversation shows in place of the one-line task.</summary>
+    /// <summary>Grown: the conversation shows under the header, which keeps the status and current task.</summary>
     public bool IsExpanded
     {
         get;

@@ -127,6 +127,26 @@ public sealed class WorkforceStoreTests
     });
 
     [Fact]
+    public void Saving_sessions_keeps_only_the_manager_and_removes_legacy_specialist_ids() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        var store = Store(database, root);
+        store.SaveCliSessions(Shop,
+        [
+            new("manager", "manager-session", "manager-key"),
+            new("junior", "old-junior-session", "junior-key"),
+            new("senior", "old-senior-session", "senior-key"),
+            new("designer", "old-designer-session", "designer-key"),
+            new("tester", "old-tester-session", "tester-key"),
+        ]);
+
+        Assert.Equal(new WorkforceSavedSession("manager", "manager-session", "manager-key"), Assert.Single(store.LoadCliSessions(Shop)));
+
+        store.SaveCliSessions(Shop, [new("junior", "legacy-only", "legacy-key")]);
+        Assert.Empty(store.LoadCliSessions(Shop));
+    });
+
+    [Fact]
     public void Old_lines_are_dropped_once_an_agent_has_too_many() => InTemp(root =>
     {
         using var database = new ApplicationDatabase(root);

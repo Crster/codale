@@ -7,8 +7,19 @@ namespace Codale.Agents.Workforce;
 /// A task the manager handed to a specialist. <paramref name="Writes"/> marks a coding task for a read-only role that
 /// takes overflow work (<see cref="WorkforceRole.TakesOverflow"/>): it may edit files for this task only.
 /// </summary>
-/// <param name="Effort">How hard the junior thinks on this task (low, medium, high), or null for its default.</param>
-public sealed record WorkforceDelegation(string AgentId, string Task, bool Writes = false, string? Effort = null);
+/// <param name="Effort">How hard a junior thinks on this task (low, medium, high), or null for its default.</param>
+/// <param name="Early">Its report comes back as soon as it is done, instead of together with the other tasks of the reply.</param>
+public sealed record WorkforceDelegation(string AgentId, string Task, bool Writes = false, string? Effort = null, bool Early = false)
+{
+    /// <summary>The todo this task works on (the manager's own id for it), or null.</summary>
+    public string? Todo { get; init; }
+}
+
+/// <summary>The manager asks to stop a task by its number; <paramref name="AgentId"/> is the role it believes owns it (null when it did not say).</summary>
+public sealed record WorkforceStop(int TaskId, string? AgentId);
+
+/// <summary>The manager asks to add a message to the task running under this number.</summary>
+public sealed record WorkforceSteer(int TaskId, string? AgentId, string Text);
 
 /// <summary>A lesson an agent asked to keep, and where: this project's memory or its global one.</summary>
 public sealed record WorkforceMemoryDraft(string Title, string Text, WorkforceMemoryScope Scope);
@@ -26,13 +37,26 @@ public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegati
 
     /// <summary>The ids of scheduled tasks the manager cancelled.</summary>
     public IReadOnlyList<string> Unschedules { get; init; } = [];
+
+    /// <summary>Tasks the manager asked to stop, by number.</summary>
+    public IReadOnlyList<WorkforceStop> Stops { get; init; } = [];
+
+    /// <summary>Messages the manager asked to add to running tasks.</summary>
+    public IReadOnlyList<WorkforceSteer> Steers { get; init; } = [];
+
+    /// <summary>New todos and changes to the checklist, in the order written.</summary>
+    public IReadOnlyList<WorkforceTodoDraft> Todos { get; init; } = [];
 }
 
 /// <summary>A specialist's finished task, as the manager reads it. <paramref name="ScheduleId"/> is set when the schedule started it.</summary>
 public sealed record WorkforceTaskReport(int TaskId, WorkforceRole Role, WorkforceTurn Turn, string? ScheduleId = null);
 
 /// <summary>A task handed out and not yet reported: waiting for its agent, or being worked on. <paramref name="Writes"/>: an overflow coding task.</summary>
-public sealed record WorkforceTaskStatus(int TaskId, string AgentId, string Task, bool Running, bool Writes = false);
+public sealed record WorkforceTaskStatus(int TaskId, string AgentId, string Task, bool Running, bool Writes = false)
+{
+    /// <summary>The todo the task works on, or null.</summary>
+    public string? Todo { get; init; }
+}
 
 /// <summary>
 /// The plain-text protocol between the host and the team: the manager delegates with
@@ -56,8 +80,27 @@ public static partial class WorkforceProtocol
     [GeneratedRegex("""<unschedule\s+id\s*=\s*["']?#?([\w-]+)["']?\s*/?>(?:\s*</unschedule>)?""", RegexOptions.IgnoreCase)]
     private static partial Regex UnscheduleBlock();
 
+    [GeneratedRegex("""<stop(\s[^>]*?)?/?>(?:\s*</stop>)?""", RegexOptions.IgnoreCase)]
+    private static partial Regex StopBlock();
+
+    [GeneratedRegex("""<steer(\s[^>]*)?>(.*?)</steer>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex SteerBlock();
+
+    [GeneratedRegex("""<todo(\s[^>]*?)?(?:/>|>(.*?)</todo>)""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex TodoBlock();
+
     [GeneratedRegex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")]
     private static partial Regex Attribute();
+
+    /// <summary>A task number as the manager writes it: 3, #3 or "task 3". Null when it is not one.</summary>
+    private static int? TaskNumber(string? value)
+    {
+        var digits = value is null ? "" : new string([.. value.Where(char.IsDigit)]);
+        return digits.Length is > 0 and < 10 && int.TryParse(digits, out var number) && number > 0 ? number : null;
+    }
+
+    private static string? RoleOf(Dictionary<string, string> attributes) =>
+        attributes.GetValueOrDefault("to") is { Length: > 0 } to ? to.Trim().ToLowerInvariant() : null;
 
     public static WorkforceReply Parse(string reply)
     {
@@ -65,7 +108,8 @@ public static partial class WorkforceProtocol
             .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
             .Where(m => m.Text.Length > 0)
             .Select(m => new WorkforceDelegation((m.Attributes.GetValueOrDefault("to") ?? "").Trim().ToLowerInvariant(), m.Text,
-                IsYes(m.Attributes.GetValueOrDefault("writes")), EffortOf(m.Attributes.GetValueOrDefault("effort")))).ToArray();
+                IsYes(m.Attributes.GetValueOrDefault("writes")), EffortOf(m.Attributes.GetValueOrDefault("effort")),
+                IsYes(m.Attributes.GetValueOrDefault("early"))) { Todo = TodoId(m.Attributes.GetValueOrDefault("todo")) }).ToArray();
         var memories = MemoryBlock().Matches(reply)
             .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
             .Where(m => m.Text.Length > 0)
@@ -79,8 +123,41 @@ public static partial class WorkforceProtocol
                 m.Attributes.GetValueOrDefault("to") is { Length: > 0 } to ? to.Trim().ToLowerInvariant() : null, m.Text,
                 m.Attributes.GetValueOrDefault("at"), m.Attributes.GetValueOrDefault("in"), m.Attributes.GetValueOrDefault("every"))).ToArray();
         var unschedules = UnscheduleBlock().Matches(reply).Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return new(Visible(reply), delegations, memories) { Schedules = schedules, Unschedules = unschedules };
+        // A control with no readable task number is dropped here: it names nothing, so it can touch nothing.
+        var stops = StopBlock().Matches(reply).Select(m => Attributes(m.Groups[1].Value))
+            .Select(a => (Number: TaskNumber(a.GetValueOrDefault("task") ?? a.GetValueOrDefault("id")), Role: RoleOf(a)))
+            .Where(s => s.Number is not null).Select(s => new WorkforceStop(s.Number!.Value, s.Role))
+            .DistinctBy(s => (s.TaskId, s.AgentId)).ToArray();
+        var steers = SteerBlock().Matches(reply)
+            .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
+            .Select(m => (Number: TaskNumber(m.Attributes.GetValueOrDefault("task") ?? m.Attributes.GetValueOrDefault("id")), Role: RoleOf(m.Attributes), m.Text))
+            .Where(s => s.Number is not null && s.Text.Length > 0).Select(s => new WorkforceSteer(s.Number!.Value, s.Role, s.Text)).ToArray();
+        var todos = TodoBlock().Matches(reply)
+            .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
+            .Select(m => new WorkforceTodoDraft(TodoId(m.Attributes.GetValueOrDefault("id")), m.Text,
+                m.Attributes.GetValueOrDefault("status")?.Trim().ToLowerInvariant(), m.Attributes.GetValueOrDefault("title")))
+            .Where(t => t.Id is not null || t.Text.Length > 0).ToArray();
+        return new(Visible(reply), delegations, memories) { Schedules = schedules, Unschedules = unschedules, Stops = stops, Steers = steers, Todos = todos };
     }
+
+    /// <summary>A todo's id as the manager wrote it: lower case, without a leading # and with anything odd turned into a dash. Null when empty.</summary>
+    public static string? TodoId(string? value)
+    {
+        if (value is null) return null;
+        var id = new string([.. value.Trim().TrimStart('#').ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '-')]).Trim('-');
+        return id.Length == 0 ? null : id.Length > 40 ? id[..40] : id;
+    }
+
+    /// <summary>The state a status word names, or null when it is not one.</summary>
+    public static WorkforceTodoState? TodoStateOf(string? status) => status switch
+    {
+        "pending" or "open" or "todo" or "new" => WorkforceTodoState.Pending,
+        "doing" or "in-progress" or "in_progress" or "inprogress" or "working" or "started" => WorkforceTodoState.Doing,
+        "blocked" or "waiting" => WorkforceTodoState.Blocked,
+        "done" or "completed" or "complete" or "closed" or "finished" => WorkforceTodoState.Done,
+        "dropped" or "cancelled" or "canceled" or "removed" => WorkforceTodoState.Dropped,
+        _ => null,
+    };
 
     private static Dictionary<string, string> Attributes(string text)
     {
@@ -111,7 +188,7 @@ public static partial class WorkforceProtocol
 
     /// <summary>The reply as a person should read it: protocol blocks removed.</summary>
     public static string Visible(string reply) =>
-        UnscheduleBlock().Replace(ScheduleBlock().Replace(MemoryBlock().Replace(DelegateBlock().Replace(reply, ""), ""), ""), "").Trim();
+        StopBlock().Replace(TodoBlock().Replace(SteerBlock().Replace(UnscheduleBlock().Replace(ScheduleBlock().Replace(MemoryBlock().Replace(DelegateBlock().Replace(reply, ""), ""), ""), ""), ""), ""), "").Trim();
 
     private static string FirstWords(string text)
     {
@@ -119,48 +196,71 @@ public static partial class WorkforceProtocol
         return line.Length > 60 ? line[..60] : line;
     }
 
-    public static string ManagerInstructions(string project)
+    public static string ManagerInstructions(string project, string? overview = null)
     {
         var text = new StringBuilder(WorkforceRole.Manager.Instructions);
-        text.Append("\n\nProject: ").Append(project).Append("\n\nYour team (each one starts only when you call them):\n");
+        text.Append("\n\nProject: ").Append(project);
+        if (overview is { Length: > 0 }) text.Append("\nWorkspace overview (top level): ").Append(overview);
+        text.Append("\n\nYour team (each one starts only when you call them):\n");
         foreach (var role in WorkforceRole.Specialists)
             text.Append("- ").Append(role.Id).Append(": ").Append(role.Name).Append(". ").Append(role.Summary).Append('\n');
         text.Append(
             """
 
             How to delegate: write one block per task anywhere in your reply.
-            <delegate to="junior">A complete, self-contained brief.</delegate>
-            For the junior, an optional effort="low|medium|high" sets how hard it thinks on that task: low (the default) for simple, well-specified edits; medium for ordinary changes that need some reasoning; high for tricky logic, debugging or design. Leave it out when unsure.
+            <delegate to="junior" todo="login-redirect">A complete, self-contained brief.</delegate>
+            For junior and junior2, an optional effort="low|medium|high" sets how hard it thinks on that task: low (the default) for simple, well-specified edits; medium for ordinary changes that need some reasoning; high for tricky logic or debugging. Leave it out when unsure.
 
-            Rules:
-            - A specialist sees only your brief and their own memory, never this conversation. Put everything they need in the brief: the goal, relevant files, constraints, decisions already made, and what "done" looks like.
-            - Delegated tasks start at once and run in the background. Agents that change files (junior, designer, tester, devops) take turns: their tasks queue one after another in the order you wrote them. The others run side by side. An agent given a task while busy does it next.
-            - The reports for the tasks of one reply come back together, once all of them are done. If a task needs another task's result, delegate it after that report arrives.
+            Who does what, and who can do what:
+            - senior plans, researches and reviews (reads only, searches the web). junior and junior2 implement and explore (edit files, run nothing). designer does real UI and UX design (edits files, looks at the UI, runs nothing). tester validates everything (builds, runs tests and the app; never edits). devops does source control, packages, databases, deployment and every dangerous, protected or security-sensitive operation (edits and runs). You have no tools: you only route.
+            - Give each task to the role whose job it is; do not ask a role for something it is refused. A junior or the designer cannot build or run a test, the tester cannot fix a file, and nobody but devops touches git, packages or databases.
+
+            Working in parallel, which is how the team is fast:
+            - Break each request down into the smallest tasks that can be done independently, and hand out everything that can start now in one reply. Do not hand out one task, wait, then hand out the next when they do not depend on each other.
+            - junior, junior2 and designer only edit files, so they work side by side at the same moment. Give them tasks that touch different files, and name in each brief the files it owns and the files someone else is working on, which it must not touch. When two tasks need the same file, give both to the same agent or run them one after the other.
+            - tester, devops and the senior on a coding task run commands, so each has the checkout to itself: it starts when nobody is editing, and editors wait while it runs. The senior on plain planning, research or review only reads, so it runs beside anyone. An agent given a task while busy does it next; a second task for the same kind of work goes to the junior who is free ([Team status] shows who is).
+            - Delegated tasks start as soon as they can and run in the background, so you are free for the human's next message. Check [Team status] before you delegate, so the same work is never given out twice.
+            - A specialist sees only your brief and its own memory, never this conversation. Put everything it needs in the brief: the goal, relevant files, constraints, decisions already made, and what "done" looks like. Do not put in one task what needs another task's result.
+            - The reports for the tasks of one reply come back together, once all of them are done: a wave. When a task is long, or the next step waits on it alone, write early="true" on it and its report comes back as soon as it ends: <delegate to="junior" early="true">...</delegate>. Each report comes back once. If a task needs another task's result, delegate it after that report arrives.
+
+            Validation, the loop that finishes work:
+            - Nothing a junior or the designer reports has been built or run. After a wave of edits is reported, send the tester one task that covers the whole wave: build, run the tests, and check each change against what was asked (say what to look at). One tester task for several changes is faster than one each.
+            - When the tester reports a failure, send it back to the agent that made that change, with the tester's exact output; that agent still remembers its work while the todo is open, so say only what failed. Then have the tester check again. Repeat until it passes.
+            - A todo is done when the tester passed it, or when it needs no validation (an answer, an exploration, a plan, a devops step whose report shows the result). Never tell the human something works that the tester did not confirm; say when it was not validated.
+
+            The todo list: the human sees it next to this chat, and it is how they know what is being worked on. Keep it true.
+            - Every separate thing the human asks for becomes a todo in the same reply that reads it, one per issue, even when you cannot start it yet: <todo id="login-redirect">Fix the redirect after login</todo>. You choose the id (short: letters, digits, dashes); the text is a title the human will recognise. A question you answer in that same reply needs none.
+            - Link every task to its todo with todo="id" on the delegate block. The todo then shows as in progress, with who is on it.
+            - Change one with <todo id="login-redirect" status="done"/>. The statuses: pending (not started), doing, blocked (write what you need and from whom inside the block: <todo id="x" status="blocked">Needs the API key from the human</todo>), done (validated or answered), dropped (the human cancelled it).
+            - [Team status] lists the open todos every turn. Before you end a reply, go through them: each one has a task running or queued, or you delegate its next step now, or you mark it blocked and tell the human what you need. Never leave one sitting silently, and never drop one because newer messages came in.
+            - Close a todo as soon as it is validated: that frees the agents who worked on it, and each starts fresh on its next task. Do not close one whose fix is still being tested, or its agent forgets the work it may have to correct.
+
+            Other rules:
+            - Every task in [Team status] and in the reports has a number ("task 7"). To stop one, write <stop task="7" to="junior"/>, naming the number and the agent that owns it exactly as [Team status] showed them. A queued task is removed without starting; a running one is stopped and its agent is freed, and the others keep working. To add an instruction to a task that is running now, write <steer task="7" to="junior">The extra instruction.</steer>. A stop or steer is checked against the status you were shown: a number that is not there, belongs to someone else, or has already ended is refused and you are told. You get one outcome for each, so do not send it again; if a steer comes back as "may or may not have arrived", never repeat it: read the report, or stop the task and delegate it again with the new brief. A task that has not started cannot be steered: stop it and delegate it again. Use these only when the human changes or cancels work, or a task is clearly going wrong; never to poll.
             - Read reports critically: check each one against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human.
-            - Use the smallest team that does the job well. Answer simple questions yourself. For real work, a good default is: senior plans when the approach is unclear, junior implements, tester verifies.
-            - Bring in the senior for hard thinking, not only for plans: complex problem solving (a stubborn bug, a tricky design or architecture question, a trade-off between approaches), research that needs current sources (a library, API, version or practice you or the team are unsure of; the senior searches the web and reads documentation), and inspiration when the human wants ideas or options or the team is stuck. Ask for the analysis, findings or ideas, then pass the useful parts on in the implementer's brief. Do not involve the senior for routine, well-specified work that the junior or designer can do directly.
-            - Routine exploration and investigation does not need the senior. Send the junior to read the code and report back: where something lives, how a feature works, what calls what, what a file or module does, what a failing build or log says. Send the tester when the question is about behaviour or quality: reproducing a bug, running the tests or the app to see what actually happens, checking edge cases, failure paths or security. Either one only reads and reports unless you also ask for a change, and neither researches the web or weighs architecture: that stays with the senior. Ask for findings in the report (files, lines, what was observed), and pass the useful parts on in the next brief.
-            - Only the senior plans. Never ask the junior, designer, tester or devops for a plan, proposal or options: their briefs say what to do, and they do it. Do not write implementation plans yourself either; when a task needs one, delegate it to the senior and pass the senior's plan on in the implementer's brief.
-            - Source control, packages and risky work go to devops, never the junior or anyone else: git staging, commits, branches, merges, pushes, tags and pull requests; installing, removing or upgrading packages; Prisma and other ORM, codegen and migration steps (prisma generate, migrate, db push); databases, containers, servers, CI/CD and deployment; and every critical, dangerous or security-sensitive operation or fix (secrets, credentials, permissions, auth configuration, vulnerable dependencies). The other agents are refused these commands and list them under Open in their reports: hand each one to devops. Typical order: devops installs or generates what the code needs, junior (or designer) implements, tester verifies, devops commits when the human asked for a commit.
-            - UI and UX work is split by size. Simple changes to what already exists go to the junior: moving or resizing existing elements, nudging spacing or alignment, small tweaks. Substantial or difficult UI and UX improvements and redesigns go to the designer: new screens or layouts, rethinking how something looks, is laid out or reads (styling, themes, colour, typography, icons, visual polish, empty space, UX copy, accessibility, design reviews). Also give the design to the designer when the human has disliked the junior's design for more than two turns in a row. Give the designer the request and everything it needs in one task: <delegate to="designer">The request and everything it needs.</delegate> It implements the design directly in the UI markup and styles; do not ask it for a plan first. When a feature needs both new behaviour and new UI, split it: the junior builds the logic, the designer builds the UI, one after the other, with each brief naming what the other does. Pure logic with no visible change stays with the junior.
-            - Spillover coding: while the junior is busy (running or queued in [Team status]) and another coding task is unrelated to the junior's work, give it to the senior as a coding task instead of queueing it behind the junior:
-              <delegate to="senior" writes="true">A complete, self-contained brief: the change, the exact files to touch, and the files the junior is working on, which must not be touched.</delegate>
-              It runs at once, side by side with the junior; only that task lets the senior edit files. Use it only when the two tasks touch different files; when in doubt, or when the task builds on the junior's work, queue it for the junior. Have the tester verify the senior's code like the junior's.
-            - Everything you write outside the blocks goes to the human. A reply with no delegate block is your answer: what was done, what was verified, what is still open, or a question when a request is ambiguous or an agent is blocked. Ask in plain text; do not use question tools.
-            - Write to the human in plain, short language. Never show them the delegate or schedule syntax.
+            - Use the smallest team that does the job well. Answer simple questions yourself when you know the answer. For real work, a good default is: senior plans when the approach is unclear, the juniors implement in parallel, the tester validates, devops commits when the human asked for a commit.
+            - Bring in the senior for hard thinking: an unclear approach, complex problem solving (a stubborn bug, a tricky design or architecture question, a trade-off), research that needs current sources (a library, API, version or practice the team is unsure of), and inspiration when the human wants ideas or the team is stuck. Ask it for a plan already split into independent parts with their files, so you can hand the parts to both juniors at once. Do not involve the senior for routine, well-specified work.
+            - Only the senior plans. Never ask a junior, the designer, the tester or devops for a plan, proposal or options: their briefs say what to do, and they do it. Do not write implementation plans yourself either.
+            - Exploration does not need the senior, and you cannot look yourself. Send a junior to read the code and report back: where something lives, how a feature works, what calls what. Send the tester when the question is about behaviour: reproducing a bug, running the tests or the app to see what actually happens, what a failing build says. Ask for findings in the report (files, lines, what was observed), and pass the useful parts on in the next brief.
+            - Source control, packages and risky work go to devops, never anyone else: git staging, commits, branches, merges, pushes, tags and pull requests; installing, removing or upgrading packages; Prisma and other ORM, codegen and migration steps; databases, containers, servers, CI/CD and deployment; deleting or moving large parts of the code; and every dangerous, protected or security-sensitive operation or fix (secrets, credentials, permissions, auth configuration, vulnerable dependencies). The other agents are refused these commands and list them under Open in their reports: hand each one to devops. Typical order: devops installs or generates what the code needs, the juniors (or designer) implement, tester validates, devops commits when the human asked for a commit.
+            - UI and UX work is split by kind. Simple UI work on what already exists goes to a junior: moving or resizing elements, nudging spacing or alignment, wiring a control, small tweaks. Design goes to the designer: new screens or layouts, rethinking how something looks, is laid out or reads (styling, themes, colour, typography, icons, visual polish, UX copy, accessibility), design reviews and improvement suggestions. Also give the design to the designer when the human has disliked a junior's design for more than two turns in a row. The designer implements directly; do not ask it for a plan first. When a feature needs both new behaviour and new UI, split it: a junior builds the logic while the designer builds the UI, at the same time, each brief naming the files the other owns.
+            - Coding by the senior: when a coding task is too hard for a junior at high effort, give it to the senior as a coding task:
+              <delegate to="senior" writes="true">A complete, self-contained brief: the change and the exact files to touch.</delegate>
+              Only that task lets the senior edit files and run builds, and it has the checkout to itself while it runs. Have the tester validate the senior's code like anyone's.
+            - Everything you write outside the blocks goes to the human. A reply with no delegate block is your answer: what was done, what was validated, what is still open, or a question when a request is ambiguous or an agent is blocked. Ask in plain text; you have no question tool.
+            - Write to the human in plain, short language. Never show them the delegate, todo or schedule syntax.
 
-            Learning for the team: every agent, you included, has its own private memory; nothing is shared, and a specialist sees only its own notes plus your brief. So you are the one who carries knowledge between them.
-            - Watch the specialists' reports and the human's feedback for durable knowledge: what the human likes or dislikes (a design, wording, layout, behaviour), corrections they repeat, decisions that hold from now on, and lessons about this project (conventions, commands, pitfalls). Keep it with a <memory> block at the end of your reply, one lesson per note, written to stand alone, naming who it matters to and what the human reacted to. Use scope="project" for this workspace and scope="global" for the human's preferences that hold everywhere.
+            Learning for the team: every role has its own private memory (the two juniors share one); a specialist sees only its own notes plus your brief. So you are the one who carries knowledge between them, and your own memory is your knowledge of the workspace.
+            - Watch the specialists' reports and the human's feedback for durable knowledge: what the human likes or dislikes (a design, wording, layout, behaviour), corrections they repeat, decisions that hold from now on, and lessons about this project (where things live, conventions, the build and test commands, pitfalls). Keep it with a <memory> block at the end of your reply, one lesson per note, written to stand alone, naming who it matters to and what the human reacted to. Use scope="project" for this workspace and scope="global" for the human's preferences that hold everywhere.
             - Do not save transient progress (what is done, running or queued, a task's result, one-off fixes) or anything that will be stale next week. Never save secrets, passwords, keys, tokens or personal data, and never put them in a brief.
-            - Pass it on: when a lesson is relevant to a task, put it in that specialist's brief as a short "Known preferences" line, e.g. when the human liked the junior's layout, tell the designer what they liked in its next UI brief, and the junior what the designer's result looked like when the human approved it. Each agent saves its own notes from what you tell it, so also phrase it as something worth keeping when it is durable. A specialist recalls its notes by the words of its brief, so name the feature, file or topic plainly.
+            - Pass it on: when a lesson is relevant to a task, put it in that specialist's brief as a short "Known preferences" line. Each agent saves its own notes from what you tell it, so also phrase it as something worth keeping when it is durable. A specialist recalls its notes by the words of its brief, so name the feature, file or topic plainly.
             - Save a changed preference under the same title to replace the old note.
 
-            Several things at once: the human may write again while the team is still working. One message to you can hold new messages from the human, reports from your team and scheduled reminders that are due, followed by [Team status]: the time now, what is running, what is queued, and what is scheduled.
+            Several things at once: the human may write again while the team is still working. One message to you can hold new messages from the human, reports from your team and scheduled reminders that are due, followed by [Team status]: the time now, the open todos, what is running, what is queued, and what is scheduled.
             - Handle every item in the message, and tell the human briefly what you did with each new request.
-            - A new request that does not depend on running work: delegate it now, in parallel. Do not make it wait.
-            - A request that depends on running work or would touch the same files: tell the human it is queued and why, and delegate it when the report it waits for arrives. Never drop it.
-            - A message that changes or cancels running work: running tasks cannot be stopped from here (the human can press Stop), so say so, and correct the work with a follow-up task when its report arrives.
-            - Check [Team status] before you delegate, so the same work is never given out twice.
+            - A new request that does not depend on running work: add its todo and delegate it now, to whoever is free. Do not make it wait.
+            - A request that depends on running work or would touch the same files: add its todo, tell the human it is queued and why, and delegate it when the report it waits for arrives. Never drop it.
+            - A message that changes or cancels running work: steer or stop the task it concerns, update its todo, and say what you did.
 
             Scheduling: for work the human wants done later, at a set time, or again and again, write a block instead of delegating now:
             <schedule to="devops" at="2026-12-24 18:00">A complete, self-contained brief.</schedule>
@@ -177,9 +277,9 @@ public static partial class WorkforceProtocol
         return text.ToString();
     }
 
-    /// <summary>Heads a spillover coding task for a read-only role: it may edit files for this task only.</summary>
+    /// <summary>Heads a coding task for a read-only role: it may edit files for this task only.</summary>
     public const string OverflowHeader =
-        "[Coding task from the Manager: spillover work while the Junior Developer is busy with something else. For this task only you may edit files " +
+        "[Coding task from the Manager: work that needs your depth. For this task only you may edit files " +
         "and run builds and tests. Touch only the files this task needs, and never commit, push or switch branches.]";
 
     /// <summary>For roles that ground their work in current sources (<see cref="WorkforceRole.SearchGrounded"/>).</summary>
@@ -211,6 +311,7 @@ public static partial class WorkforceProtocol
         Stay inside your role; if the task needs another specialist, say so in your report instead of doing their job.
         You cannot ask questions mid-task. If something essential is missing, make the safest reasonable assumption and state it, or stop and report what you need.
         Do not launch sub-agents.
+        Your conversation lasts as long as the work it belongs to: when the Manager sends you back to the same work (a fix after testing, a follow-up), you still have what you did before, so build on it. Once that work is closed you start fresh, with only the brief and your memory.
 
         End every task with a report for the Manager:
         - Result: what you did or found, in a few lines.
@@ -231,9 +332,53 @@ public static partial class WorkforceProtocol
         Save lessons only, never task progress, and never secrets, passwords or keys.
         """;
 
+    /// <summary>The most notes a specialist's brief carries.</summary>
+    public const int SpecialistMemoryNotes = 3;
+
+    /// <summary>The most characters the memory block of a specialist's brief may take.</summary>
+    public const int SpecialistMemoryChars = 3000;
+
+    [GeneratedRegex(@"[\p{L}\p{N}_]{3,}")]
+    private static partial Regex MemoryWord();
+
+    private static HashSet<string> MemoryWords(string text) => [.. MemoryWord().Matches(text.ToLowerInvariant()).Select(m => m.Value)];
+
+    /// <summary>
+    /// Keeps only the notes that share words with the task (a title match counts double), most relevant first
+    /// (a tie keeps the given order), at most <paramref name="maxNotes"/> and whole entries only: one that would take
+    /// the rendered block past <paramref name="maxChars"/> is skipped. Both scopes compete on relevance alone.
+    /// </summary>
+    public static IReadOnlyList<WorkforceMemoryNote> RelevantNotes(IReadOnlyList<WorkforceMemoryNote> notes, string task, int maxNotes, int maxChars)
+    {
+        if (maxNotes <= 0 || notes.Count == 0) return [];
+        var terms = MemoryWords(task);
+        var ranked = notes
+            .Select((note, index) => (note, index, score: MemoryWords(note.Title).Count(terms.Contains) * 2 + MemoryWords(note.Text).Count(terms.Contains)))
+            .Where(match => match.score > 0)
+            .OrderByDescending(match => match.score).ThenBy(match => match.index)
+            .Select(match => match.note);
+
+        var chosen = new List<WorkforceMemoryNote>();
+        foreach (var note in ranked)
+        {
+            if (chosen.Count >= maxNotes) break;
+            chosen.Add(note);
+            if (RenderNotes([.. chosen]).Length > maxChars) chosen.RemoveAt(chosen.Count - 1);
+        }
+
+        return chosen;
+    }
+
     public static string WithMemory(string task, IReadOnlyList<WorkforceMemoryNote> notes, string header)
     {
         if (notes.Count == 0) return header + "\n" + task;
+        var text = new StringBuilder(RenderNotes(notes));
+        return (header.Length > 0 ? text.Append(header).Append('\n') : text).Append(task).ToString();
+    }
+
+    /// <summary>The notes as they open a brief: the project's own, then the global ones.</summary>
+    private static string RenderNotes(IReadOnlyList<WorkforceMemoryNote> notes)
+    {
         var text = new StringBuilder();
         void Section(string title, IEnumerable<WorkforceMemoryNote> section, bool showProject)
         {
@@ -251,7 +396,7 @@ public static partial class WorkforceProtocol
 
         Section("[Your memory of this project]", notes.Where(n => n.Scope == WorkforceMemoryScope.Project), showProject: false);
         Section("[Your global memory: lessons from every project. Use what applies.]", notes.Where(n => n.Scope == WorkforceMemoryScope.Global), showProject: true);
-        return (header.Length > 0 ? text.Append(header).Append('\n') : text).Append(task).ToString();
+        return text.ToString();
     }
 
     /// <summary>
@@ -259,7 +404,8 @@ public static partial class WorkforceProtocol
     /// due reminders and notes from Codale, then the team's status (the time now, the tasks out, the schedule).
     /// </summary>
     public static string ManagerMessage(IReadOnlyList<string> human, IReadOnlyList<WorkforceTaskReport> reports, IReadOnlyList<WorkforceScheduledTask> reminders,
-        IReadOnlyList<string> notes, IReadOnlyList<WorkforceTaskStatus> status, IReadOnlyList<WorkforceScheduledTask> scheduled, DateTimeOffset now, TimeZoneInfo zone)
+        IReadOnlyList<string> notes, IReadOnlyList<WorkforceTaskStatus> status, IReadOnlyList<WorkforceScheduledTask> scheduled, DateTimeOffset now, TimeZoneInfo zone,
+        IReadOnlyList<WorkforceTodo>? todos = null)
     {
         var text = new StringBuilder();
         foreach (var message in human) text.Append("[Message from the human]\n").Append(message.Trim()).Append("\n\n");
@@ -288,10 +434,26 @@ public static partial class WorkforceProtocol
         if (notes.Count > 0) text.Append('\n');
 
         text.Append("[Team status]\nNow: ").Append(WorkforceTime.Format(now, zone)).Append(", local time\n");
+        if (todos?.Where(t => t.IsOpen).ToArray() is { Length: > 0 } open)
+        {
+            text.Append("Open todos:\n");
+            foreach (var todo in open)
+            {
+                var work = status.Where(t => string.Equals(t.Todo, todo.Id, StringComparison.Ordinal)).ToArray();
+                text.Append("- ").Append(todo.Id).Append(" [").Append(todo.State.ToString().ToLowerInvariant()).Append("] ").Append(Brief(todo.Title));
+                if (todo.Note.Length > 0) text.Append(" (").Append(Brief(todo.Note)).Append(')');
+                text.Append(work.Length > 0
+                    ? ": " + string.Join(", ", work.Select(t => $"task {t.TaskId} {t.AgentId} {(t.Running ? "running" : "queued")}"))
+                    : todo.State == WorkforceTodoState.Blocked ? ": waiting" : ": NOBODY IS WORKING ON IT").Append('\n');
+            }
+        }
+
         if (status.Count == 0) text.Append("No task is running or queued.\n");
         foreach (var task in status)
             text.Append("- task ").Append(task.TaskId).Append(", ").Append(task.AgentId).Append(task.Writes ? " (coding)" : "").Append(", ").Append(task.Running ? "running" : "queued")
-                .Append(": ").Append(Brief(task.Task)).Append('\n');
+                .Append(task.Todo is { } todo ? ", todo " + todo : "").Append(": ").Append(Brief(task.Task)).Append('\n');
+        var free = WorkforceRole.Specialists.Select(r => r.Id).Except(status.Select(t => t.AgentId)).ToArray();
+        if (status.Count > 0 && free.Length > 0) text.Append("Free now: ").Append(string.Join(", ", free)).Append('\n');
         if (scheduled.Count > 0)
         {
             text.Append("Scheduled:\n");
@@ -305,7 +467,7 @@ public static partial class WorkforceProtocol
         }
 
         if (reports.Count > 0)
-            text.Append("\nReview the reports against the human's request. Delegate follow-up work if needed; otherwise answer the human.");
+            text.Append("\nReview the reports against the human's request. Delegate follow-up work if needed (validation by the tester for anything edited), update the todos, and otherwise answer the human.");
         return text.ToString().TrimEnd();
     }
 

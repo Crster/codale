@@ -53,6 +53,7 @@ public sealed partial class MultiAgentTab : UserControl
         _draft = new PromptEditor(Input);
         _draft.TextChanged += OnDraftTextChanged;
         _draft.PillInvoked += OnPillInvoked;
+        foreach (var card in Cards) card.NaturalHeightChanged += (_, _) => FitRows();
         Board.LayoutUpdated += (_, _) => { if (!_closed) Wires.Invalidate(); };
         ActualThemeChanged += (_, _) => { if (!_closed) Wires.Invalidate(); };
     }
@@ -72,6 +73,7 @@ public sealed partial class MultiAgentTab : UserControl
             ManagerCard.Agent = value.Agent(WorkforceRole.ManagerId);
             SeniorCard.Agent = value.Agent("senior");
             JuniorCard.Agent = value.Agent("junior");
+            Junior2Card.Agent = value.Agent(WorkforceRole.Junior2Id);
             DesignerCard.Agent = value.Agent("designer");
             TesterCard.Agent = value.Agent("tester");
             DevOpsCard.Agent = value.Agent(WorkforceRole.DevOpsId);
@@ -91,6 +93,17 @@ public sealed partial class MultiAgentTab : UserControl
 
     /// <summary>A usage meter's filled part, as the session panel draws it.</summary>
     public static GridLength Star(double percent) => new(Math.Clamp(percent, 0, 100), GridUnitType.Star);
+
+    /// <summary>Visible when <paramref name="value"/> is false, for templates (x:Bind there needs a static function).</summary>
+    public static Visibility Unless(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>The top bar's account button, read aloud: the account and its weekly window, or that it is not known yet.</summary>
+    public static string WeeklyName(string label, bool hasWeekly, string title, double percent) =>
+        hasWeekly ? $"{label}, {title.ToLowerInvariant()} {percent:0}% used" : $"{label}, {title.ToLowerInvariant()} not reported yet";
+
+    /// <summary>The top bar's account tooltip: what the ring shows first, then every window.</summary>
+    public static string WeeklyTip(string tip, bool hasWeekly, string title) =>
+        (hasWeekly ? $"The ring shows the {title.ToLowerInvariant()}.\n" : $"{title} not reported yet: it shows once the CLI sends it.\n") + tip;
 
     /// <summary>A usage meter's empty part.</summary>
     public static GridLength Remainder(double percent) => Star(100 - percent);
@@ -151,12 +164,12 @@ public sealed partial class MultiAgentTab : UserControl
     /// <summary>The grown card: its column is the wide one and, on a side, its row the tall one.</summary>
     private WorkforceAgentCard _grown = null!;
 
-    /// <summary>The sizes the board is easing towards, and where it is now: three columns, the left side's two rows, the right side's three.</summary>
-    private readonly double[] _targetSizes = [1, Large, 1, 1, 1, 1, 1, 1];
-    private readonly double[] _sizes = [1, Large, 1, 1, 1, 1, 1, 1];
+    /// <summary>The sizes the board is easing towards, and where it is now: three columns, the left side's three rows, the right side's three.</summary>
+    private readonly double[] _targetSizes = [1, Large, 1, 1, 1, 1, 1, 1, 1];
+    private readonly double[] _sizes = [1, Large, 1, 1, 1, 1, 1, 1, 1];
     private DispatcherQueueTimer? _growTimer;
 
-    private WorkforceAgentCard[] Cards => [ManagerCard, SeniorCard, JuniorCard, DesignerCard, TesterCard, DevOpsCard];
+    private WorkforceAgentCard[] Cards => [ManagerCard, SeniorCard, JuniorCard, Junior2Card, DesignerCard, TesterCard, DevOpsCard];
 
     private void OnCardToggled(object? sender, WorkforceAgentItem agent)
     {
@@ -170,8 +183,9 @@ public sealed partial class MultiAgentTab : UserControl
         if (ReferenceEquals(card, _grown)) return;
         _grown = card;
         foreach (var each in Cards) each.IsExpanded = ReferenceEquals(each, card);
+        FitRows();
 
-        var left = ReferenceEquals(card, SeniorCard) || ReferenceEquals(card, JuniorCard);
+        var left = ReferenceEquals(card, SeniorCard) || ReferenceEquals(card, JuniorCard) || ReferenceEquals(card, Junior2Card);
         var right = ReferenceEquals(card, DesignerCard) || ReferenceEquals(card, TesterCard) || ReferenceEquals(card, DevOpsCard);
         _targetSizes[0] = left ? Large : 1;
         _targetSizes[1] = left || right ? 1 : Large;
@@ -181,6 +195,7 @@ public sealed partial class MultiAgentTab : UserControl
         _targetSizes[5] = ReferenceEquals(card, DesignerCard) ? Tall : 1;
         _targetSizes[6] = ReferenceEquals(card, TesterCard) ? Tall : 1;
         _targetSizes[7] = ReferenceEquals(card, DevOpsCard) ? Tall : 1;
+        _targetSizes[8] = ReferenceEquals(card, Junior2Card) ? Tall : 1;
 
         if (!animate || !IsLoaded)
         {
@@ -217,6 +232,59 @@ public sealed partial class MultiAgentTab : UserControl
         _growTimer.Start();
     }
 
+    /// <summary>The least a side row may be: a compact card needs room for its whole header.</summary>
+    private const double MinRow = 100;
+
+    /// <summary>The least a grown side card may be: its whole header plus this much of its conversation.</summary>
+    private const double GrownTalk = 180;
+
+    /// <summary>
+    /// A small card is as tall as what it says, and what it says can wrap over several lines (a task of up to 255
+    /// characters). Its row is a star share of the board, so it is given at least the height the card needs: otherwise the
+    /// card would be cut off at the share. A grown side card gets its header plus room to read its conversation.
+    /// When a side's minimums add up to more than the window has, the side grows past it and scrolls (FitSide).
+    /// </summary>
+    private void FitRows()
+    {
+        if (_closed) return;
+        static void Fit(RowDefinition row, WorkforceAgentCard card)
+        {
+            var header = Math.Ceiling(card.NaturalHeight);
+            var needed = card.IsExpanded ? Math.Max(MinRow, header + GrownTalk) : Math.Max(MinRow, header);
+            if (Math.Abs(row.MinHeight - needed) >= 1) row.MinHeight = needed;
+        }
+
+        Fit(LeftSide.RowDefinitions[0], SeniorCard);
+        Fit(LeftSide.RowDefinitions[1], JuniorCard);
+        Fit(LeftSide.RowDefinitions[2], Junior2Card);
+        Fit(RightSide.RowDefinitions[0], DesignerCard);
+        Fit(RightSide.RowDefinitions[1], TesterCard);
+        Fit(RightSide.RowDefinitions[2], DevOpsCard);
+        FitSide(LeftSide, LeftScroll);
+        FitSide(RightSide, RightScroll);
+    }
+
+    /// <summary>
+    /// A side is as tall as its viewport, so its star rows share the window as before, unless its rows' minimums need
+    /// more: then it is that tall and its scroll viewer scrolls, so no card is cut off or overlaps the next.
+    /// </summary>
+    private static void FitSide(Grid side, ScrollViewer scroll)
+    {
+        if (scroll.ActualHeight <= 0) return;
+        var rows = side.RowDefinitions;
+        var least = rows.Sum(row => row.MinHeight) + side.RowSpacing * (rows.Count - 1);
+        var height = Math.Max(scroll.ActualHeight, Math.Ceiling(least));
+        if (double.IsNaN(side.Height) || Math.Abs(side.Height - height) >= 1) side.Height = height;
+    }
+
+    private void OnSideSizeChanged(object sender, SizeChangedEventArgs e) => FitRows();
+
+    /// <summary>A side scrolled: its wires follow the cards.</summary>
+    private void OnSideViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (!_closed) Wires.Invalidate();
+    }
+
     private void ApplySizes()
     {
         static GridLength Star(double size) => new(size, GridUnitType.Star);
@@ -225,6 +293,7 @@ public sealed partial class MultiAgentTab : UserControl
         RightColumn.Width = Star(_sizes[2]);
         LeftSide.RowDefinitions[0].Height = Star(_sizes[3]);
         LeftSide.RowDefinitions[1].Height = Star(_sizes[4]);
+        LeftSide.RowDefinitions[2].Height = Star(_sizes[8]);
         RightSide.RowDefinitions[0].Height = Star(_sizes[5]);
         RightSide.RowDefinitions[1].Height = Star(_sizes[6]);
         RightSide.RowDefinitions[2].Height = Star(_sizes[7]);
@@ -296,16 +365,19 @@ public sealed partial class MultiAgentTab : UserControl
 
         // One wire per specialist, out of the manager's side and into the card's. They leave the manager in the
         // same order the cards are stacked, so no two wires cross.
-        Side([SeniorCard, JuniorCard], left: true);
+        Side([SeniorCard, JuniorCard, Junior2Card], left: true);
         Side([DesignerCard, TesterCard, DevOpsCard], left: false);
 
         void Side(WorkforceAgentCard[] cards, bool left)
         {
+            // A scrolled side: a wire to a card that is partly out of view meets it at the view's edge.
+            var view = Bounds(left ? LeftScroll : RightScroll);
             for (var i = 0; i < cards.Length; i++)
             {
                 var card = Bounds(cards[i]);
                 var from = new Vector2((float)(left ? manager.X : manager.Right), (float)(manager.Y + manager.Height * (i + 1) / (cards.Length + 1)));
-                var to = new Vector2((float)(left ? card.Right : card.X), (float)(card.Y + card.Height / 2));
+                var y = Math.Clamp(card.Y + card.Height / 2, view.Y + 12, Math.Max(view.Y + 12, view.Bottom - 12));
+                var to = new Vector2((float)(left ? card.Right : card.X), (float)y);
                 var agent = cards[i].Agent;
                 DrawWire(sender, session, agent.Role.Id, Curve(from, to), agent.IsWorking, agent.AccentColor, idle, glint, now);
             }
@@ -685,6 +757,13 @@ public sealed partial class MultiAgentTab : UserControl
     {
         if (sender is FrameworkElement { Tag: WorkforceQueuedMessage message }) ViewModel.RemoveQueued(message);
     }
+
+    private void OnRemoveTodoClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string id }) ViewModel.RemoveTodo(id);
+    }
+
+    private void OnClearTodosClick(object sender, RoutedEventArgs e) => ViewModel.ClearClosedTodos();
 
     private void OnCancelScheduledClick(object sender, RoutedEventArgs e)
     {

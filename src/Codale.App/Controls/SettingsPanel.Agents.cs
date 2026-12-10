@@ -160,11 +160,11 @@ public sealed partial class SettingsPanel
             ? "The manager plans and checks the work: a stronger model helps here."
             : "The model this agent thinks with.", modelBox));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
-        rows.Children.Add(AgentRow("Effort", "How long the model reasons before it acts. Set for each role, to suit its work.",
+        rows.Children.Add(AgentRow("Effort", WorkforceEffort.Explain(role),
             new TextBlock { Text = WorkforceEffort.Describe(role), VerticalAlignment = VerticalAlignment.Center }));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
 
-        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = "Global lessons the agent saved while working; it recalls them on later jobs in any project. What it learns about one project is kept in that workspace." };
+        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = (role.MemoryId != role.Id || role.Id == "junior" ? "The two juniors share one memory. " : "") + "Global lessons the agent saved while working; it recalls them on later jobs in any project. What it learns about one project is kept in that workspace." };
         var view = new Button { Content = "View" };
         var clear = new Button { Content = "Clear" };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
@@ -176,7 +176,7 @@ public sealed partial class SettingsPanel
         async Task CountAsync()
         {
             var count = 0;
-            try { count = await Task.Run(() => _workforce.Count(role.Id)); }
+            try { count = await Task.Run(() => _workforce.Count(role.MemoryId)); }
             catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
             memoryTitle.Text = count == 0 ? "Memory" : $"Memory · {count} {(count == 1 ? "lesson" : "lessons")}";
             view.IsEnabled = clear.IsEnabled = count > 0;
@@ -195,7 +195,7 @@ public sealed partial class SettingsPanel
                 DefaultButton = ContentDialogButton.Close,
             }, DialogTone.Danger, AppDialog.Glyphs.Clear);
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            try { await Task.Run(() => _workforce.Clear(role.Id)); }
+            try { await Task.Run(() => _workforce.Clear(role.MemoryId)); }
             catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
             WorkforceStore.NotifyChanged();
             await CountAsync();
@@ -226,7 +226,7 @@ public sealed partial class SettingsPanel
     private async Task ShowAgentMemoryAsync(WorkforceRole role)
     {
         IReadOnlyList<WorkforceMemoryNote> notes = [];
-        try { notes = await Task.Run(() => _workforce.List(role.Id)); }
+        try { notes = await Task.Run(() => _workforce.List(role.MemoryId)); }
         catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
 
         var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];

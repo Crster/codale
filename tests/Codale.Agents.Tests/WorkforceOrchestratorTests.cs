@@ -27,7 +27,8 @@ public sealed class WorkforceOrchestratorTests
     public async Task Manager_delegates_then_answers_once_the_reports_are_in()
     {
         var memory = new FakeMemory();
-        memory.Save("junior", "House style", "Use file-scoped namespaces.", @"C:\work\old-project", WorkforceMemoryScope.Global);
+        memory.Save("junior", "House style", "Use file-scoped namespaces when you build.", @"C:\work\old-project", WorkforceMemoryScope.Global);
+        memory.Save("junior", "Unrelated trivia", "Lunch is at noon.", @"C:\work\old-project", WorkforceMemoryScope.Global);
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
@@ -63,6 +64,8 @@ public sealed class WorkforceOrchestratorTests
         // Each agent recalls its own memory and adds to it; nobody else's notes reach it.
         Assert.Contains("House style", factory.Prompts("junior")[0]);
         Assert.DoesNotContain("House style", factory.Prompts("tester")[0]);
+        // Only notes that match the task reach a specialist.
+        Assert.DoesNotContain("Unrelated trivia", factory.Prompts("junior")[0]);
         // A lesson with no scope is the project's: it stays with this workspace, not the agent's global memory.
         Assert.Contains(memory.List("junior", @"C:\work\shop"), note => note is { Title: "Build command", Project: "shop", Scope: WorkforceMemoryScope.Project });
         Assert.DoesNotContain(memory.List("junior"), note => note.Title == "Build command");
@@ -71,6 +74,73 @@ public sealed class WorkforceOrchestratorTests
         Assert.All(factory.Sessions.Where(s => s.Role != "manager"), s => Assert.True(s.Disposed));
         Assert.False(factory.Sessions.Single(s => s.Role == "manager").Disposed);
         Assert.Contains(events.OfType<WorkforceAgentChanged>(), e => e is { AgentId: "manager", State: WorkforceAgentState.Idle });
+    }
+
+    [Fact]
+    public async Task Saved_and_restored_sessions_keep_manager_context_and_ignore_legacy_specialist_ids()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role == "manager" ? "Manager context retained." : "Specialist report.");
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        await team.SendAsync("Remember this decision");
+        var manager = Assert.Single(team.SavedSessions());
+        Assert.Equal("manager", manager.AgentId);
+
+        var restoredFactory = new ScriptedFactory((_, _) => "Follow-up answered.");
+        await using var restored = new WorkforceOrchestrator(restoredFactory, new FakeMemory(), @"C:\work\shop", [], Request);
+        restored.RestoreSessions([manager, new("junior", "legacy-specialist-session", manager.Key)]);
+        await restored.SendAsync("Continue with the decision");
+
+        Assert.Contains("Remember this decision", Assert.Single(restoredFactory.Prompts("manager")));
+        Assert.DoesNotContain(restoredFactory.Sessions, session => session.Role == "junior");
+        Assert.Equal("manager", Assert.Single(restored.SavedSessions()).AgentId);
+    }
+
+    [Fact]
+    public async Task Dispatch_during_idle_reset_waits_for_reset_and_starts_a_fresh_specialist_session()
+    {
+        var resetGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role == "manager"
+            ? prompt.Contains("First request") ? "<delegate to=\"junior\">First task</delegate>" : "Second manager reply"
+            : "Completed.") { ResetGate = resetGate.Task };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        await team.SendAsync("First request");
+        await team.WhenIdleAsync();
+        var oldSessions = factory.Sessions.Where(s => s.Role == "junior").ToArray();
+        Assert.Single(oldSessions);
+
+        var second = team.SendAsync("Second request");
+        await Until(() => factory.Prompts("manager").Count == 2);
+        await Task.Delay(40);
+        Assert.Single(factory.Sessions.Where(s => s.Role == "junior"));
+        resetGate.SetResult();
+        await second;
+        await team.WhenIdleAsync();
+
+        Assert.Equal(2, factory.Sessions.Count(s => s.Role == "junior"));
+        Assert.All(oldSessions, session => Assert.True(session.Disposed));
+        Assert.Contains("First task", factory.Prompts("junior")[0]);
+    }
+
+    [Fact]
+    public async Task Rejected_saved_resume_retries_with_a_fresh_session()
+    {
+        var factory = new ScriptedFactory((_, _) => "Done.");
+        await using var first = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        await first.SendAsync("Seed saved manager context");
+        var saved = Assert.Single(first.SavedSessions());
+
+        var attempts = 0;
+        var resumedFactory = new ScriptedFactory((role, _) => role == "manager" && Interlocked.Increment(ref attempts) == 1 ? null : "Recovered fresh.")
+        { RejectResumeOnce = true };
+        await using var resumed = new WorkforceOrchestrator(resumedFactory, new FakeMemory(), @"C:\work\shop", [], Request);
+        resumed.RestoreSessions([saved]);
+        await resumed.SendAsync("Continue after restart");
+
+        var sessions = resumedFactory.Sessions.Where(s => s.Role == "manager").ToArray();
+        Assert.Equal(2, sessions.Length);
+        Assert.Null(sessions[0].Request.ResumeSessionId);
+        Assert.Equal(saved.SessionId, sessions[1].Request.ResumeSessionId);
+        Assert.Contains("Continue after restart", Assert.Single(sessions[1].Prompts));
     }
 
     [Fact]
@@ -131,9 +201,9 @@ public sealed class WorkforceOrchestratorTests
         ApprovalBehavior[] Of(string role) => [.. factory.Sessions.Single(s => s.Role == role).Decisions.Select(d => d.Behavior)];
         // The tester drives the app and installs builds, but never gets a raw phone shell.
         Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Allow, ApprovalBehavior.Deny, ApprovalBehavior.Allow], Of("tester"));
-        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny], Of("junior"));
-        // The read-only senior looks, but runs no page scripts.
-        Assert.Equal([ApprovalBehavior.Deny, ApprovalBehavior.Allow], Of("senior"));
+        // The juniors and the senior have full access to the MCP tools, those that would ask in a chat included.
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Allow], Of("junior"));
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Allow], Of("senior"));
     }
 
     [Fact]
@@ -155,13 +225,14 @@ public sealed class WorkforceOrchestratorTests
 
         await team.SendAsync("Fix and commit");
 
+        // The junior runs nothing at all: a build is the tester's, the rest is DevOps work.
         var junior = factory.Sessions.Single(s => s.Role == "junior").Decisions;
-        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny, ApprovalBehavior.Deny, ApprovalBehavior.Deny], junior.Select(d => d.Behavior));
+        Assert.Equal([ApprovalBehavior.Deny, ApprovalBehavior.Deny, ApprovalBehavior.Deny, ApprovalBehavior.Deny], junior.Select(d => d.Behavior));
         Assert.Equal([ApprovalBehavior.Allow], factory.Sessions.Single(s => s.Role == "devops").Decisions.Select(d => d.Behavior));
     }
 
     [Fact]
-    public async Task The_senior_takes_spillover_coding_beside_a_busy_junior_and_may_edit_only_then()
+    public async Task The_senior_coding_task_waits_for_the_junior_instead_of_sharing_the_checkout_and_may_edit_only_then()
     {
         static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
         var junior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -177,29 +248,254 @@ public sealed class WorkforceOrchestratorTests
             Hold = (role, _) => role == "junior" ? junior.Task : Task.CompletedTask,
             Approvals = role => role == "senior" ? [("Edit", Input("""{"file_path":"C:\\work\\shop\\Footer.cs"}"""))] : [],
         };
+        var events = new ConcurrentQueue<WorkforceEvent>();
         await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
 
         var first = team.SendAsync("Build checkout");
         await Until(() => factory.Prompts("junior").Count == 1);
         var second = team.SendAsync("Fix the footer");
 
-        // The coding task does not wait for the junior: both senior tasks finish and report while the junior still works.
-        await Until(() => factory.Prompts("manager").Any(p => p.Contains("from=\"senior\"")));
-        Assert.False(first.IsCompleted);
+        // A coding task changes the shared checkout, so it waits for the junior like any other writer: it does not start beside it.
+        await Until(() => events.OfType<WorkforceQueued>().Any(e => e.AgentId == "senior"));
+        Assert.Empty(factory.Prompts("senior"));
+        junior.SetResult();
+        await first;
+        await second;
         var seniorPrompts = factory.Prompts("senior");
         Assert.StartsWith(WorkforceProtocol.OverflowHeader, seniorPrompts[0]);
         Assert.StartsWith("[Task from the Manager]", seniorPrompts[1]);
 
-        // Only the coding task may edit files, and it runs on low effort; planning switches back to high in the same session.
+        // Only the coding task may edit files; the senior thinks hard on both, so nothing is switched.
         var session = factory.Sessions.Single(s => s.Role == "senior");
         Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny], session.Decisions.Select(d => d.Behavior));
-        Assert.Equal("low", session.SpawnEffort);
-        Assert.Equal(["high"], session.EffortSwitches);
+        Assert.Equal("high", session.SpawnEffort);
+        Assert.Empty(session.EffortSwitches);
         Assert.Equal("low", factory.Sessions.Single(s => s.Role == "junior").SpawnEffort);
+    }
 
+    [Fact]
+    public async Task A_senior_task_that_only_reads_runs_beside_a_writer()
+    {
+        var junior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild checkout") => "<delegate to=\"junior\">Build checkout.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nReview") => "<delegate to=\"senior\">Review the plan.</delegate>",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        { Hold = (role, _) => role == "junior" ? junior.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var first = team.SendAsync("Build checkout");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        var second = team.SendAsync("Review");
+
+        // Its read-only limit is enforced by the approval policy, so it needs no turn at the checkout.
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("from=\"senior\"")));
+        Assert.False(first.IsCompleted);
         junior.SetResult();
         await first;
         await second;
+    }
+
+    [Fact]
+    public async Task A_busy_role_does_not_hold_the_checkout_for_writers_behind_it()
+    {
+        // Two senior tasks: the coding one waits for the junior, so the designer, given after it, must not wait behind it.
+        var junior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var senior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nStart") =>
+                "<delegate to=\"senior\">Research.</delegate><delegate to=\"senior\" writes=\"true\">Fix Footer.cs.</delegate><delegate to=\"designer\">Tidy the card.</delegate>",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        { Hold = (role, prompt) => role == "senior" && prompt.Contains("Research") ? senior.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var job = team.SendAsync("Start");
+
+        // The senior's second task waits for its first (one conversation), and does not reserve the checkout meanwhile.
+        await Until(() => factory.Prompts("designer").Count == 1);
+        Assert.Single(factory.Prompts("senior"));
+        senior.SetResult();
+        junior.SetResult();
+        await job;
+        Assert.Equal(2, factory.Prompts("senior").Count);
+    }
+
+    [Fact]
+    public async Task The_manager_stops_a_queued_task_which_is_removed_without_starting_and_reported_once()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild both") => "<delegate to=\"junior\">Build A.</delegate><delegate to=\"junior\">Build B.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nCancel B") => "<stop task=\"2\" to=\"junior\"/>Cancelled.",
+            "manager" => "Noted.",
+            _ => "Result: done.",
+        })
+        { Hold = (role, prompt) => role == "junior" && prompt.Contains("Build A") ? gate.Task : Task.CompletedTask };
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        _ = team.SendAsync("Build both");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        await Until(() => events.OfType<WorkforceQueued>().Any(e => e.TaskId == 2));
+        _ = team.SendAsync("Cancel B");
+
+        // Its outcome comes back alone, while task 1 still runs.
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("<report task=\"2\"") && p.Contains("Stopped by the manager before it started")));
+        Assert.Single(factory.Prompts("junior"));
+
+        gate.SetResult();
+        await team.WhenIdleAsync();
+        Assert.Single(factory.Prompts("junior"));
+        Assert.Single(factory.Prompts("manager"), p => p.Contains("<report task=\"2\""));
+        Assert.Single(factory.Prompts("manager"), p => p.Contains("<report task=\"1\""));
+    }
+
+    [Fact]
+    public async Task The_manager_stops_a_running_task_without_stopping_its_siblings()
+    {
+        var never = new TaskCompletionSource();
+        var senior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nStart") => "<delegate to=\"junior\">Build A.</delegate><delegate to=\"senior\">Research B.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nStop junior") => "<stop task=\"1\" to=\"junior\"/>Stopping it.",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        { Hold = (role, _) => role == "junior" ? never.Task : role == "senior" ? senior.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        _ = team.SendAsync("Start");
+        await Until(() => factory.Prompts("junior").Count == 1 && factory.Prompts("senior").Count == 1);
+        _ = team.SendAsync("Stop junior");
+
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("<report task=\"1\"") && p.Contains("Stopped by the manager while it was working")));
+        // The junior's process was torn down; the senior still works and has not reported.
+        Assert.True(factory.Sessions.Single(s => s.Role == "junior").Disposed);
+        Assert.True(team.IsBusy);
+        Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("from=\"senior\""));
+
+        senior.SetResult();
+        await team.WhenIdleAsync();
+        Assert.Single(factory.Prompts("manager"), p => p.Contains("from=\"senior\""));
+        Assert.Single(factory.Prompts("manager"), p => p.Contains("<report task=\"1\""));
+    }
+
+    [Fact]
+    public async Task A_stop_or_steer_that_names_a_missing_task_or_the_wrong_agent_changes_nothing()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild") => "<delegate to=\"junior\">Build A.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nMess up") =>
+                "<stop task=\"9\" to=\"junior\"/><stop task=\"1\" to=\"tester\"/><stop task=\"1\"/><steer task=\"9\" to=\"junior\">Hello.</steer>",
+            "manager" => "Noted.",
+            _ => "Result: done.",
+        })
+        { Hold = (role, _) => role == "junior" ? gate.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        _ = team.SendAsync("Build");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        _ = team.SendAsync("Mess up");
+
+        string Notes() => string.Join('\n', factory.Prompts("manager").Skip(2));
+        await Until(() => Notes().Contains("say which agent owns task 1") && Notes().Contains("task 1 belongs to junior, not tester") && Notes().Contains("task 9 was not in the status"));
+        var notes = Notes();
+        Assert.Contains("task 9 was not in the status you were shown", notes);
+        Assert.Contains("task 1 belongs to junior, not tester", notes);
+        Assert.Contains("say which agent owns task 1", notes);
+        // The junior was never touched.
+        Assert.False(factory.Sessions.Single(s => s.Role == "junior").Disposed);
+        Assert.Empty(factory.Sessions.Single(s => s.Role == "junior").Steers);
+
+        gate.SetResult();
+        await team.WhenIdleAsync();
+        Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("Stopped by the manager"));
+    }
+
+    [Theory]
+    [InlineData(SteerOutcome.Delivered, "was delivered to junior")]
+    [InlineData(SteerOutcome.Rejected, "was NOT delivered")]
+    [InlineData(SteerOutcome.Unsupported, "cannot take a message while it works")]
+    [InlineData(SteerOutcome.Ambiguous, "It will NOT be sent again")]
+    public async Task A_steer_reaches_only_the_running_task_once_and_the_manager_is_told_the_outcome(SteerOutcome outcome, string expected)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nBuild") => "<delegate to=\"junior\">Build A.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nUse tabs") => "<steer task=\"1\" to=\"junior\">Use tabs.</steer>",
+            "manager" => "Noted.",
+            _ => "Result: done.",
+        })
+        { Hold = (role, _) => role == "junior" ? gate.Task : Task.CompletedTask, SteerResult = outcome };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        _ = team.SendAsync("Build");
+        await Until(() => factory.Prompts("junior").Count == 1);
+        _ = team.SendAsync("Use tabs");
+
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains(expected)));
+        var junior = factory.Sessions.Single(s => s.Role == "junior");
+        // Sent once to the junior's own session, with the turn id it had, and never again whatever the answer.
+        var steer = Assert.Single(junior.Steers);
+        Assert.Contains("Use tabs.", steer.Text);
+        Assert.Equal("turn-1", steer.Expected);
+        Assert.Single(factory.Prompts("manager"), p => p.Contains("Steer for task 1"));
+
+        gate.SetResult();
+        await team.WhenIdleAsync();
+        Assert.Single(junior.Steers);
+    }
+
+    [Fact]
+    public async Task An_early_report_comes_back_alone_and_the_rest_of_the_batch_reports_once()
+    {
+        var junior = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") =>
+                "<delegate to=\"senior\" early=\"true\">Research A.</delegate><delegate to=\"junior\">Build B.</delegate><delegate to=\"tester\">Test C.</delegate>",
+            "manager" => "Noted.",
+            _ => "Result: " + role + " finished.",
+        })
+        { Hold = (role, _) => role == "junior" ? junior.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var job = team.SendAsync("Start");
+        await Until(() => factory.Prompts("manager").Any(p => p.Contains("from=\"senior\"")));
+        Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("from=\"junior\""));
+
+        junior.SetResult();
+        await job;
+        var reports = factory.Prompts("manager").Where(p => p.Contains("[Reports from your team]")).ToArray();
+        Assert.Equal(2, reports.Length);
+        Assert.Single(reports, p => p.Contains("from=\"senior\""));
+        Assert.Single(reports, p => p.Contains("from=\"junior\"") && p.Contains("from=\"tester\"") && !p.Contains("from=\"senior\""));
+    }
+
+    [Fact]
+    public void Stop_steer_and_early_are_read_from_the_managers_reply_and_removed_from_what_the_human_sees()
+    {
+        var reply = WorkforceProtocol.Parse(
+            "Done. <stop task=\"7\" to=\"Junior\"/> <stop task=\"#8\"/> <stop task=\"x\"/> <steer task=\"3\" to=\"tester\">Run it again.</steer> " +
+            "<delegate to=\"senior\" early=\"true\">Look.</delegate>");
+
+        Assert.Equal([new WorkforceStop(7, "junior"), new WorkforceStop(8, null)], reply.Stops);
+        Assert.Equal([new WorkforceSteer(3, "tester", "Run it again.")], reply.Steers);
+        Assert.True(reply.Delegations.Single().Early);
+        Assert.Equal("Done.", reply.Text.Trim());
     }
 
     [Fact]
@@ -407,6 +703,145 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task Editors_work_side_by_side_and_the_tester_waits_for_the_wave_and_never_edits()
+    {
+        static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") =>
+                "<delegate to=\"junior\">Edit A.cs.</delegate><delegate to=\"junior2\">Edit B.cs.</delegate><delegate to=\"designer\">Restyle C.xaml.</delegate><delegate to=\"tester\">Build and test.</delegate>",
+            "manager" => "Done.",
+            _ => "Result: done.",
+        })
+        {
+            Hold = (role, _) => role is "junior" or "junior2" or "designer" ? gate.Task : Task.CompletedTask,
+            Approvals = role => role switch
+            {
+                "tester" => [("Bash", Input("""{"command":"dotnet test"}""")), ("Edit", Input("""{"file_path":"C:\\work\\shop\\A.cs"}"""))],
+                "junior2" => [("Edit", Input("""{"file_path":"C:\\work\\shop\\B.cs"}""")), ("Bash", Input("""{"command":"dotnet build"}""")),
+                    ("Bash", Input("""{"command":"git status"}"""))],
+                "manager" => [("Read", Input("""{"file_path":"C:\\work\\shop\\A.cs"}"""))],
+                _ => [],
+            },
+        };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        var sent = team.SendAsync("Three changes");
+
+        // All three editors hold their task at the same moment; the tester has not started.
+        await Until(() => factory.Prompts("junior").Count == 1 && factory.Prompts("junior2").Count == 1 && factory.Prompts("designer").Count == 1);
+        Assert.Empty(factory.Prompts("tester"));
+        gate.SetResult();
+        await sent;
+
+        Assert.Single(factory.Prompts("tester"));
+        ApprovalBehavior[] Of(string role) => [.. factory.Sessions.First(s => s.Role == role).Decisions.Select(d => d.Behavior)];
+        // The tester runs and never edits; a junior edits, runs no build, and may still run a read-only command; the manager has no tools.
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny], Of("tester"));
+        Assert.Equal([ApprovalBehavior.Allow, ApprovalBehavior.Deny, ApprovalBehavior.Allow], Of("junior2"));
+        Assert.All(Of("manager"), behavior => Assert.Equal(ApprovalBehavior.Deny, behavior));
+        // Both juniors read and add to one memory.
+        Assert.Equal("junior", WorkforceRole.Find("junior2")!.MemoryId);
+    }
+
+    [Fact]
+    public async Task Todos_are_tracked_and_an_agent_keeps_its_conversation_until_its_todo_is_closed()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nFix login") =>
+                "On it.<todo id=\"Login-Bug\">Fix the login redirect</todo><todo>Write the docs</todo><delegate to=\"junior\" todo=\"login-bug\">Fix it.</delegate>",
+            "manager" when prompt.Contains("from=\"junior\"") && !prompt.Contains("from=\"tester\"") && prompt.Contains("task=\"1\"") =>
+                "<delegate to=\"tester\" todo=\"login-bug\">Test it.</delegate>",
+            "manager" when prompt.Contains("from=\"tester\"") => "<delegate to=\"junior\" todo=\"login-bug\">Fix what the tester found.</delegate>",
+            "manager" when prompt.Contains("task=\"3\"") => "Fixed.<todo id=\"login-bug\" status=\"done\"/><todo id=\"t1\" status=\"blocked\">Needs the outline from the human</todo>",
+            "manager" => "Noted.",
+            _ => "Result: done.",
+        });
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Fix login");
+
+        // The human never sees the blocks, and the list ends with one done and one waiting for them.
+        Assert.Equal(["On it.", "Fixed."], events.OfType<WorkforceManagerSaid>().Select(e => e.Text));
+        Assert.Equal(
+            [("login-bug", "Fix the login redirect", WorkforceTodoState.Done, ""), ("t1", "Write the docs", WorkforceTodoState.Blocked, "Needs the outline from the human")],
+            team.Todos.Select(t => (t.Id, t.Title, t.State, t.Note)));
+        // While the junior worked the todo said so.
+        Assert.Contains(events.OfType<WorkforceTodosChanged>(), e => e.Todos.Any(t => t is { Id: "login-bug", State: WorkforceTodoState.Doing } &&
+            t.Work.Any(w => w is { AgentId: "junior", Running: true })));
+        // The manager is shown the open todos with its status.
+        Assert.Contains("- login-bug [doing] Fix the login redirect", factory.Prompts("manager")[1]);
+        Assert.Contains("- t1 [pending] Write the docs: NOBODY IS WORKING ON IT", factory.Prompts("manager")[1]);
+        // The fix after testing went to the same junior conversation: one session took both briefs.
+        var junior = Assert.Single(factory.Sessions, s => s.Role == "junior");
+        Assert.Equal(2, junior.Prompts.Count);
+        Assert.True(junior.Disposed);
+    }
+
+    [Fact]
+    public async Task The_manager_is_asked_once_about_todos_nobody_is_working_on()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "Noted.<todo id=\"a\">Do A</todo>",
+            "manager" when prompt.Contains("neither done nor blocked: a") => "Still thinking.",
+            _ => "ok",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Do A");
+
+        // Asked once, not in a loop; the human can take the item off, and the manager is told with the next message.
+        Assert.Equal(2, factory.Prompts("manager").Count);
+        Assert.True(team.RemoveTodo("a"));
+        Assert.Empty(team.Todos);
+        await team.SendAsync("Next");
+        Assert.Contains("The human removed todo a", factory.Prompts("manager")[2]);
+    }
+
+    [Fact]
+    public async Task An_idle_specialist_is_closed_after_three_minutes_and_keeps_its_context_only_while_its_todo_is_open()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 10, 9, 0, 0, TimeSpan.Zero));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nStart") =>
+                "<todo id=\"a\">A</todo><delegate to=\"junior\" todo=\"a\" early=\"true\">Edit A.</delegate><delegate to=\"senior\">Research for a long time.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nAgain") => "<delegate to=\"junior\" todo=\"a\">Edit A again.</delegate>",
+            "manager" => "Waiting.",
+            _ => "Result: done.",
+        })
+        { Hold = (role, _) => role == "senior" ? gate.Task : Task.CompletedTask };
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request, time: clock);
+
+        _ = team.SendAsync("Start");
+        await Until(() => factory.Prompts("manager").Count == 2);
+        var first = Assert.Single(factory.Sessions, s => s.Role == "junior");
+
+        // Not yet: it only just finished.
+        clock.Now += TimeSpan.FromMinutes(1);
+        team.CloseIdleAgents();
+        await Task.Delay(30);
+        Assert.False(first.Disposed);
+
+        // Three idle minutes: the process ends, but todo "a" is open, so the conversation is resumed for the follow-up.
+        clock.Now += WorkforceOrchestrator.IdleClose;
+        team.CloseIdleAgents();
+        await Until(() => first.Disposed);
+        _ = team.SendAsync("Again");
+        await Until(() => factory.Sessions.Count(s => s.Role == "junior") == 2);
+        Assert.NotNull(factory.Sessions.Single(s => s.Role == "junior" && !ReferenceEquals(s, first)).Request.ResumeSessionId);
+
+        gate.SetResult();
+        await team.WhenIdleAsync();
+    }
+
+    [Fact]
     public async Task Stop_drops_running_and_queued_work_and_the_next_message_still_gets_through()
     {
         var never = new TaskCompletionSource();
@@ -610,10 +1045,16 @@ public sealed class WorkforceOrchestratorTests
     private sealed class ScriptedFactory(Func<string, string, string?> reply) : IAgentSessionFactory
     {
         public ConcurrentBag<ScriptedSession> Sessions { get; } = [];
+        public Task? ResetGate { get; init; }
+        public bool RejectResumeOnce { get; init; }
+        private int _resumeRejected;
         public Func<string, (string Tool, JsonElement Input)[]> Approvals { get; init; } = _ => [];
 
         /// <summary>Holds a turn until the task it returns completes: (role, prompt).</summary>
         public Func<string, string, Task>? Hold { get; init; }
+
+        /// <summary>What every session answers to a steer.</summary>
+        public SteerOutcome SteerResult { get; init; } = SteerOutcome.Delivered;
 
         public IReadOnlyList<string> Prompts(string role) => Sessions.Where(s => s.Role == role).SelectMany(s => { lock (s.Prompts) return s.Prompts.ToArray(); }).ToArray();
 
@@ -623,7 +1064,9 @@ public sealed class WorkforceOrchestratorTests
             var instructions = request.SystemPromptAppend ?? "";
             var role = WorkforceRole.All.First(r => instructions.StartsWith(r.Instructions, StringComparison.Ordinal)).Id;
             Assert.Equal("manual", request.PermissionMode);
-            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold, SpawnEffort = request.Effort, Request = request };
+            var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold, ResetGate = ResetGate,
+                RejectResume = request.ResumeSessionId is not null && RejectResumeOnce && Interlocked.Exchange(ref _resumeRejected, 1) == 0,
+                SpawnEffort = request.Effort, Request = request, SteerResult = SteerResult };
             Sessions.Add(session);
             return session;
         }
@@ -638,9 +1081,15 @@ public sealed class WorkforceOrchestratorTests
         public bool Disposed { get; private set; }
         public string? SessionId => "session-" + role;
         public ChannelReader<AgentEvent> Events => _events.Reader;
-        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public async Task StartAsync(CancellationToken ct = default)
+        {
+            if (ResetGate is not null && Request.ResumeSessionId is null && role != "manager") await ResetGate.WaitAsync(ct);
+        }
 
         public Func<string, string, Task>? Hold { get; init; }
+        public Task? ResetGate { get; init; }
+        private bool _rejectResume;
+        public bool RejectResume { get => _rejectResume; init => _rejectResume = value; }
 
         /// <summary>The effort the session was started with, then each one it was switched to.</summary>
         public string? SpawnEffort { get; init; }
@@ -650,6 +1099,12 @@ public sealed class WorkforceOrchestratorTests
         public Task SendAsync(UserTurn turn, CancellationToken ct = default)
         {
             lock (Prompts) Prompts.Add(turn.Text);
+            if (_rejectResume)
+            {
+                _rejectResume = false;
+                _events.Writer.TryWrite(new TurnCompleted { Subtype = "error", Errors = ["saved session not found"] });
+                return Task.CompletedTask;
+            }
             if (Hold is { } hold)
                 _ = Task.Run(async () => { await hold(role, turn.Text); Answer(turn.Text); });
             else
@@ -670,6 +1125,16 @@ public sealed class WorkforceOrchestratorTests
             {
                 _events.Writer.TryWrite(new TurnCompleted { Subtype = "error", Errors = ["connection refused"] });
             }
+        }
+
+        public SteerOutcome SteerResult { get; init; } = SteerOutcome.Delivered;
+        public List<(string Text, string? Expected)> Steers { get; } = [];
+        public string? CurrentTurnId => "turn-" + Prompts.Count;
+
+        public Task<SteerOutcome> SteerAsync(UserTurn turn, string? expectedTurnId, CancellationToken ct = default)
+        {
+            lock (Steers) Steers.Add((turn.Text, expectedTurnId));
+            return Task.FromResult(SteerResult);
         }
 
         public Task InterruptAsync(CancellationToken ct = default) => Task.CompletedTask;

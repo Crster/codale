@@ -2,6 +2,22 @@ using System.Threading.Channels;
 
 namespace Codale.Core.Agents;
 
+/// <summary>What became of a message added to a running turn.</summary>
+public enum SteerOutcome
+{
+    /// <summary>The provider took it into the running turn.</summary>
+    Delivered,
+
+    /// <summary>The provider refused it (no such turn, not the running one): nothing was added, so it is safe to say so.</summary>
+    Rejected,
+
+    /// <summary>This provider cannot take a message mid-turn.</summary>
+    Unsupported,
+
+    /// <summary>The request was sent but no answer is known (the pipe broke, it timed out): it may or may not have arrived, so it must not be sent again.</summary>
+    Ambiguous,
+}
+
 public enum ApprovalBehavior
 {
     Allow,
@@ -110,6 +126,17 @@ public interface IAgentSession : IAsyncDisposable
 
     /// <summary>Stop the current turn without ending the session.</summary>
     Task InterruptAsync(CancellationToken ct = default);
+
+    /// <summary>The provider's id for the turn running now, when it has one and the turn has started; null otherwise.</summary>
+    string? CurrentTurnId => null;
+
+    /// <summary>
+    /// Adds a message to the turn running now. <paramref name="expectedTurnId"/> (from <see cref="CurrentTurnId"/>) lets a
+    /// provider refuse the message if that turn is no longer the running one. Never throws for the outcomes in
+    /// <see cref="SteerOutcome"/>; a provider with no mid-turn message answers <see cref="SteerOutcome.Unsupported"/>.
+    /// </summary>
+    Task<SteerOutcome> SteerAsync(UserTurn turn, string? expectedTurnId, CancellationToken ct = default) =>
+        Task.FromResult(SteerOutcome.Unsupported);
 
     /// <summary>
     /// Switch the live session's permission mode (e.g. "plan") when the CLI supports

@@ -152,6 +152,28 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
         await WriteLineAsync(BuildUserMessageFrame(turn.ProviderText, payloads), ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The Claude CLI folds a user message written while a turn runs into that turn (one result closes both), which is how
+    /// the chat steers. It gives no turn id to guard with, so the caller checks the running task itself; a broken pipe leaves
+    /// the outcome unknown and the message is not sent again.
+    /// </summary>
+    public async Task<SteerOutcome> SteerAsync(UserTurn turn, string? expectedTurnId, CancellationToken ct = default)
+    {
+        try
+        {
+            await SendAsync(turn, ct).ConfigureAwait(false);
+            return SteerOutcome.Delivered;
+        }
+        catch (InvalidOperationException)
+        {
+            return SteerOutcome.Rejected;
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            return SteerOutcome.Ambiguous;
+        }
+    }
+
     public Task InterruptAsync(CancellationToken ct = default) =>
         SendControlRequestAsync("interrupt", _ => { }, ct);
 

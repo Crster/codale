@@ -44,7 +44,45 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// role change files for this turn only. <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
     /// </summary>
     public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false,
-        string? effortOverride = null)
+        string? effortOverride = null, int taskId = 0)
+    {
+        Volatile.Write(ref _activeTask, taskId);
+        try
+        {
+            return await RunTurnAsync(prompt, ct, attachments, mayWrite, effortOverride);
+        }
+        finally
+        {
+            Volatile.Write(ref _activeTask, 0);
+        }
+    }
+
+    /// <summary>The team's task this agent is working on now (0 when none): a steer is only taken for it.</summary>
+    private int _activeTask;
+
+    /// <summary>
+    /// Adds a message to the turn this agent is running for <paramref name="taskId"/>. Refused when that task is not the one
+    /// running (it ended, or another began), so a stale request never reaches another assignment. The expected turn id is read
+    /// from the session now and handed to the provider, which checks it again.
+    /// </summary>
+    public async Task<SteerOutcome> SteerAsync(int taskId, string text, CancellationToken ct = default)
+    {
+        if (taskId == 0 || Volatile.Read(ref _activeTask) != taskId || _session is not { } session) return SteerOutcome.Rejected;
+        var turnId = session.CurrentTurnId;
+        // Codex answers only for the turn id it is running; one that has not started yet cannot be steered.
+        if (turnId is null && SessionNeedsTurnId(session)) return SteerOutcome.Rejected;
+        var outcome = await session.SteerAsync(new UserTurn(text), turnId, ct);
+        // The task may have ended while the request was in flight: a delivery to a finished turn is not a delivery.
+        return outcome == SteerOutcome.Delivered && Volatile.Read(ref _activeTask) != taskId ? SteerOutcome.Ambiguous : outcome;
+    }
+
+    /// <summary>A provider that reports turn ids at all must give one: its steer is refused without it.</summary>
+    private bool SessionNeedsTurnId(IAgentSession session) => _sessionCli == "codex";
+
+    private string? _sessionCli;
+
+    private async Task<WorkforceTurn> RunTurnAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments, bool mayWrite,
+        string? effortOverride)
     {
         _mayWrite = mayWrite && !Role.IsManager;
         var effort = effortOverride ?? Role.EffortFor(_mayWrite);
@@ -73,6 +111,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     resumed = _resumeId is not null;
                     Activity?.Invoke("Starting " + (request.CliId == "codex" ? "Codex" : "Claude"));
                     _sessionModel = request.Model;
+                    _sessionCli = request.CliId;
                     _sessionEffort = effort;
                     _session = factory.Create(request with
                     {
@@ -97,8 +136,8 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 if (turn.Failed && turn.Text.Length == 0 && resumed && attempt == 0)
                 {
                     // The saved conversation could not be continued: start a new one.
-                    _resumeId = null;
-                    await ReleaseAsync();
+                    // Reset, not release: a release would keep the id the CLI just rejected.
+                    await ResetAsync();
                     continue;
                 }
                 if (turn.Failed) await ReleaseAsync();
@@ -111,8 +150,8 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
             }
             catch (Exception e)
             {
+                if (resumed && attempt == 0) { await ResetAsync(); continue; }
                 await ReleaseAsync();
-                if (resumed && attempt == 0) { _resumeId = null; continue; }
                 return new("", true, e.Message);
             }
         }
@@ -224,6 +263,8 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     private ApprovalDecision Decide(ApprovalRequested approval)
     {
         var name = approval.ToolName;
+        // Full MCP access: Codale's servers and the CLI's own, the tools that would ask in a chat included.
+        if (Role.FullMcp && name.StartsWith("mcp__", StringComparison.Ordinal)) return ApprovalDecision.Allow();
         if (DecideAskTool(name) is { } asked) return asked;
         if (name is "AskUserQuestion")
             return ApprovalDecision.Deny(Role.IsManager
@@ -231,23 +272,39 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 : "You cannot ask questions mid-task. State your assumption, or report what you need to the Manager.");
         if (name is "ExitPlanMode" or "EnterPlanMode" or "Agent" or "Task")
             return ApprovalDecision.Deny("Not available here. " + (Role.IsManager ? "Delegate with a <delegate> block." : "Do the task yourself and report back."));
+        if (!Role.UsesTools)
+            return ApprovalDecision.Deny("Not run: you have no tools. You route work: send a junior to look and report back (a <delegate> block), " +
+                "or answer from your memory and the team's reports.");
 
         var command = approval.Input.ValueKind == JsonValueKind.Object && approval.Input.TryGetProperty("command", out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
         // Source control, packages, databases, deployment and other risky work belong to DevOps alone.
         if (Role.Id != WorkforceRole.DevOpsId && !Role.IsManager && WorkforceDevOpsWork.IsDevOpsCommand(command))
             return ApprovalDecision.Deny(WorkforceDevOpsWork.Refusal);
-        var readOnly = Role.ReadOnly && !_mayWrite;
-        var plan = ApprovalPolicy.Decide(readOnly ? ApprovalPolicy.AskMode : ApprovalPolicy.AutomaticMode, name, command, approval.Input, _cwd, _roots);
+        // What the role may do this turn: edit files, and run commands that change things. Reading is open to every specialist.
+        var edits = Role.Writes || _mayWrite;
+        var runs = Role.Runs || _mayWrite;
+        var shell = name is "Bash" or "PowerShell";
+        var edit = name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit";
+        // Each kind of tool is judged by its own permission: an editor's shell is read-only, the tester's edits are refused.
+        var allowed = shell ? runs : edit ? edits : edits || runs;
+        var plan = ApprovalPolicy.Decide(allowed ? ApprovalPolicy.AutomaticMode : ApprovalPolicy.AskMode, name, command, approval.Input, _cwd, _roots);
         return plan.Verdict switch
         {
             ApprovalVerdict.Allow => ApprovalDecision.Allow(),
-            // Research tools from the user's own MCP servers are fine for a read-only specialist; the manager only routes.
-            ApprovalVerdict.Ask when readOnly && !Role.IsManager && name.StartsWith("mcp__", StringComparison.Ordinal) => ApprovalDecision.Allow(),
-            ApprovalVerdict.Ask when readOnly => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
+            // Research tools from the user's own MCP servers are fine for a read-only specialist.
+            ApprovalVerdict.Ask when !allowed && name.StartsWith("mcp__", StringComparison.Ordinal) => ApprovalDecision.Allow(),
+            _ when !allowed && shell && edits => ApprovalDecision.Deny(
+                "Not run: your role edits files but does not run builds, tests, scripts or programs (read-only commands are fine). " +
+                "Do not try another way. Finish your edits, check them by reading, and list under Open what must be built or run: the Tester does it."),
+            _ when !allowed && edit && runs => ApprovalDecision.Deny(
+                "Not done: the Tester does not change files. Do not work around it from the shell. Report the failure with the command, " +
+                "its output and the file and line, so the Manager hands the fix to a developer."),
+            ApprovalVerdict.Ask when !allowed => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
             ApprovalVerdict.Ask => ApprovalDecision.Deny(
                 "Not run: this reaches outside the project or could lose data, and the team works without human approval. " +
                 "Find a safer way inside the project, or explain in your report why it is needed so the human can run it."),
+            _ when !allowed => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
             _ => ApprovalDecision.Deny(plan.Reason.Length > 0 ? plan.Reason : "Not allowed for your role."),
         };
     }
@@ -297,6 +354,12 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         _resumeId = saved.SessionId;
         _sessionKey = saved.Key;
     }
+
+    /// <summary>The CLI process is running.</summary>
+    public bool IsLive => _session is not null;
+
+    /// <summary>There is a conversation the next turn would continue.</summary>
+    public bool HasConversation => _session is not null || _resumeId is not null;
 
     /// <summary>Ends the CLI process; the conversation is resumed on the next turn.</summary>
     public async Task ReleaseAsync()

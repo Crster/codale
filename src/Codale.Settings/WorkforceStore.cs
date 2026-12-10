@@ -19,7 +19,7 @@ namespace Codale.Settings;
 /// (every line said, stored one record per line, and the CLI conversation each agent continues).</item>
 /// </list>
 /// </summary>
-public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedule
+public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedule, IWorkforceTodos
 {
     private const int MaxText = 2000;
     private const int MaxNotesPerAgent = 200;
@@ -299,19 +299,46 @@ public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedul
         });
     }
 
-    /// <summary>The CLI conversation each agent continues in this project.</summary>
+    /// <summary>
+    /// The CLI conversation the team continues in this project: only the manager's. Specialists start fresh every job,
+    /// so a conversation saved for one by an earlier version is never handed back.
+    /// </summary>
     public IReadOnlyList<WorkforceSavedSession> LoadCliSessions(string projectPath) =>
-        UseWorkspace(projectPath, db => db.Record<WorkforceSavedSession>().Find().Select(row => row.Value).ToArray());
+        UseWorkspace(projectPath, db => db.Record<WorkforceSavedSession>().Find().Select(row => row.Value)
+            .Where(s => s.AgentId == WorkforceRole.ManagerId).ToArray());
 
+    /// <summary>Saves the manager's conversation and drops any specialist's that an earlier version kept.</summary>
     public void SaveCliSessions(string projectPath, IReadOnlyCollection<WorkforceSavedSession> sessions)
     {
-        if (sessions.Count == 0) return;
+        var manager = sessions.Where(s => s.AgentId == WorkforceRole.ManagerId).ToArray();
         UseWorkspace(projectPath, db =>
         {
-            db.Record<WorkforceSavedSession>().PutMany(sessions.Select(s => KeyValuePair.Create(s.AgentId, s)));
+            var records = db.Record<WorkforceSavedSession>();
+            var stale = records.Keys().Where(key => key != WorkforceRole.ManagerId).ToArray();
+            if (manager.Length == 0 && stale.Length == 0) return true;
+            db.WriteBatch(batch => { foreach (var key in stale) batch.Delete<WorkforceSavedSession>(key); });
+            if (manager.Length > 0) records.PutMany(manager.Select(s => KeyValuePair.Create(s.AgentId, s)));
             return true;
         });
     }
+
+    #region Todos
+
+    /// <summary>The manager's checklist for the project, oldest first: kept in its workspace database so it outlives the tab and Codale.</summary>
+    public IReadOnlyList<WorkforceTodo> LoadTodos(string projectPath) =>
+        UseWorkspace(projectPath, db => db.Record<WorkforceTodo>().Find().Select(row => row.Value).OrderBy(todo => todo.CreatedAt).ToArray());
+
+    public void SaveTodos(string projectPath, IReadOnlyList<WorkforceTodo> todos) =>
+        UseWorkspace(projectPath, db =>
+        {
+            var records = db.Record<WorkforceTodo>();
+            var stale = records.Keys().Except(todos.Select(todo => todo.Id)).ToArray();
+            if (stale.Length > 0) db.WriteBatch(batch => { foreach (var key in stale) batch.Delete<WorkforceTodo>(key); });
+            if (todos.Count > 0) records.PutMany(todos.Select(todo => KeyValuePair.Create(todo.Id, todo)));
+            return true;
+        });
+
+    #endregion
 
     /// <summary>Forgets the team's session in the project: every line and every CLI conversation. Memory is kept.</summary>
     public void DeleteSession(string projectPath)
