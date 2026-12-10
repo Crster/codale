@@ -33,7 +33,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "On it.\n<delegate to=\"senior\">Plan it.</delegate><delegate to=\"junior\">Build it.</delegate><delegate to=\"tester\">Test it.</delegate><delegate to=\"nobody\">?</delegate>",
+                "On it.\n<delegate to=\"senior\" explored=\"true\">Plan it.</delegate><delegate to=\"junior\">Build it.</delegate><delegate to=\"tester\">Test it.</delegate><delegate to=\"nobody\">?</delegate>",
             "manager" => "All done and tested.",
             "junior" => "Result: built.\n<memory title=\"Build command\">dotnet build works here.</memory>",
             _ => "Result: " + role + " finished.",
@@ -66,9 +66,9 @@ public sealed class WorkforceOrchestratorTests
         Assert.DoesNotContain("House style", factory.Prompts("tester")[0]);
         // Only notes that match the task reach a specialist.
         Assert.DoesNotContain("Unrelated trivia", factory.Prompts("junior")[0]);
-        // A lesson with no scope is the project's: it stays with this workspace, not the agent's global memory.
-        Assert.Contains(memory.List("junior", @"C:\work\shop"), note => note is { Title: "Build command", Project: "shop", Scope: WorkforceMemoryScope.Project });
-        Assert.DoesNotContain(memory.List("junior"), note => note.Title == "Build command");
+        // A specialist's memory is general knowledge: its lesson goes to its global memory, never this workspace's.
+        Assert.Contains(memory.List("junior"), note => note is { Title: "Build command", Scope: WorkforceMemoryScope.Global });
+        Assert.DoesNotContain(memory.List("junior", @"C:\work\shop"), note => note.Title == "Build command");
 
         // Specialists end with the job; the manager stays on for the human.
         Assert.All(factory.Sessions.Where(s => s.Role != "manager"), s => Assert.True(s.Disposed));
@@ -160,7 +160,7 @@ public sealed class WorkforceOrchestratorTests
     {
         static JsonElement Input(string json) => JsonDocument.Parse(json).RootElement;
         var factory = new ScriptedFactory((role, prompt) => role == "manager" && prompt.Contains("[Message from the human]")
-            ? "<delegate to=\"senior\">Review.</delegate><delegate to=\"junior\">Fix.</delegate>" : "ok")
+            ? "<delegate to=\"senior\" explored=\"true\">Review.</delegate><delegate to=\"junior\">Fix.</delegate>" : "ok")
         {
             Approvals = role => role switch
             {
@@ -383,14 +383,15 @@ public sealed class WorkforceOrchestratorTests
     [Theory]
     [InlineData("senior")]
     [InlineData("designer")]
-    public async Task A_guide_only_role_is_refused_project_edits_without_asking_the_manager(string guide)
+    public async Task A_heavy_role_may_implement_once_the_manager_clears_it(string heavy)
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
-            "manager" when prompt.Contains("[Message from the human]") => $"<delegate to=\"{guide}\">Redesign the footer.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => $"<delegate to=\"{heavy}\" explored=\"true\">Redesign the footer.</delegate>",
+            "manager" when prompt.Contains("[Clearance request") => ApproveRequest(prompt),
             "manager" => "Noted.",
-            _ when role == guide && prompt.Contains("[Clearance from the Manager]") => "Guide: Footer.cs ...",
-            _ when role == guide => "<clearance files=\"C:\\work\\shop\\Footer.cs\" risk=\"low\">Edit the footer.</clearance>",
+            _ when role == heavy && prompt.Contains("[Clearance from the Manager]") => "Result: footer edited.",
+            _ when role == heavy => "<clearance files=\"C:\\work\\shop\\Footer.cs\" risk=\"low\">Edit the footer.</clearance>",
             _ => "Done.",
         });
         var events = new ConcurrentQueue<WorkforceEvent>();
@@ -399,12 +400,11 @@ public sealed class WorkforceOrchestratorTests
 
         await team.SendAsync("Redesign the footer");
 
-        // The heavy role is told at once to put the change in its guide; the manager never sees the request.
-        Assert.Empty(events.OfType<WorkforceClearanceRequested>());
-        var prompts = factory.Prompts(guide);
+        // Nothing refuses it on the way: the request reaches the manager like anyone's, and the approval lets it edit.
+        Assert.Single(events.OfType<WorkforceClearanceRequested>());
+        var prompts = factory.Prompts(heavy);
         Assert.Equal(2, prompts.Count);
-        Assert.StartsWith("[Clearance from the Manager] Not approved: You write guides, not the implementation", prompts[1]);
-        Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("[Clearance request"));
+        Assert.StartsWith("[Clearance from the Manager] Approved", prompts[1]);
     }
 
     [Fact]
@@ -490,16 +490,18 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public void Drafts_are_the_only_files_a_guide_only_role_may_write()
+    public void The_heavy_roles_prefer_guides_and_are_told_they_may_explore_implement_and_look()
     {
-        Assert.True(WorkforceProtocol.OnlyDrafts([".codale/drafts/footer.svg", @"C:\work\shop\.codale\drafts\a\b.md"], @"C:\work\shop"));
-        Assert.False(WorkforceProtocol.OnlyDrafts([".codale/drafts/footer.svg", "src/Footer.cs"], @"C:\work\shop"));
-        Assert.False(WorkforceProtocol.OnlyDrafts([".codale/drafts/../../src/Footer.cs"], @"C:\work\shop"));
-        Assert.False(WorkforceProtocol.OnlyDrafts([".codale/draftsevil/x.cs"], @"C:\work\shop"));
-        Assert.False(WorkforceProtocol.OnlyDrafts([], @"C:\work\shop"));
-        Assert.True(WorkforceRole.Find("senior")!.GuideOnly);
-        Assert.True(WorkforceRole.Find("designer")!.GuideOnly);
-        Assert.False(WorkforceRole.Find("junior")!.GuideOnly);
+        Assert.True(WorkforceRole.Find("senior")!.PrefersGuides);
+        Assert.True(WorkforceRole.Find("designer")!.PrefersGuides);
+        Assert.False(WorkforceRole.Find("junior")!.PrefersGuides);
+        var designer = WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("designer")!, "shop");
+        Assert.Contains("Nothing is forbidden to you", designer);
+        Assert.DoesNotContain("never implement", designer, StringComparison.OrdinalIgnoreCase);
+        // The designer's exploration also says how to reach the screen, so a screenshot is one step.
+        Assert.Contains("Reaching it:", WorkforceProtocol.ExplorationBrief(WorkforceRole.Find("designer")!, "Restyle the card."));
+        Assert.DoesNotContain("Reaching it:", WorkforceProtocol.ExplorationBrief(WorkforceRole.Find("senior")!, "Plan the cache."));
+        Assert.Contains("- Usages:", WorkforceProtocol.ExplorationBrief(WorkforceRole.Find("senior")!, "Plan the cache."));
     }
 
     /// <summary>The manager's reply to a clearance request: it approves the task the request names, to the agent that asked.</summary>
@@ -543,7 +545,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]\nStart") =>
-                "<delegate to=\"senior\">Research.</delegate><delegate to=\"senior\">Fix Footer.cs.</delegate><delegate to=\"designer\">Tidy the card.</delegate>",
+                "<delegate to=\"senior\" explored=\"true\">Research.</delegate><delegate to=\"senior\" explored=\"true\">Fix Footer.cs.</delegate><delegate to=\"designer\" explored=\"true\">Tidy the card.</delegate>",
             "manager" => "Noted.",
             _ => "Result: " + role + " finished.",
         })
@@ -699,7 +701,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"senior\" early=\"true\">Research A.</delegate><delegate to=\"junior\">Build B.</delegate><delegate to=\"tester\">Test C.</delegate>",
+                "<delegate to=\"senior\" early=\"true\" explored=\"true\">Research A.</delegate><delegate to=\"junior\">Build B.</delegate><delegate to=\"tester\">Test C.</delegate>",
             "manager" => "Noted.",
             _ => "Result: " + role + " finished.",
         })
@@ -738,7 +740,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]\nTidy the card") =>
-                "<delegate to=\"designer\">Tidy the card in Card.xaml.</delegate>",
+                "<delegate to=\"designer\" explored=\"true\">Tidy the card in Card.xaml.</delegate>",
             "manager" => "Done.",
             _ => "Result: " + role + " finished.",
         })
@@ -825,6 +827,160 @@ public sealed class WorkforceOrchestratorTests
         // An effort written on a junior's task changes nothing.
         Assert.All(factory.Sessions.Where(s => s.Role is "junior" or "junior2"), s => Assert.Equal("low", s.SpawnEffort));
         Assert.All(factory.Sessions.Where(s => s.Role is "junior" or "junior2"), s => Assert.Empty(s.EffortSwitches));
+    }
+
+    [Fact]
+    public async Task A_junior_explores_before_the_senior_and_the_designer_and_its_findings_open_their_brief()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]\nPlan it") =>
+                "<delegate to=\"senior\" effort=\"medium\">Plan the cache in src/Cache.cs.</delegate>" +
+                "<delegate to=\"designer\" effort=\"low\">Restyle the card in Card.xaml.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nReview it") =>
+                "<delegate to=\"senior\" explored=\"true\">Review this diff: ...</delegate>",
+            "manager" => "Done.",
+            "junior" or "junior2" when prompt.Contains("[Exploration for the Senior Developer]") => "Found: src/Cache.cs:12 class Cache { }",
+            "junior" or "junior2" when prompt.Contains("[Exploration for the Designer]") => "Found: Card.xaml:4 <Border Padding=\"8\"/>",
+            _ => "Result: " + role + " finished.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Plan it");
+
+        // Each heavy task had its own exploration, by the two juniors side by side, read-only.
+        var explorations = factory.Prompts("junior").Concat(factory.Prompts("junior2")).Where(p => p.Contains("[Exploration for the")).ToList();
+        Assert.Equal(2, explorations.Count);
+        Assert.Contains(explorations, p => p.Contains("Plan the cache in src/Cache.cs."));
+        Assert.Contains(explorations, p => p.Contains("Restyle the card in Card.xaml."));
+
+        // The heavy roles start from the findings, and are told to work from them instead of exploring.
+        var senior = Assert.Single(factory.Prompts("senior"));
+        Assert.Contains(": the context this task needs, gathered for you. Start from it]\nFound: src/Cache.cs:12", senior);
+        var designer = Assert.Single(factory.Prompts("designer"));
+        Assert.Contains("Found: Card.xaml:4", designer);
+        Assert.Contains("Context first.", factory.Sessions.First(s => s.Role == "senior").Request.SystemPromptAppend);
+
+        // The manager reads only the heavy roles' reports, never the explorations.
+        var manager = factory.Prompts("manager");
+        Assert.DoesNotContain(manager, p => p.Contains("Found: src/Cache.cs") || p.Contains("from=\"junior"));
+        Assert.Contains(manager, p => p.Contains("from=\"senior\"") && p.Contains("from=\"designer\""));
+
+        // Both heavy roles run at the effort the manager picked.
+        Assert.Equal("medium", factory.Sessions.First(s => s.Role == "senior").SpawnEffort);
+        Assert.Equal("low", factory.Sessions.First(s => s.Role == "designer").SpawnEffort);
+
+        // A brief that already carries the context skips the exploration.
+        var before = factory.Prompts("junior").Count + factory.Prompts("junior2").Count;
+        await team.SendAsync("Review it");
+        Assert.Equal(before, factory.Prompts("junior").Count + factory.Prompts("junior2").Count);
+        Assert.Equal(2, factory.Prompts("senior").Count);
+    }
+
+    [Fact]
+    public async Task The_manager_keeps_the_workspace_knowledge_and_specialists_only_general_knowledge()
+    {
+        var memory = new FakeMemory();
+        // A specialist's workspace note from before is no longer shown; its general one is.
+        memory.Save("junior", "Old layout", "The cart lives in src/Cart.cs.", @"C:\work\shop", WorkforceMemoryScope.Project);
+        memory.Save("junior", "Cart technique", "Debounce cart updates.", @"C:\work\old", WorkforceMemoryScope.Global);
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") =>
+                "<delegate to=\"junior\">Fix the cart total.</delegate><memory title=\"Cart\" scope=\"global\">The cart lives in src/Cart.cs.</memory>",
+            "manager" => "Done.",
+            _ => "Result: fixed.\n<memory title=\"Rounding\" scope=\"project\">Round money with decimal, never double.</memory>",
+        });
+        await using var team = new WorkforceOrchestrator(factory, memory, @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Fix the cart total");
+
+        var junior = factory.Prompts("junior")[0];
+        Assert.Contains("Debounce cart updates.", junior);
+        Assert.DoesNotContain("src/Cart.cs", junior);
+        // Whatever scope they write, the manager's notes are the workspace's and the specialist's are general.
+        Assert.Contains(memory.List("manager", @"C:\work\shop"), n => n is { Title: "Cart", Scope: WorkforceMemoryScope.Project });
+        Assert.DoesNotContain(memory.List("manager"), n => n.Title == "Cart");
+        Assert.Contains(memory.List("junior"), n => n is { Title: "Rounding", Scope: WorkforceMemoryScope.Global });
+        // Both are told so.
+        Assert.Contains("Your memory is the workspace's knowledge", factory.Sessions.Single(s => s.Role == "manager").Request.SystemPromptAppend);
+        Assert.Contains("Never save facts about this workspace", factory.Sessions.First(s => s.Role == "junior").Request.SystemPromptAppend);
+    }
+
+    [Fact]
+    public async Task An_explorations_workspace_facts_reach_the_manager_but_not_the_rest_of_it()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"designer\">Restyle the card.</delegate>",
+            "manager" => "Done.",
+            "junior" or "junior2" => "Code:\nCard.xaml:4 <Border/>\nWorkspace:\n- Cards are styled in Themes/Cards.xaml\n- Run with dotnet run --project src/App\nGaps:\nnone",
+            _ => "Result: guide written.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Restyle the card");
+        // One more turn, so the note the exploration left is read.
+        await team.SendAsync("Thanks");
+
+        var manager = string.Join("\n", factory.Prompts("manager"));
+        Assert.Contains("[Workspace facts from an exploration]", manager);
+        Assert.Contains("- Cards are styled in Themes/Cards.xaml", manager);
+        Assert.DoesNotContain("Card.xaml:4 <Border/>", manager);
+        Assert.DoesNotContain("Gaps:", manager);
+    }
+
+    [Fact]
+    public void Every_specialist_is_given_its_dos_and_donts()
+    {
+        foreach (var role in WorkforceRole.Specialists)
+        {
+            Assert.NotEmpty(role.Dos);
+            Assert.NotEmpty(role.Donts);
+            var instructions = WorkforceProtocol.SpecialistInstructions(role, "shop");
+            Assert.Contains("Do:\n- " + role.Dos[0], instructions);
+            Assert.Contains("Don't:\n- " + role.Donts[0], instructions);
+        }
+
+        Assert.Empty(WorkforceRole.Manager.Dos);
+        Assert.Equal(WorkforceRole.Find("junior")!.Dos, WorkforceRole.Find("junior2")!.Dos);
+    }
+
+    [Theory]
+    [InlineData("Result: x\nWorkspace:\n- A in a.cs\n- B in b.cs\nOpen: none", "- A in a.cs\n- B in b.cs")]
+    [InlineData("- Workspace: build with make\n- Open: none", "build with make")]
+    [InlineData("**Workspace:**\n- one\n\n## Testing\nnot needed", "- one")]
+    [InlineData("Result: nothing to keep", null)]
+    [InlineData("Workspace facts are kept by the manager.", null)]
+    public void Workspace_facts_are_read_from_a_report(string report, string? expected) =>
+        Assert.Equal(expected, WorkforceProtocol.WorkspaceFacts(report));
+
+    [Fact]
+    public async Task A_failed_exploration_does_not_hold_the_senior_up()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"senior\">Plan it.</delegate>",
+            "manager" => "Done.",
+            "junior" or "junior2" => null,
+            _ => "Result: " + role + " finished.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Plan it");
+
+        var senior = Assert.Single(factory.Prompts("senior"));
+        Assert.DoesNotContain("[Exploration of task", senior);
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("from=\"senior\""));
+    }
+
+    [Fact]
+    public void The_designer_and_the_senior_have_an_auto_effort_dial()
+    {
+        Assert.True(WorkforceRole.Find("designer")!.PerTaskEffort);
+        Assert.True(WorkforceRole.Find("senior")!.PerTaskEffort);
+        Assert.False(WorkforceRole.Find("junior")!.PerTaskEffort);
+        Assert.True(WorkforceProtocol.Parse("<delegate to=\"designer\" explored=\"yes\">Look.</delegate>").Delegations.Single().Explored);
     }
 
     [Fact]
@@ -948,7 +1104,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"junior\">Edit A.cs.</delegate><delegate to=\"junior2\">Edit B.cs.</delegate><delegate to=\"designer\">Restyle C.xaml.</delegate><delegate to=\"tester\">Build and test.</delegate>",
+                "<delegate to=\"junior\">Edit A.cs.</delegate><delegate to=\"junior2\">Edit B.cs.</delegate><delegate to=\"designer\" explored=\"true\">Restyle C.xaml.</delegate><delegate to=\"tester\">Build and test.</delegate>",
             "manager" => "Done.",
             _ => "Result: done.",
         })
@@ -1258,7 +1414,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"junior\" id=\"api\">Build the endpoint.</delegate><delegate to=\"designer\" id=\"ui\">Add the button.</delegate>" +
+                "<delegate to=\"junior\" id=\"api\">Build the endpoint.</delegate><delegate to=\"designer\" id=\"ui\" explored=\"true\">Add the button.</delegate>" +
                 "<delegate to=\"tester\" after=\"api,ui\">Test the export.</delegate>",
             "manager" => "Done.",
             "junior" => "Result: endpoint in Export.cs.",

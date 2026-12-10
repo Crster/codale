@@ -220,6 +220,12 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         public bool Early { get; } = early;
         public JobState State;
 
+        /// <summary>
+        /// A junior's exploration added before the senior's or the designer's task: its report goes only into that task's brief, never to the
+        /// manager, and when it fails the task it explored for starts without it.
+        /// </summary>
+        public bool Exploration;
+
         /// <summary>The manager asked to stop it: its outcome is reported on its own and says so.</summary>
         public bool Stopping;
 
@@ -628,9 +634,13 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 }
 
                 var todo = delegation.Todo is { } named ? WorkOnTodoLocked(named, delegation.Task) : null;
-                // The manager may set the senior's effort per task; every other role keeps its own.
+                // The manager may set the senior's and the designer's effort per task; every other role keeps its own.
                 var job = new Job(id, role, delegation.Task, batch, scheduleId, role.PerTaskEffort ? delegation.Effort : null, delegation.Early, todo);
                 foreach (var earlier in after) job.After.Add(earlier.Id);
+                // The heavy roles start from context, not from a search: a junior gathers the code first, and the task starts with its
+                // findings in the brief. Not when the task builds on other reports, or the manager says the brief already carries them.
+                if (role.PrefersGuides && after.Count == 0 && delegation.After.Count == 0 && !delegation.Explored)
+                    job.After.Add(AddExplorationLocked(role, delegation.Task, batch, scheduleId, todo, added));
                 job.Cleared = delegation.Cleared;
                 if (delegation.Label is { } own) labels[own] = id;
                 _jobs[id] = job;
@@ -647,6 +657,26 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         foreach (var item in queued) Raise(item);
         RaiseTodos();
         UpdateBusy();
+    }
+
+    /// <summary>
+    /// Queues a junior's read-only exploration for the senior's or the designer's task and returns its number. It goes to the junior with the
+    /// least work ahead of it, and is not counted in the batch: its report is for the task that waits on it alone.
+    /// </summary>
+    private int AddExplorationLocked(WorkforceRole forRole, string task, Batch batch, string? scheduleId, string? todo, List<Job> added)
+    {
+        var junior = new[] { WorkforceRole.Find("junior")!, WorkforceRole.Find(WorkforceRole.Junior2Id)! }
+            .OrderBy(r => (_busyRoles.Contains(r.Id) ? 1 : 0) + _queue.Count(q => q.Role.Id == r.Id))
+            .First();
+        var id = ++_nextTask;
+        var brief = WorkforceProtocol.ExplorationBrief(forRole, task);
+        var job = new Job(id, junior, brief, batch, scheduleId, null, early: false, todo) { Exploration = true };
+        _jobs[id] = job;
+        _queue.Add(job);
+        _tasks[id] = new(id, junior.Id, brief, Running: false) { Todo = todo };
+        added.Add(job);
+        _workers.Add(Task.Run(() => RunJobAsync(job)));
+        return id;
     }
 
     /// <summary>
@@ -718,7 +748,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             {
                 // The report reaches the inbox before the task leaves the list, so the team never looks idle in between.
                 // The agent is released only now, after the agent's process has been torn down.
-                if (turn is not null) DeliverLocked(job.Batch, new(job.Id, job.Role, turn, job.ScheduleId), job.Early || job.Stopping, counted: !job.Early);
+                // An exploration reports to the task it explored for, not to the manager.
+                if (turn is not null && !job.Exploration) DeliverLocked(job.Batch, new(job.Id, job.Role, turn, job.ScheduleId), job.Early || job.Stopping, counted: !job.Early);
                 _tasks.Remove(job.Id);
                 _jobs.Remove(job.Id);
                 _queue.Remove(job);
@@ -728,8 +759,18 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 {
                     if (turn is { Failed: false })
                     {
+                        // The exploration's report stays with the task it was made for; its workspace facts go to the manager, who keeps them.
+                        if (job.Exploration && WorkforceProtocol.WorkspaceFacts(turn.Text) is { } facts)
+                            _notes.Add($"[Workspace facts from an exploration] {job.Role.Id} explored for task {follower.Id} ({follower.Role.Id}). Save what is durable:\n{facts}");
                         follower.After.Remove(job.Id);
-                        follower.Inputs.Add(new(job.Id, job.Role, turn));
+                        follower.Inputs.Add(new(job.Id, job.Role, turn) { Exploration = job.Exploration });
+                        if (_tasks.TryGetValue(follower.Id, out var waiting)) _tasks[follower.Id] = waiting with { After = [.. follower.After.Order()] };
+                    }
+                    else if (job.Exploration && turn is not null && !job.Stopping)
+                    {
+                        // A failed exploration does not hold the work up: the task starts without it, and reads what it needs itself.
+                        follower.After.Remove(job.Id);
+                        _notes.Add($"The exploration for task {follower.Id} ({follower.Role.Id}) failed, so it started without it: {turn.Error}");
                         if (_tasks.TryGetValue(follower.Id, out var waiting)) _tasks[follower.Id] = waiting with { After = [.. follower.After.Order()] };
                     }
                     else
@@ -1156,18 +1197,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 var pending = new WorkforceClearanceRequest(job.Id, role.Id, draft.Action, draft.Files, draft.Risk, draft.NeedsHuman);
                 job.Clearance = pending;
                 job.Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (role.GuideOnly && !WorkforceProtocol.OnlyDrafts(draft.Files, _projectPath))
-                {
-                    // The senior and the designer write guides; a junior implements. Refused here, so the manager is not
-                    // asked and the heavy model is told at once to put the change in its guide.
-                    job.Decision.TrySetResult(new(false, WorkforceProtocol.GuideOnlyRefusal));
-                }
-                else
-                {
-                    request = pending;
-                    if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
-                    EnqueueLocked(new ClearanceItem(request));
-                }
+                request = pending;
+                if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
+                EnqueueLocked(new ClearanceItem(request));
             }
 
             if (question is null)
@@ -1771,12 +1803,17 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     /// <summary>How many notes are put in front of a task: this project's and the global ones together.</summary>
     private const int RecallLimit = 10;
 
-    /// <summary>Reads the notes that relate to this task from the database, now: nothing is kept between turns.</summary>
+    /// <summary>
+    /// Reads the notes that relate to this task from the database, now: nothing is kept between turns. The manager's memory is the workspace's knowledge (its global notes from before
+    /// still count); a specialist's is general knowledge only, so its workspace notes from before are left out.
+    /// </summary>
     private IReadOnlyList<WorkforceMemoryNote> Recall(string agentId, string query)
     {
         try
         {
-            return _memory.Recall(agentId, _projectPath, query, RecallLimit);
+            if (agentId == WorkforceRole.ManagerId) return _memory.Recall(agentId, _projectPath, query, RecallLimit);
+            // Asked for more, since the workspace notes it may still hold are dropped here.
+            return [.. _memory.Recall(agentId, _projectPath, query, RecallLimit * 2).Where(n => n.Scope == WorkforceMemoryScope.Global).Take(RecallLimit)];
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or TimeoutException or UnauthorizedAccessException)
         {
@@ -1787,7 +1824,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
     private void Remember(WorkforceRole role, WorkforceReply reply)
     {
-        foreach (var (title, text, scope) in reply.Memories)
+        // Where a note goes is the role's, not the note's: the manager keeps this workspace's knowledge, a specialist general lessons.
+        var scope = role.IsManager ? WorkforceMemoryScope.Project : WorkforceMemoryScope.Global;
+        foreach (var (title, text, _) in reply.Memories)
         {
             try
             {

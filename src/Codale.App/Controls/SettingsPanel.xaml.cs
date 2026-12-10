@@ -964,8 +964,6 @@ public sealed partial class SettingsPanel : UserControl
         return expander;
     }
 
-    private static readonly System.Net.Http.HttpClient ModelHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
-
 
     /// <summary>Shows why the list could not load as a tooltip on the model boxes; null clears it.</summary>
     private static void SetModelStatus(List<AutoSuggestBox> boxes, string? message)
@@ -993,63 +991,23 @@ public sealed partial class SettingsPanel : UserControl
             foreach (var box in boxes) box.ItemsSource = accountIds;
             return;
         }
-        var anthropicOnly = string.IsNullOrWhiteSpace(provider.BaseUrl);
-        if (anthropicOnly && string.IsNullOrWhiteSpace(provider.AnthropicBaseUrl))
+        if (string.IsNullOrWhiteSpace(provider.BaseUrl) && string.IsNullOrWhiteSpace(provider.AnthropicBaseUrl))
         {
             return;
         }
 
-        string url;
-        if (anthropicOnly)
+        // Fresh: the endpoint or its key may just have been edited. The answer is kept for the agent cards too.
+        var listed = await ProviderModelCatalog.Shared.ListAsync(provider, fresh: true);
+        if (listed.Error is not null)
         {
-            var root = provider.AnthropicBaseUrl.Trim().TrimEnd('/');
-            url = root.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? root + "/models" : root + "/v1/models";
-        }
-        else
-        {
-            url = provider.BaseUrl.TrimEnd('/') + "/models";
-        }
-
-        List<(string Id, int? ContextWindow)> models;
-        try
-        {
-            using var request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url);
-            if (provider.ApiKey.Length > 0)
-            {
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", provider.ApiKey);
-                if (anthropicOnly)
-                {
-                    request.Headers.TryAddWithoutValidation("x-api-key", provider.ApiKey);
-                    request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
-                }
-            }
-
-            using var response = await ModelHttp.SendAsync(request);
-            if (anthropicOnly && response.StatusCode == System.Net.HttpStatusCode.NotFound)
-            {
+            // An endpoint with no model list at all clears the suggestions; a failed request keeps them.
+            if (listed.Unlisted)
                 foreach (var box in boxes) box.ItemsSource = null;
-                SetModelStatus(boxes, "This endpoint did not provide a model list. Enter a model ID supported by your provider.");
-                return;
-            }
-            var body = await response.Content.ReadAsStringAsync();
-            response.EnsureSuccessStatusCode();
-            using var doc = System.Text.Json.JsonDocument.Parse(body);
-            models = OpenAiModelParser.ReadModels(doc.RootElement);
-            if (models.Count == 0)
-            {
-                // Some gateways answer 200 with an error envelope ({"code":401,"msg":...}).
-                var detail = doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    doc.RootElement.TryGetProperty("msg", out var msg) ? msg.GetString() : "no models in the response";
-                SetModelStatus(boxes, $"Could not list models: {detail}");
-                return;
-            }
-        }
-        catch (Exception ex)
-        {
-            SetModelStatus(boxes, $"Could not list models: {ex.Message}");
+            SetModelStatus(boxes, listed.Error);
             return;
         }
 
+        var models = listed.Models;
         SetModelStatus(boxes, null);
         provider.ModelContextWindows ??= [with(StringComparer.OrdinalIgnoreCase)];
         foreach (var (id, contextWindow) in models)

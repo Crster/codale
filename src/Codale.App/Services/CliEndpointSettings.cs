@@ -50,6 +50,30 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
     }
 
     /// <summary>
+    /// Every model the provider can run: the configured flash and pro models first (as <see cref="Models"/>), then the rest of
+    /// what the endpoint lists on its /models, by name. When the list cannot be read, only the configured ones.
+    /// </summary>
+    public async Task<IReadOnlyList<AgentModelInfo>> AllModelsAsync(string providerName, ProviderModelCatalog? catalog = null)
+    {
+        var models = Models(providerName).ToList();
+        if (settings.FindByok(providerName) is not { IsAccount: false } provider) return models;
+        var listed = await (catalog ?? ProviderModelCatalog.Shared).ListAsync(provider).ConfigureAwait(false);
+        var known = new HashSet<string>(models.Select(m => m.Id), StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, window) in listed.Models.Where(m => !string.IsNullOrWhiteSpace(m.Id)).OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!known.Add(id.Trim())) continue;
+            models.Add(new AgentModelInfo
+            {
+                Id = id.Trim(),
+                DisplayName = id.Trim(),
+                ContextWindow = window is > 0 ? window : ContextWindowFor(providerName, id),
+            });
+        }
+
+        return models;
+    }
+
+    /// <summary>
     /// What Claude's spawn environment gains, or null when the provider is Default. The
     /// provider must expose an Anthropic-compatible base URL; an OpenAI-only provider
     /// cannot serve Claude without the removed local bridge, so that throws.

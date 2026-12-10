@@ -546,19 +546,21 @@ public static class WorkforceEffort
     private static string Name(string level) => char.ToUpperInvariant(level[0]) + level[1..];
 
     /// <summary>
-    /// The senior's effort is chosen by the manager for each task (low, medium or high; its own when not given), as the
-    /// orchestrator does in Dispatch. Every other role keeps a fixed one; the juniors always run on low.
+    /// The senior's and the designer's effort is chosen by the manager for each task (low, medium or high; the role's own when not
+    /// given), as the orchestrator does in Dispatch. Every other role keeps a fixed one; the juniors always run on low.
     /// </summary>
     public static bool IsPerTask(WorkforceRole role) => role.PerTaskEffort;
 
     public static string Describe(WorkforceRole role) =>
-        IsPerTask(role) ? "Low to high, per task"
+        IsPerTask(role) ? "Auto: low to high, per task"
         : $"{Name(role.Effort)} effort";
 
     /// <summary>The Settings row's explanation under "Effort".</summary>
-    public static string Explain(WorkforceRole role) => IsPerTask(role)
-        ? $"How long the model reasons before it acts. The manager picks it for each task: low for a quick review or a simple question, medium for an ordinary plan or research, high for an unclear approach or a stubborn bug. {Name(role.Effort)} when it does not say."
-        : "How long the model reasons before it acts. Set for each role, to suit its work.";
+    public static string Explain(WorkforceRole role) => !IsPerTask(role)
+        ? "How long the model reasons before it acts. Set for each role, to suit its work."
+        : role.Id == "designer"
+            ? $"How long the model reasons before it acts. The manager picks it for each task: low for a small visual tweak, copy or a quick review, medium for a component or screen on the existing design system, high for a new screen, a redesign or a hard UX problem. {Name(role.Effort)} when it does not say."
+            : $"How long the model reasons before it acts. The manager picks it for each task: low for a quick review or a simple question, medium for an ordinary plan or research, high for an unclear approach or a stubborn bug. {Name(role.Effort)} when it does not say.";
 }
 
 /// <summary>

@@ -120,7 +120,8 @@ public sealed partial class SettingsPanel
             {
                 var provider = _settings.FindByok(current.Profile);
                 models = provider is { IsAccount: false }
-                    ? _agentEndpoints!.Models(current.Profile)
+                    // A custom endpoint: every model it lists, the configured flash and pro first.
+                    ? await _agentEndpoints!.AllModelsAsync(current.Profile)
                     : ChatViewModel.KnownCatalogue(current.CliId, provider?.AccountId)
                         ?? await ChatViewModel.FetchCatalogueAsync(_agentSessions, current.CliId, provider?.AccountId);
             }
@@ -164,7 +165,9 @@ public sealed partial class SettingsPanel
             new TextBlock { Text = WorkforceEffort.Describe(role), VerticalAlignment = VerticalAlignment.Center }));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
 
-        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = (role.MemoryId != role.Id || role.Id == "junior" ? "The two juniors share one memory. " : "") + "Global lessons the agent saved while working; it recalls them on later jobs in any project. What it learns about one project is kept in that workspace." };
+        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = role.IsManager
+            ? "The manager keeps the team's knowledge of each workspace (where things live, conventions, commands, your preferences) in that workspace's own memory, and passes it on in its briefs. Listed here: its older notes that apply to every project."
+            : (role.MemoryId != role.Id || role.Id == "junior" ? "The two juniors share one memory. " : "") + "General lessons the agent saved while working (techniques, tool pitfalls); it recalls them on later jobs in any project. What the team learns about a workspace is kept by the manager." };
         var view = new Button { Content = "View" };
         var clear = new Button { Content = "Clear" };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
