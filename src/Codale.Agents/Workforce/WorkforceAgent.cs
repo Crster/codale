@@ -35,8 +35,11 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// <summary>The account's subscription windows, as the CLI last reported them.</summary>
     public event Action<RateLimitSnapshot>? Limits;
 
-    /// <summary>A provider failure needs attention. Task ID 0 denotes a manager turn.</summary>
-    public event Action<int, string>? Blocked;
+    /// <summary>
+    /// A provider failure needs attention. Task ID 0 denotes a manager turn. The third value names the MCP server whose
+    /// sign-in expired, when that is the cause, so the human can be offered a way to sign in again.
+    /// </summary>
+    public event Action<int, string, string?>? Blocked;
 
     /// <summary>
     /// Runs one turn to its end. A cancelled turn stops the CLI and throws.
@@ -169,7 +172,28 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         }
     }
 
-    private void ReportBlocked(string reason) => Blocked?.Invoke(Volatile.Read(ref _activeTask), reason);
+    private void ReportBlocked(string reason, string? mcpServer = null) => Blocked?.Invoke(Volatile.Read(ref _activeTask), reason, mcpServer);
+
+    /// <summary>What the human and the manager read when an MCP server's sign-in has expired.</summary>
+    public static string McpSignInReason(string server) =>
+        $"{server} needs you to sign in again: its MCP sign-in expired, and an agent cannot complete a browser sign-in on its own. " +
+        "Sign in again, then ask the manager to retry the task.";
+
+    /// <summary>The server of an MCP tool name (mcp__server__tool), or null for any other tool.</summary>
+    internal static string? McpServerOf(string toolName)
+    {
+        if (!toolName.StartsWith("mcp__", StringComparison.Ordinal)) return null;
+        var end = toolName.IndexOf("__", 5, StringComparison.Ordinal);
+        return end > 5 ? toolName[5..end] : null;
+    }
+
+    /// <summary>
+    /// A connector that is not signed in offers only an authenticate tool, which starts a browser sign-in for a person.
+    /// A specialist runs unattended, so calling it means the task needs the human to sign in.
+    /// </summary>
+    internal static bool IsMcpSignInTool(string toolName) =>
+        McpServerOf(toolName) is not null &&
+        (toolName.EndsWith("__authenticate", StringComparison.Ordinal) || toolName.EndsWith("__complete_authentication", StringComparison.Ordinal));
 
     internal static string? AccessFailure(string detail)
     {
@@ -193,9 +217,12 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         string? error = null;
         var usageReported = false;
 
-        WorkforceTurn StopForBlock(string reason)
+        // The MCP tools called so far, so a failed call can name the server whose sign-in it needed.
+        var mcpCalls = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        WorkforceTurn StopForBlock(string reason, string? mcpServer = null)
         {
-            ReportBlocked(reason);
+            ReportBlocked(reason, mcpServer);
             ReportUsage(null);
             return new(string.Join("\n\n", messages), true, reason);
         }
@@ -227,7 +254,11 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     Message?.Invoke(message.Text);
                     Activity?.Invoke("Thinking");
                     break;
+                case ToolCallStarted tool when !Role.IsManager && IsMcpSignInTool(tool.ToolName):
+                    var signIn = McpServerOf(tool.ToolName)!;
+                    return StopForBlock(McpSignInReason(signIn), signIn);
                 case ToolCallStarted { ParentToolUseId: null } tool when !Role.IsManager:
+                    if (McpServerOf(tool.ToolName) is { } called) mcpCalls[tool.ToolUseId] = called;
                     Activity?.Invoke(Describe(tool.ToolName, tool.Input));
                     break;
                 case ApprovalRequested approval:
@@ -241,7 +272,11 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     await session.RespondToApprovalAsync(approval.RequestId, ApprovalDecision.Allow(), ct);
                     break;
                 case WorkforceProviderBlocked blocked:
-                    return StopForBlock(blocked.Reason);
+                    return StopForBlock(blocked.Reason, blocked.McpServer);
+                case ToolCallCompleted { IsError: true, ResultText: { } failed } mcpFailure
+                    when mcpCalls.TryGetValue(mcpFailure.ToolUseId, out var failedServer) && AccessFailure(failed) is not null &&
+                         AccessFailure(failed)!.StartsWith("Authentication", StringComparison.Ordinal):
+                    return StopForBlock(McpSignInReason(failedServer), failedServer);
                 case AgentError failure when AccessFailure(failure.Message) is { } access:
                     return StopForBlock(access);
                 case ToolCallCompleted { IsError: true, ResultText: { } result } when AccessFailure(result) is { } deniedAccess:

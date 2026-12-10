@@ -1383,9 +1383,9 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
 
             case "mcpServer/startupStatus/updated" when _options.WorkforceAccess == WorkforceSessionAccess.Specialist &&
                 parameters.Str("failureReason") == "reauthenticationRequired":
-                var server = parameters.Str("name") ?? "The MCP server";
+                var server = parameters.Str("name");
                 await _events.Writer.WriteAsync(new WorkforceProviderBlocked(
-                    $"{server} needs authentication. Reconnect that MCP server in the selected profile.")).ConfigureAwait(false);
+                    Workforce.WorkforceAgent.McpSignInReason(server ?? "An MCP server"), server)).ConfigureAwait(false);
                 return;
 
             case "error":

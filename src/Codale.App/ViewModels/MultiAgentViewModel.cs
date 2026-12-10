@@ -10,6 +10,7 @@ using Codale.Core.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 
 using Windows.UI;
@@ -483,6 +484,9 @@ public sealed partial class WorkforceQuota(string key, string label) : Observabl
     };
 }
 
+/// <summary>A task that stopped because an MCP server's sign-in expired, and how the human signs that server in again.</summary>
+public sealed record WorkforceSignIn(McpSignInRoute Route, string AgentId, int TaskId);
+
 /// <summary>One entry in an agent's conversation.</summary>
 public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, string Text, Brush Accent, string Glyph)
 {
@@ -497,6 +501,13 @@ public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, str
 
     /// <summary>The files a human message went out with: shown as pills in its bubble. Empty for everything else and for old rows.</summary>
     public IReadOnlyList<TurnAttachment> Attachments { get; init; } = [];
+
+    /// <summary>An MCP sign-in the human must redo before a blocked task can go on; the bubble offers it as buttons. Not saved.</summary>
+    public WorkforceSignIn? SignIn { get; init; }
+
+    public Visibility SignInVisibility => SignIn is null ? Visibility.Collapsed : Visibility.Visible;
+
+    public string SignInButtonText => SignIn?.Route.ButtonText ?? "";
 
     /// <summary>One plain line for a folded entry's header: the text's opening words without Markdown marks.</summary>
     public string Preview
@@ -816,11 +827,11 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     /// <summary>Adds an entry to an agent's conversation and queues it to be written to the workspace's database.</summary>
     private void Say(WorkforceAgentItem agent, WorkforceFeedKind kind, string title, string text, string accentId, string glyph, bool folded = false,
-        IReadOnlyList<TurnAttachment>? attachments = null)
+        IReadOnlyList<TurnAttachment>? attachments = null, WorkforceSignIn? signIn = null)
     {
         var item = new WorkforceFeedItem(kind, title, text, AccentOf(accentId), glyph)
         {
-            IsFolded = folded, AccentId = accentId, Seq = NextSeq(), Attachments = attachments ?? [],
+            IsFolded = folded, AccentId = accentId, Seq = NextSeq(), Attachments = attachments ?? [], SignIn = signIn,
         };
         if (agent.IsRepeat(item)) return;
         agent.Say(item);
@@ -1309,6 +1320,55 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     private long _nextMessage;
 
+    private bool _signingIn;
+
+    /// <summary>
+    /// Signs a server added in Codale's Settings in again, with the same browser sign-in Settings uses, then asks the manager
+    /// to retry. What went wrong, if anything, is said in the manager's conversation.
+    /// </summary>
+    public async Task SignInCodaleServerAsync(WorkforceSignIn signIn)
+    {
+        if (_signingIn || _disposed) return;
+        _signingIn = true;
+        string? problem = null;
+        try
+        {
+            Say(Manager, WorkforceFeedKind.Notice, $"Signing in to {signIn.Route.Display}", "Approve access in your browser.", NoticeId, NoticeGlyph);
+            if (!await _mcp.ReconnectAsync(signIn.Route.Display, CancellationToken.None))
+                problem = $"{signIn.Route.Display} is no longer set up for browser sign-in. Check it in Settings, under Extensions.";
+        }
+        catch (OperationCanceledException)
+        {
+            problem = "Sign-in timed out. Try again.";
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            problem = $"Could not sign in to {signIn.Route.Display}. Approve access in your browser, or reconnect it in Settings, under Extensions.";
+        }
+        finally
+        {
+            _signingIn = false;
+        }
+
+        if (_disposed) return;
+        if (problem is not null)
+        {
+            Say(Manager, WorkforceFeedKind.Notice, $"Not signed in to {signIn.Route.Display}", problem, NoticeId, NoticeGlyph);
+            return;
+        }
+
+        RetryAfterSignIn(signIn);
+    }
+
+    /// <summary>The human signed the server in again: the manager is asked to hand out the blocked work again.</summary>
+    public void RetryAfterSignIn(WorkforceSignIn signIn)
+    {
+        if (_disposed) return;
+        var agent = Agent(signIn.AgentId);
+        Draft = $"I signed in to {signIn.Route.Display} again. Retry task {signIn.TaskId} ({agent.Role.Name}), which was blocked on that sign-in.";
+        Send();
+    }
+
     /// <summary>Messages you sent that the manager has not read yet, oldest first.</summary>
     public ObservableCollection<WorkforceQueuedMessage> Queue { get; } = [];
 
@@ -1606,6 +1666,16 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 Say(manager, WorkforceFeedKind.Notice, $"Scheduled task {fired.Task.Id} is due" + (target.Role.IsManager ? "" : " · " + target.Role.Name),
                     fired.Task.Task, NoticeId, NoticeGlyph, folded: true);
                 Signal?.Invoke(target.Role.IsManager ? HumanId : WorkforceRole.ManagerId, target.Role.Id);
+                break;
+            case WorkforceBlockedTask { McpServer: { } server } signInBlock:
+                // An MCP server's sign-in expired. Only the human can sign it in again, so they get the way to do it right here.
+                var signInAgent = Agent(signInBlock.AgentId);
+                var route = McpSignIn.For(server, signInAgent.CliId,
+                    CodaleAccount.ProfileHome(signInAgent.CliId, _settings.FindByok(signInAgent.Profile)?.AccountId));
+                Say(manager, WorkforceFeedKind.Notice, $"{signInAgent.Role.Name} needs you to sign in to {route.Display} (task {signInBlock.TaskId})",
+                    $"{signInBlock.Reason}\n\n{route.Steps}", NoticeId, NoticeGlyph, signIn: new(route, signInBlock.AgentId, signInBlock.TaskId));
+                Signal?.Invoke(signInBlock.AgentId, HumanId);
+                TellWaiting($"Sign in to {route.Display}", $"{signInAgent.Role.Name} is waiting for you to sign in to {route.Display}.");
                 break;
             case WorkforceBlockedTask blocked:
                 // A specialist's task stopped (provider or access problem, or the human must answer). The manager's own block

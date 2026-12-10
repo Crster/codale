@@ -1322,6 +1322,8 @@ public sealed partial class WorkspacePage : Page
             var team = ViewModel.OpenMultiAgent();
             _multiAgentTab = new MultiAgentTab { ViewModel = team, Owner = _window };
             _multiAgentTab.SettingsRequested += (_, _) => _window?.OpenAgentSettings();
+            _multiAgentTab.TerminalRequested += (command, title) =>
+                AddTerminalTab(command is null ? ViewModel.CreateTerminal() : ViewModel.CreateTerminal(command, title));
             var icon = _multiAgentIcon = new FontIcon { FontSize = 12, Glyph = ((char)0xE716).ToString(), VerticalAlignment = VerticalAlignment.Center };
             team.PropertyChanged += OnMultiAgentPropertyChanged;
             team.AttentionRequested += OnTeamAttention;

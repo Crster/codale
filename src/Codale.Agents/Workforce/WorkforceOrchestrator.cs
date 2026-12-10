@@ -60,7 +60,11 @@ public sealed record WorkforceScheduleFired(WorkforceScheduledTask Task) : Workf
 /// A task stopped because it cannot go on: access or a permission is missing, the human must answer, or the project's knowledge is
 /// needed. Shown to the human at once; its todo is blocked and nothing retries it.
 /// </summary>
-public sealed record WorkforceBlockedTask(string AgentId, int TaskId, string Kind, string Reason) : WorkforceEvent;
+public sealed record WorkforceBlockedTask(string AgentId, int TaskId, string Kind, string Reason) : WorkforceEvent
+{
+    /// <summary>The MCP server whose sign-in expired, when that is why the task stopped (Kind is then "auth"); the human can sign in again.</summary>
+    public string? McpServer { get; init; }
+}
 
 /// <summary>A specialist asks to change something. Its task waits for the manager's clearance, keeping its conversation.</summary>
 public sealed record WorkforceClearanceRequested(string AgentId, int TaskId, string Action, IReadOnlyList<string> Files, string Risk, bool NeedsHuman) : WorkforceEvent;
@@ -290,7 +294,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 if (!role.IsManager) OnSpecialistMessage(role, text);
                 else if (WorkforceProtocol.Visible(text) is { Length: > 0 } visible) Raise(new WorkforceManagerSaid(visible));
             };
-            agent.Blocked += (taskId, reason) => OnAgentBlocked(role, taskId, reason);
+            agent.Blocked += (taskId, reason, mcpServer) => OnAgentBlocked(role, taskId, reason, mcpServer);
             _agents[role.Id] = agent;
         }
 
@@ -451,7 +455,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             await ManagerTurnAsync(items, notes, ct);
         }
 
-        UpdateBusy();
+        _ = UpdateBusy();
     }
 
     private async Task ManagerTurnAsync(InboxItem[] items, string[] notes, CancellationToken ct)
@@ -754,7 +758,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
             job.Cts.Dispose();
             RaiseTodos();
-            UpdateBusy();
+            _ = UpdateBusy();
         }
     }
 
@@ -1149,11 +1153,21 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             else
             {
                 var draft = reply.Clearances[0];
-                request = new(job.Id, role.Id, draft.Action, draft.Files, draft.Risk, draft.NeedsHuman);
-                job.Clearance = request;
+                var pending = new WorkforceClearanceRequest(job.Id, role.Id, draft.Action, draft.Files, draft.Risk, draft.NeedsHuman);
+                job.Clearance = pending;
                 job.Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
-                EnqueueLocked(new ClearanceItem(request));
+                if (role.GuideOnly && !WorkforceProtocol.OnlyDrafts(draft.Files, _projectPath))
+                {
+                    // The senior and the designer write guides; a junior implements. Refused here, so the manager is not
+                    // asked and the heavy model is told at once to put the change in its guide.
+                    job.Decision.TrySetResult(new(false, WorkforceProtocol.GuideOnlyRefusal));
+                }
+                else
+                {
+                    request = pending;
+                    if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
+                    EnqueueLocked(new ClearanceItem(request));
+                }
             }
 
             if (question is null)
@@ -1193,8 +1207,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     /// The provider reports that a turn cannot go on. For a task it blocks the task (it is reported once, when its turn ends, and
     /// nothing retries it). For the manager (task 0) the reason is announced to the human at once.
     /// </summary>
-    private void OnAgentBlocked(WorkforceRole role, int taskId, string reason)
+    private void OnAgentBlocked(WorkforceRole role, int taskId, string reason, string? mcpServer = null)
     {
+        var kind = mcpServer is null ? "provider" : "auth";
         if (taskId == 0)
         {
             lock (_gate) _managerBlock = reason;
@@ -1205,14 +1220,14 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         lock (_gate)
         {
             if (!_jobs.TryGetValue(taskId, out var job) || job.Role.Id != role.Id || job.State != JobState.Running || job.Blocker is not null) return;
-            job.Blocker = new(taskId, role.Id, "provider", reason);
+            job.Blocker = new(taskId, role.Id, kind, reason);
             MarkTodoBlockedLocked(job, reason);
             job.Claims.Clear();
             GrantQueuedLocked();
             EnqueueLocked(new BlockerItem(job.Blocker));
         }
 
-        Raise(new WorkforceBlockedTask(role.Id, taskId, "provider", reason));
+        Raise(new WorkforceBlockedTask(role.Id, taskId, kind, reason) { McpServer = mcpServer });
         Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Failed, "Blocked: " + reason));
         RaiseTodos();
         UpdateBusy();

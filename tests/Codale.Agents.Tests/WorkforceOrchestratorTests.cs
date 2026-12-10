@@ -254,10 +254,10 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Clearance request") => ApproveRequest(prompt),
-            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"senior\">Fix the footer.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"devops\">Fix the footer.</delegate>",
             "manager" => "Noted.",
-            "senior" when prompt.Contains("[Clearance from the Manager]") => "Footer fixed.",
-            "senior" => "<clearance files=\"C:\\work\\shop\\Footer.cs\" risk=\"low\">Edit the footer in Footer.cs.</clearance>",
+            "devops" when prompt.Contains("[Clearance from the Manager]") => "Footer fixed.",
+            "devops" => "<clearance files=\"C:\\work\\shop\\Footer.cs\" risk=\"low\">Edit the footer in Footer.cs.</clearance>",
             _ => "Result: " + role + " finished.",
         });
         var events = new ConcurrentQueue<WorkforceEvent>();
@@ -266,18 +266,18 @@ public sealed class WorkforceOrchestratorTests
 
         await team.SendAsync("Fix the footer");
 
-        // The senior asked before it changed anything; the manager cleared exactly that change.
+        // The devops asked before it changed anything; the manager cleared exactly that change.
         var asked = Assert.Single(events.OfType<WorkforceClearanceRequested>());
-        Assert.Equal("senior", asked.AgentId);
+        Assert.Equal("devops", asked.AgentId);
         Assert.False(asked.NeedsHuman);
         Assert.Equal(@"C:\work\shop\Footer.cs", Assert.Single(asked.Files));
 
-        // The same conversation went on with the verdict, and the report carries only what the senior wrote for the human.
-        var senior = factory.Prompts("senior");
-        Assert.Equal(2, senior.Count);
-        Assert.StartsWith("[Task from the Manager]", senior[0]);
-        Assert.StartsWith("[Clearance from the Manager] Approved: Edit the footer in Footer.cs.", senior[1]);
-        Assert.Contains(factory.Prompts("manager"), p => p.Contains("<report task=\"1\" from=\"senior\" status=\"done\">\nFooter fixed."));
+        // The same conversation went on with the verdict, and the report carries only what the devops wrote for the human.
+        var devops = factory.Prompts("devops");
+        Assert.Equal(2, devops.Count);
+        Assert.StartsWith("[Task from the Manager]", devops[0]);
+        Assert.StartsWith("[Clearance from the Manager] Approved: Edit the footer in Footer.cs.", devops[1]);
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("<report task=\"1\" from=\"devops\" status=\"done\">\nFooter fixed."));
         Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("<clearance"));
     }
 
@@ -288,10 +288,10 @@ public sealed class WorkforceOrchestratorTests
         {
             // The manager tries to clear it itself, claiming the human's authority. That claim alone is not authorization.
             "manager" when prompt.Contains("[Clearance request") => ApproveRequest(prompt, " human=\"yes\""),
-            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"senior\">Deploy the build.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"devops\">Deploy the build.</delegate>",
             "manager" => "Noted.",
-            "senior" when prompt.Contains("[Clearance from the Manager]") => "Deployed.",
-            "senior" => "<clearance authority=\"human\" risk=\"high\">Push the build to production.</clearance>",
+            "devops" when prompt.Contains("[Clearance from the Manager]") => "Deployed.",
+            "devops" => "<clearance authority=\"human\" risk=\"high\">Push the build to production.</clearance>",
             _ => "Result: " + role + " finished.",
         });
         var events = new ConcurrentQueue<WorkforceEvent>();
@@ -303,17 +303,17 @@ public sealed class WorkforceOrchestratorTests
         var asked = events.OfType<WorkforceClearanceRequested>().Single();
         Assert.True(asked.NeedsHuman);
 
-        // The manager's approval is refused, the manager is told why, and the senior is still waiting on the human.
+        // The manager's approval is refused, the manager is told why, and the devops is still waiting on the human.
         await Until(() => factory.Prompts("manager").Any(p => p.Contains("needs the human's authority, and only the human can give it")));
-        Assert.Single(factory.Prompts("senior"));
+        Assert.Single(factory.Prompts("devops"));
 
         // Only the human's answer, given in the app, clears it.
         Assert.True(team.ResolveHumanClearance(asked.TaskId, true, "Yes, push it."));
         await sent;
-        var senior = factory.Prompts("senior");
-        Assert.Equal(2, senior.Count);
-        Assert.StartsWith("[Clearance from the Manager] Approved: Push the build to production.", senior[1]);
-        Assert.Contains("Yes, push it.", senior[1]);
+        var devops = factory.Prompts("devops");
+        Assert.Equal(2, devops.Count);
+        Assert.StartsWith("[Clearance from the Manager] Approved: Push the build to production.", devops[1]);
+        Assert.Contains("Yes, push it.", devops[1]);
     }
 
     [Fact]
@@ -321,10 +321,10 @@ public sealed class WorkforceOrchestratorTests
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
-            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"senior\">Delete the old module.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"devops\">Delete the old module.</delegate>",
             "manager" => "Noted.",
-            "senior" when prompt.Contains("[Clearance from the Manager]") => "Left it in place.",
-            "senior" => "<clearance authority=\"human\" risk=\"high\">Delete the old module.</clearance>",
+            "devops" when prompt.Contains("[Clearance from the Manager]") => "Left it in place.",
+            "devops" => "<clearance authority=\"human\" risk=\"high\">Delete the old module.</clearance>",
             _ => "Done.",
         });
         var events = new ConcurrentQueue<WorkforceEvent>();
@@ -337,9 +337,9 @@ public sealed class WorkforceOrchestratorTests
 
         Assert.True(team.ResolveHumanClearance(asked.TaskId, false, "Keep it for now."));
         await sent;
-        var senior = factory.Prompts("senior");
-        Assert.Equal(2, senior.Count);
-        Assert.StartsWith("[Clearance from the Manager] Not approved: Keep it for now.", senior[1]);
+        var devops = factory.Prompts("devops");
+        Assert.Equal(2, devops.Count);
+        Assert.StartsWith("[Clearance from the Manager] Not approved: Keep it for now.", devops[1]);
 
         // The request is closed: a second answer finds nothing waiting.
         Assert.False(team.ResolveHumanClearance(asked.TaskId, true, "Actually yes."));
@@ -353,12 +353,12 @@ public sealed class WorkforceOrchestratorTests
         {
             "manager" when prompt.Contains("[Clearance request") => ApproveRequest(prompt),
             "manager" when prompt.Contains("[Message from the human]\nEdit A") => "<delegate to=\"junior\">Edit A.</delegate>",
-            "manager" when prompt.Contains("[Message from the human]\nRefactor") => "<delegate to=\"senior\">Refactor everything.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nRefactor") => "<delegate to=\"devops\">Refactor everything.</delegate>",
             "manager" => "Noted.",
             "junior" when prompt.Contains("[Clearance from the Manager]") => "Edited A.",
             "junior" => "<clearance files=\"C:\\work\\shop\\A.cs\" risk=\"low\">Edit A.cs.</clearance>",
-            "senior" when prompt.Contains("[Clearance from the Manager]") => "Refactored.",
-            "senior" => "<clearance risk=\"high\">Refactor the whole checkout.</clearance>",
+            "devops" when prompt.Contains("[Clearance from the Manager]") => "Refactored.",
+            "devops" => "<clearance risk=\"high\">Refactor the whole checkout.</clearance>",
             _ => "Done.",
         })
         { Hold = (role, prompt) => role == "junior" && prompt.Contains("[Clearance from the Manager]") ? gate.Task : Task.CompletedTask };
@@ -368,16 +368,138 @@ public sealed class WorkforceOrchestratorTests
         await Until(() => factory.Prompts("junior").Count == 2);
         var second = team.SendAsync("Refactor");
 
-        // The junior holds A.cs, and a change with no files claims everything: the senior's approval is queued behind it.
+        // The junior holds A.cs, and a change with no files claims everything: the devops's approval is queued behind it.
         await Until(() => factory.Prompts("manager").Any(p => p.Contains("Approved, but queued: task 2")));
-        Assert.Single(factory.Prompts("senior"));
+        Assert.Single(factory.Prompts("devops"));
 
         gate.SetResult();
         await first;
         await second;
-        var senior = factory.Prompts("senior");
-        Assert.Equal(2, senior.Count);
-        Assert.StartsWith("[Clearance from the Manager] Approved: Refactor the whole checkout.", senior[1]);
+        var devops = factory.Prompts("devops");
+        Assert.Equal(2, devops.Count);
+        Assert.StartsWith("[Clearance from the Manager] Approved: Refactor the whole checkout.", devops[1]);
+    }
+
+    [Theory]
+    [InlineData("senior")]
+    [InlineData("designer")]
+    public async Task A_guide_only_role_is_refused_project_edits_without_asking_the_manager(string guide)
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => $"<delegate to=\"{guide}\">Redesign the footer.</delegate>",
+            "manager" => "Noted.",
+            _ when role == guide && prompt.Contains("[Clearance from the Manager]") => "Guide: Footer.cs ...",
+            _ when role == guide => "<clearance files=\"C:\\work\\shop\\Footer.cs\" risk=\"low\">Edit the footer.</clearance>",
+            _ => "Done.",
+        });
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Redesign the footer");
+
+        // The heavy role is told at once to put the change in its guide; the manager never sees the request.
+        Assert.Empty(events.OfType<WorkforceClearanceRequested>());
+        var prompts = factory.Prompts(guide);
+        Assert.Equal(2, prompts.Count);
+        Assert.StartsWith("[Clearance from the Manager] Not approved: You write guides, not the implementation", prompts[1]);
+        Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("[Clearance request"));
+    }
+
+    [Fact]
+    public async Task A_specialist_that_needs_an_expired_mcp_sign_in_is_blocked_with_the_server_named()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"junior\" todo=\"notes\">Read the spec in Notion.</delegate>",
+            "manager" => "Noted.",
+            _ => "Done.",
+        })
+        {
+            Emits = role => role == "junior"
+                ? [new ToolCallStarted { ToolUseId = "t1", ToolName = "mcp__claude_ai_Notion__authenticate" }]
+                : [],
+        };
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Summarise the Notion spec");
+
+        var blocked = Assert.Single(events.OfType<WorkforceBlockedTask>());
+        Assert.Equal("auth", blocked.Kind);
+        Assert.Equal("claude_ai_Notion", blocked.McpServer);
+        Assert.Contains("sign in again", blocked.Reason);
+        // The manager hears of it too, so it can tell the human what the team is waiting for.
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("claude_ai_Notion needs you to sign in again"));
+    }
+
+    [Fact]
+    public async Task An_mcp_tool_that_fails_authentication_blocks_the_task_on_that_server()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"devops\">List the issues.</delegate>",
+            "manager" => "Noted.",
+            _ => "Done.",
+        })
+        {
+            Emits = role => role == "devops"
+                ?
+                [
+                    new ToolCallStarted { ToolUseId = "t1", ToolName = "mcp__linear__list_issues" },
+                    new ToolCallCompleted { ToolUseId = "t1", IsError = true, ResultText = "HTTP 401 Unauthorized: token expired" },
+                ]
+                : [],
+        };
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("List the issues");
+
+        var blocked = Assert.Single(events.OfType<WorkforceBlockedTask>());
+        Assert.Equal("linear", blocked.McpServer);
+        Assert.Equal("auth", blocked.Kind);
+    }
+
+    [Fact]
+    public void Each_kind_of_mcp_server_gets_its_own_way_to_sign_in()
+    {
+        var codale = McpSignIn.For("codale-custom-figma", "claude", @"C:\acct");
+        Assert.Equal(McpSignInKind.Codale, codale.Kind);
+        Assert.Equal("figma", codale.Display);
+
+        var connector = McpSignIn.For("claude_ai_Notion", "claude", @"C:\acct");
+        Assert.Equal(McpSignInKind.Connectors, connector.Kind);
+        Assert.Equal(McpSignInRoute.ConnectorsUrl, connector.Url);
+        Assert.StartsWith("Notion", connector.Display);
+        Assert.Equal(McpSignInKind.Connectors, McpSignIn.For("claude.ai Notion", "claude", @"C:\acct").Kind);
+
+        var codex = McpSignIn.For("linear", "codex", @"C:\acct");
+        Assert.Equal(McpSignInKind.Terminal, codex.Kind);
+        Assert.Equal("cmd /c \"set CODEX_HOME=C:\\acct&& codex mcp login linear\"", codex.Command);
+
+        var claude = McpSignIn.For("linear", "claude", @"C:\acct");
+        Assert.Contains("CLAUDE_CONFIG_DIR=C:\\acct", claude.Command);
+        Assert.Contains("/mcp", claude.Steps);
+
+        // A name that is not safe on a command line is never put on one.
+        Assert.Null(McpSignIn.For("evil\" & calc", "codex", @"C:\acct").Command);
+    }
+
+    [Fact]
+    public void Drafts_are_the_only_files_a_guide_only_role_may_write()
+    {
+        Assert.True(WorkforceProtocol.OnlyDrafts([".codale/drafts/footer.svg", @"C:\work\shop\.codale\drafts\a\b.md"], @"C:\work\shop"));
+        Assert.False(WorkforceProtocol.OnlyDrafts([".codale/drafts/footer.svg", "src/Footer.cs"], @"C:\work\shop"));
+        Assert.False(WorkforceProtocol.OnlyDrafts([".codale/drafts/../../src/Footer.cs"], @"C:\work\shop"));
+        Assert.False(WorkforceProtocol.OnlyDrafts([".codale/draftsevil/x.cs"], @"C:\work\shop"));
+        Assert.False(WorkforceProtocol.OnlyDrafts([], @"C:\work\shop"));
+        Assert.True(WorkforceRole.Find("senior")!.GuideOnly);
+        Assert.True(WorkforceRole.Find("designer")!.GuideOnly);
+        Assert.False(WorkforceRole.Find("junior")!.GuideOnly);
     }
 
     /// <summary>The manager's reply to a clearance request: it approves the task the request names, to the agent that asked.</summary>
@@ -1321,6 +1443,9 @@ public sealed class WorkforceOrchestratorTests
         private int _resumeRejected;
         public Func<string, (string Tool, JsonElement Input)[]> Approvals { get; init; } = _ => [];
 
+        /// <summary>Events a role's session emits at the start of every turn, before its approvals and its answer.</summary>
+        public Func<string, AgentEvent[]> Emits { get; init; } = _ => [];
+
         /// <summary>Holds a turn until the task it returns completes: (role, prompt).</summary>
         public Func<string, string, Task>? Hold { get; init; }
 
@@ -1340,7 +1465,7 @@ public sealed class WorkforceOrchestratorTests
             var gated = ResetGate is not null && Sessions.Any(s => s.Role == role);
             var session = new ScriptedSession(role, reply, Approvals(role)) { Hold = Hold, ResetGate = gated ? ResetGate : null,
                 RejectResume = request.ResumeSessionId is not null && RejectResumeOnce && Interlocked.Exchange(ref _resumeRejected, 1) == 0,
-                SpawnEffort = request.Effort, Request = request, SteerResult = SteerResult };
+                SpawnEffort = request.Effort, Request = request, SteerResult = SteerResult, Emits = Emits(role) };
             Sessions.Enqueue(session);
             return session;
         }
@@ -1387,8 +1512,11 @@ public sealed class WorkforceOrchestratorTests
             return Task.CompletedTask;
         }
 
+        public AgentEvent[] Emits { get; init; } = [];
+
         private void Answer(string prompt)
         {
+            foreach (var item in Emits) _events.Writer.TryWrite(item);
             for (var i = 0; i < approvals.Length; i++)
                 _events.Writer.TryWrite(new ApprovalRequested { RequestId = i.ToString(), ToolName = approvals[i].Tool, Input = approvals[i].Input });
             if (reply(role, prompt) is { } text)

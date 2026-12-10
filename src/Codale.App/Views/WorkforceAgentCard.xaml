@@ -44,11 +44,27 @@
                         Attachments="{x:Bind Attachments}"
                         FontSize="13.5"
                         Text="{x:Bind Text}"
-                        Visibility="{x:Bind Attachments.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+                        Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToVisibility}}" />
                     <views:MarkdownView
                         BaseFontSize="13.5"
                         Markdown="{x:Bind Text}"
-                        Visibility="{x:Bind Attachments.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
+                        Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToInverseVisibility}}" />
+                    <!--  An expired MCP sign-in: the way to sign in again, then a retry once that is done.  -->
+                    <StackPanel
+                        Margin="0,6,0,0"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        Visibility="{x:Bind SignInVisibility}">
+                        <Button
+                            Click="OnSignInClick"
+                            Content="{x:Bind SignInButtonText}"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Tag="{x:Bind SignIn}" />
+                        <Button
+                            Click="OnRetryClick"
+                            Content="I've signed in, retry"
+                            Tag="{x:Bind SignIn}" />
+                    </StackPanel>
                 </StackPanel>
             </Grid>
         </DataTemplate>

@@ -59,7 +59,12 @@ public sealed partial class MultiAgentTab : UserControl
         _draft.PillInvoked += OnPillInvoked;
         _draft.SelectionChanged += OnDraftSelectionChanged;
         SuggestList.ItemsSource = _suggestions;
-        foreach (var card in Cards) card.NaturalHeightChanged += (_, _) => FitRows();
+        foreach (var card in Cards)
+        {
+            card.NaturalHeightChanged += (_, _) => FitRows();
+            card.SignInRequested += (_, signIn) => _ = SignInAsync(signIn);
+            card.RetryRequested += (_, signIn) => ViewModel.RetryAfterSignIn(signIn);
+        }
         Board.LayoutUpdated += (_, _) =>
         {
             if (_closed) return;
@@ -71,6 +76,27 @@ public sealed partial class MultiAgentTab : UserControl
 
     /// <summary>The gear was clicked: the window opens Settings on Agents, where each agent's CLI, account, model and effort are set.</summary>
     public event EventHandler? SettingsRequested;
+
+    /// <summary>A terminal tab should open with this command line (null: a plain shell) and title: an MCP server's sign-in for the CLI.</summary>
+    public event Action<string?, string>? TerminalRequested;
+
+    /// <summary>Signs a blocked task's MCP server in again, the way its route says.</summary>
+    private async Task SignInAsync(WorkforceSignIn signIn)
+    {
+        var route = signIn.Route;
+        switch (route.Kind)
+        {
+            case Codale.Agents.Workforce.McpSignInKind.Codale:
+                await ViewModel.SignInCodaleServerAsync(signIn);
+                break;
+            case Codale.Agents.Workforce.McpSignInKind.Connectors when route.Url is { } url:
+                await Windows.System.Launcher.LaunchUriAsync(new Uri(url));
+                break;
+            default:
+                TerminalRequested?.Invoke(route.Command, $"Sign in to {route.Display}");
+                break;
+        }
+    }
 
     /// <summary>The project window that owns this tab's file picker.</summary>
     public IWindowOwner? Owner { get; set; }

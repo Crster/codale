@@ -41,6 +41,20 @@ public sealed class McpServerSettings(string projectPath, ApplicationDatabase da
     private readonly McpHostExecutables _hosts = new(baseDirectory ?? AppContext.BaseDirectory, StagingRoot());
     private readonly AgentExtensionSettings _extensions = new(database);
 
+    /// <summary>
+    /// Runs the browser sign-in again for a server added in Settings with browser sign-in, keeping its connection. False when
+    /// no such server is set up any more (removed, disabled, or not a browser sign-in).
+    /// </summary>
+    public async Task<bool> ReconnectAsync(string name, CancellationToken ct)
+    {
+        var server = _extensions.Servers.FirstOrDefault(s => s.Name == name && s.Enabled && s.OAuthConnection is not null);
+        if (server is null) return false;
+        // The stored tokens are the ones that stopped working: drop them so the sign-in asks the browser again.
+        _extensions.ClearMcpLogin(server.OAuthConnection);
+        await _extensions.ConnectServerAsync(server, ct);
+        return true;
+    }
+
     /// <summary>Allow unless the user changed it; a global preference.</summary>
     public AgentToolMode BrowserMode
     {

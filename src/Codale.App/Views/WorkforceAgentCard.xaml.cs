@@ -45,6 +45,22 @@ public sealed partial class WorkforceAgentCard : UserControl
     /// <summary>The card was clicked: the tab grows it, or shrinks it if it is the grown one.</summary>
     public event EventHandler<WorkforceAgentItem>? Toggled;
 
+    /// <summary>The human chose to sign an MCP server in again from a blocked task's notice.</summary>
+    public event EventHandler<WorkforceSignIn>? SignInRequested;
+
+    /// <summary>The human signed the server in elsewhere and wants the blocked task retried.</summary>
+    public event EventHandler<WorkforceSignIn>? RetryRequested;
+
+    private void OnSignInClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is WorkforceSignIn signIn) SignInRequested?.Invoke(this, signIn);
+    }
+
+    private void OnRetryClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is WorkforceSignIn signIn) RetryRequested?.Invoke(this, signIn);
+    }
+
     public WorkforceAgentItem Agent
     {
         get => field!;

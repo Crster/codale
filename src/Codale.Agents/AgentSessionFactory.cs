@@ -13,7 +13,8 @@ public enum WorkforceSessionAccess
 
 internal sealed class WorkforceSessionBlockedException(string reason) : InvalidOperationException(reason);
 internal sealed class StaleWorkforceSessionException(string reason) : InvalidOperationException(reason);
-internal sealed record WorkforceProviderBlocked(string Reason) : AgentEvent;
+/// <summary>A specialist cannot go on. <paramref name="McpServer"/> names the MCP server whose sign-in expired, when that is the cause.</summary>
+internal sealed record WorkforceProviderBlocked(string Reason, string? McpServer = null) : AgentEvent;
 
 /// <summary>Shared inputs for launching a managed chat session.</summary>
 public sealed record AgentSessionRequest
