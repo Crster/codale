@@ -265,6 +265,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         /// <summary>Why it was never started, when a task it waited for did not succeed.</summary>
         public string? NotStarted;
 
+        /// <summary>Its exploration already answered it in full: this is reported in its place, and the task itself never runs.</summary>
+        public WorkforceTaskReport? AnsweredBy;
+
         /// <summary>The change the manager cleared when it delegated (its files; none means what the brief describes), or null.</summary>
         public IReadOnlyList<string>? Cleared;
 
@@ -286,7 +289,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         _schedule = schedule ?? new InMemoryWorkforceSchedule();
         _time = time ?? TimeProvider.System;
         _projectPath = projectPath;
-        _project = Path.GetFileName(projectPath.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : projectPath;
+        RemoveDrafts(projectPath);
+        _project =Path.GetFileName(projectPath.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : projectPath;
         foreach (var role in WorkforceRole.All)
         {
             var agent = new WorkforceAgent(role, factory, requestFor,
@@ -634,8 +638,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 }
 
                 var todo = delegation.Todo is { } named ? WorkOnTodoLocked(named, delegation.Task) : null;
-                // The manager may set the senior's and the designer's effort per task; every other role keeps its own.
-                var job = new Job(id, role, delegation.Task, batch, scheduleId, role.PerTaskEffort ? delegation.Effort : null, delegation.Early, todo);
+                // The manager sets every specialist's effort per task; the role's own is the fallback when it names none.
+                var job = new Job(id, role, delegation.Task, batch, scheduleId, delegation.Effort, delegation.Early, todo);
                 foreach (var earlier in after) job.After.Add(earlier.Id);
                 // The heavy roles start from context, not from a search: a junior gathers the code first, and the task starts with its
                 // findings in the brief. Not when the task builds on other reports, or the manager says the brief already carries them.
@@ -714,6 +718,12 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         try
         {
             await job.Start.Task.ConfigureAwait(false);
+            if (job.State == JobState.Cancelled && job.AnsweredBy is { } answer)
+            {
+                // The junior's exploration was the whole answer: it is the report, and the heavy role is not called.
+                turn = answer.Turn;
+                return;
+            }
             if (job.State == JobState.Cancelled)
             {
                 // Removed from the queue: it never started, and its outcome is this one report.
@@ -749,7 +759,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 // The report reaches the inbox before the task leaves the list, so the team never looks idle in between.
                 // The agent is released only now, after the agent's process has been torn down.
                 // An exploration reports to the task it explored for, not to the manager.
-                if (turn is not null && !job.Exploration) DeliverLocked(job.Batch, new(job.Id, job.Role, turn, job.ScheduleId), job.Early || job.Stopping, counted: !job.Early);
+                if (turn is not null && !job.Exploration)
+                    DeliverLocked(job.Batch, new(job.Id, job.AnsweredBy?.Role ?? job.Role, turn, job.ScheduleId), job.Early || job.Stopping, counted: !job.Early);
                 _tasks.Remove(job.Id);
                 _jobs.Remove(job.Id);
                 _queue.Remove(job);
@@ -757,7 +768,20 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 // (each then tells its own followers the same way, when its worker ends).
                 foreach (var follower in _queue.Where(q => q.State == JobState.Queued && q.After.Contains(job.Id)).ToArray())
                 {
-                    if (turn is { Failed: false })
+                    if (job.Exploration && turn is { Failed: false } && !job.Stopping && WorkforceProtocol.ExplorationAnswer(turn.Text) is { } answer)
+                    {
+                        // A question the exploration answered completely: the senior or designer is not called for it.
+                        if (WorkforceProtocol.WorkspaceFacts(turn.Text) is { } answerFacts)
+                            _notes.Add($"[Workspace facts from an exploration] {job.Role.Id} answered task {follower.Id} for the {follower.Role.Id}. Save what is durable:\n{answerFacts}");
+                        follower.AnsweredBy = new(job.Id, job.Role, turn with
+                        {
+                            Text = $"[Answered by {job.Role.Id}'s exploration; the {follower.Role.Id} was not needed]\n{answer}",
+                        });
+                        follower.State = JobState.Cancelled;
+                        _queue.Remove(follower);
+                        follower.Start.TrySetResult();
+                    }
+                    else if (turn is { Failed: false })
                     {
                         // The exploration's report stays with the task it was made for; its workspace facts go to the manager, who keeps them.
                         if (job.Exploration && WorkforceProtocol.WorkspaceFacts(turn.Text) is { } facts)
@@ -848,7 +872,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
         // The brief, then the reports of the tasks it waited for: with its memory, that is all the specialist knows.
         var prompt = WorkforceProtocol.WithMemory(
-            (cleared ? WorkforceProtocol.ClearedInAdvance(job.Cleared!) : "") + WorkforceProtocol.BriefWithResults(job.Brief, inputs), notes, "[Task from the Manager]");
+            (cleared ? WorkforceProtocol.ClearedInAdvance(job.Cleared!) : "") + WorkforceProtocol.BriefWithResults(job.Brief, inputs, job.Role), notes, "[Task from the Manager]");
 
         while (true)
         {
@@ -1075,6 +1099,22 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         return true;
     }
 
+    /// <summary>
+    /// The changes waiting for the human's decision now, oldest task first: those that need their authority and that they have
+    /// not answered yet. One the human approved that waits only for files in use is not listed: it is already answered.
+    /// </summary>
+    public IReadOnlyList<WorkforceClearanceRequest> PendingHumanClearances()
+    {
+        lock (_gate)
+        {
+            return [.. _jobs.Values
+                .Where(j => !j.Stopping && j.QueuedApproval is null && j.Clearance is { NeedsHuman: true }
+                    && j.Decision is { Task.IsCompleted: false })
+                .OrderBy(j => j.Id)
+                .Select(j => j.Clearance!)];
+        }
+    }
+
     /// <summary>The manager refuses a task's change: the task is told, and carries on without it.</summary>
     private void Refuse(WorkforceRefusalDraft refusal, IReadOnlyList<WorkforceTaskStatus> shown)
     {
@@ -1197,9 +1237,18 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 var pending = new WorkforceClearanceRequest(job.Id, role.Id, draft.Action, draft.Files, draft.Risk, draft.NeedsHuman);
                 job.Clearance = pending;
                 job.Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                request = pending;
-                if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
-                EnqueueLocked(new ClearanceItem(request));
+                if (role.PrefersGuides && !draft.NeedsHuman && draft.Files.Count > WorkforceRole.HeavyMaxFiles)
+                {
+                    // A heavy role hands off; it may make only a small edit itself. Refused at once, without a manager turn:
+                    // the agent finishes its hand-off, and the manager gives the work to a junior from its report.
+                    job.Decision.TrySetResult(new(false, WorkforceProtocol.HeavyEditRefusal(draft.Files.Count)));
+                }
+                else
+                {
+                    request = pending;
+                    if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
+                    EnqueueLocked(new ClearanceItem(request));
+                }
             }
 
             if (question is null)
@@ -1923,5 +1972,22 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         await StopAsync();
         lock (_gate) _disposed = true;
         foreach (var agent in _agents.Values) await agent.DisposeAsync();
+        RemoveDrafts(_projectPath);
+    }
+
+    /// <summary>
+    /// Removes the drafts folder earlier versions let the heavy roles write in the project, and .codale itself when that leaves it empty,
+    /// so nothing the team wrote for itself is committed or shipped. Best effort: a file in use stays until the next time.
+    /// </summary>
+    internal static void RemoveDrafts(string projectPath)
+    {
+        try
+        {
+            var drafts = Path.Combine(projectPath, WorkforceRole.DraftsFolder.Replace('/', Path.DirectorySeparatorChar));
+            if (Directory.Exists(drafts)) Directory.Delete(drafts, recursive: true);
+            var codale = Path.GetDirectoryName(drafts)!;
+            if (Directory.Exists(codale) && !Directory.EnumerateFileSystemEntries(codale).Any()) Directory.Delete(codale);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }

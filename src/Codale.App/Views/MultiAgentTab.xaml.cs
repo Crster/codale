@@ -1092,6 +1092,16 @@ public sealed partial class MultiAgentTab : UserControl
         if (sender is FrameworkElement { Tag: string id }) ViewModel.RemoveTodo(id);
     }
 
+    private void OnApproveApprovalClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: int taskId }) ViewModel.AnswerApproval(taskId, approve: true);
+    }
+
+    private void OnRefuseApprovalClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: int taskId }) ViewModel.AnswerApproval(taskId, approve: false);
+    }
+
     private void OnCancelScheduledClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: string id }) ViewModel.CancelScheduled(id);

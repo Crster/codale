@@ -307,8 +307,13 @@ public sealed class WorkforceOrchestratorTests
         await Until(() => factory.Prompts("manager").Any(p => p.Contains("needs the human's authority, and only the human can give it")));
         Assert.Single(factory.Prompts("devops"));
 
+        // The app can list it for the human, and the manager is told how the human answers it, not to answer it itself.
+        Assert.Equal([asked.TaskId], team.PendingHumanClearances().Select(c => c.TaskId));
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains($"/approve {asked.TaskId}") && p.Contains("Approve and Refuse buttons"));
+
         // Only the human's answer, given in the app, clears it.
         Assert.True(team.ResolveHumanClearance(asked.TaskId, true, "Yes, push it."));
+        Assert.Empty(team.PendingHumanClearances());
         await sent;
         var devops = factory.Prompts("devops");
         Assert.Equal(2, devops.Count);
@@ -383,7 +388,7 @@ public sealed class WorkforceOrchestratorTests
     [Theory]
     [InlineData("senior")]
     [InlineData("designer")]
-    public async Task A_heavy_role_may_implement_once_the_manager_clears_it(string heavy)
+    public async Task A_heavy_role_may_make_a_small_edit_once_the_manager_clears_it(string heavy)
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
@@ -400,11 +405,41 @@ public sealed class WorkforceOrchestratorTests
 
         await team.SendAsync("Redesign the footer");
 
-        // Nothing refuses it on the way: the request reaches the manager like anyone's, and the approval lets it edit.
+        // A one-file edit reaches the manager, which is reminded of the small-edit limit, and the approval lets it edit.
         Assert.Single(events.OfType<WorkforceClearanceRequested>());
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("does not implement: approve this only if it is a small, delicate edit"));
         var prompts = factory.Prompts(heavy);
         Assert.Equal(2, prompts.Count);
         Assert.StartsWith("[Clearance from the Manager] Approved", prompts[1]);
+    }
+
+    [Theory]
+    [InlineData("senior")]
+    [InlineData("designer")]
+    public async Task A_heavy_role_asking_to_change_many_files_is_refused_without_the_manager(string heavy)
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => $"<delegate to=\"{heavy}\" explored=\"true\">Plan large uploads.</delegate>",
+            "manager" when prompt.Contains("[Clearance request") => ApproveRequest(prompt),
+            "manager" => "Noted.",
+            _ when role == heavy && prompt.Contains("[Clearance from the Manager]") => "Result: hand-off written.\nGuide: ...",
+            _ when role == heavy => "<clearance files=\"src/Upload.cs, src/Api.cs, src/View.xaml\" risk=\"low\">Implement large uploads.</clearance>",
+            _ => "Done.",
+        });
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Support large uploads");
+
+        // Refused on the spot: the manager never sees the request, and the agent is told to finish its hand-off instead.
+        Assert.Empty(events.OfType<WorkforceClearanceRequested>());
+        Assert.DoesNotContain(factory.Prompts("manager"), p => p.Contains("[Clearance request"));
+        var prompts = factory.Prompts(heavy);
+        Assert.Equal(2, prompts.Count);
+        Assert.StartsWith("[Clearance from the Manager] Not approved: You asked to change 3 files.", prompts[1]);
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("hand-off written"));
     }
 
     [Fact]
@@ -465,6 +500,33 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task A_shell_command_whose_output_mentions_401_does_not_block_the_task()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"devops\">Run the server tests.</delegate>",
+            "manager" => "Noted.",
+            _ => "Done.",
+        })
+        {
+            Emits = role => role == "devops"
+                ?
+                [
+                    new ToolCallStarted { ToolUseId = "t1", ToolName = "Bash" },
+                    new ToolCallCompleted { ToolUseId = "t1", IsError = true, ResultText = "Expected 200 but got HTTP 401 Unauthorized: token expired" },
+                ]
+                : [],
+        };
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Run the server tests");
+
+        Assert.Empty(events.OfType<WorkforceBlockedTask>());
+    }
+
+    [Fact]
     public void Each_kind_of_mcp_server_gets_its_own_way_to_sign_in()
     {
         var codale = McpSignIn.For("codale-custom-figma", "claude", @"C:\acct");
@@ -490,14 +552,16 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public void The_heavy_roles_prefer_guides_and_are_told_they_may_explore_implement_and_look()
+    public void The_heavy_roles_prefer_guides_and_are_told_they_hand_off_instead_of_implementing()
     {
         Assert.True(WorkforceRole.Find("senior")!.PrefersGuides);
         Assert.True(WorkforceRole.Find("designer")!.PrefersGuides);
         Assert.False(WorkforceRole.Find("junior")!.PrefersGuides);
         var designer = WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("designer")!, "shop");
-        Assert.Contains("Nothing is forbidden to you", designer);
-        Assert.DoesNotContain("never implement", designer, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("You do not implement", designer);
+        Assert.Contains("about 30 lines or fewer, in at most two files", designer);
+        Assert.Contains("You do not implement", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("senior")!, "shop"));
+        Assert.DoesNotContain("You do not implement", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("junior")!, "shop"));
         // The designer's exploration also says how to reach the screen, so a screenshot is one step.
         Assert.Contains("Reaching it:", WorkforceProtocol.ExplorationBrief(WorkforceRole.Find("designer")!, "Restyle the card."));
         Assert.DoesNotContain("Reaching it:", WorkforceProtocol.ExplorationBrief(WorkforceRole.Find("senior")!, "Plan the cache."));
@@ -804,14 +868,14 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public async Task The_senior_runs_each_task_at_the_effort_the_manager_set_and_the_juniors_always_on_low()
+    public async Task Every_specialist_runs_each_task_at_the_effort_the_manager_set_or_its_own_default()
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]\nBuild it") =>
-                "<delegate to=\"senior\" effort=\"low\">Review it.</delegate><delegate to=\"junior\" effort=\"high\">Build it.</delegate>",
+                "<delegate to=\"senior\" explored=\"true\" effort=\"low\">Review it.</delegate><delegate to=\"junior\" effort=\"high\">Build it.</delegate>",
             "manager" when prompt.Contains("[Message from the human]\nBuild again") =>
-                "<delegate to=\"senior\">Plan it.</delegate><delegate to=\"junior2\" effort=\"medium\">Build again.</delegate>",
+                "<delegate to=\"senior\" explored=\"true\">Plan it.</delegate><delegate to=\"junior2\" effort=\"medium\">Build again.</delegate>",
             "manager" => "Done.",
             _ => "Result: " + role + " finished.",
         });
@@ -823,10 +887,12 @@ public sealed class WorkforceOrchestratorTests
         // Once the team is idle the senior's CLI ends, so each job starts its own session: one at the manager's level and one at its default.
         // The factory keeps its sessions in a bag, so the levels are compared sorted.
         var levels = factory.Sessions.Where(s => s.Role == "senior").Select(s => s.SpawnEffort).Order().ToList();
-        Assert.Equal(["high", "low"], levels);
-        // An effort written on a junior's task changes nothing.
-        Assert.All(factory.Sessions.Where(s => s.Role is "junior" or "junior2"), s => Assert.Equal("low", s.SpawnEffort));
-        Assert.All(factory.Sessions.Where(s => s.Role is "junior" or "junior2"), s => Assert.Empty(s.EffortSwitches));
+        Assert.Equal(["low", "medium"], levels);
+        // The juniors take the manager's effort too.
+        Assert.Equal("high", factory.Sessions.First(s => s.Role == "junior").SpawnEffort);
+        Assert.Equal("medium", factory.Sessions.First(s => s.Role == "junior2").SpawnEffort);
+        // The manager runs on medium.
+        Assert.All(factory.Sessions.Where(s => s.Role == "manager"), s => Assert.Equal("medium", s.SpawnEffort));
     }
 
     [Fact]
@@ -875,6 +941,114 @@ public sealed class WorkforceOrchestratorTests
         await team.SendAsync("Review it");
         Assert.Equal(before, factory.Prompts("junior").Count + factory.Prompts("junior2").Count);
         Assert.Equal(2, factory.Prompts("senior").Count);
+    }
+
+    [Fact]
+    public async Task An_exploration_that_fully_answers_the_question_skips_the_senior()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") =>
+                "<delegate to=\"senior\" effort=\"low\" id=\"q\">Where is the upload size limit set?</delegate>" +
+                "<delegate to=\"junior2\" after=\"q\">Raise the limit the report names.</delegate>",
+            "manager" => "Done.",
+            "junior" or "junior2" when prompt.Contains("[Exploration for the Senior Developer]") =>
+                "**" + WorkforceProtocol.ExplorationAnsweredMarker + "**\nThe limit is MaxUpload in src/Upload.cs:9.\nWorkspace:\n- Uploads live in src/Upload.cs",
+            _ => "Result: " + role + " finished.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Where is the upload limit?");
+
+        // The senior never ran: the junior's answer is the task's report, and reaches what waited for it.
+        Assert.Empty(factory.Prompts("senior"));
+        var manager = factory.Prompts("manager");
+        Assert.Contains(manager, p => p.Contains("The limit is MaxUpload in src/Upload.cs:9.") && p.Contains("the senior was not needed"));
+        Assert.DoesNotContain(manager, p => p.Contains(WorkforceProtocol.ExplorationAnsweredMarker));
+        Assert.Contains(factory.Prompts("junior2"), p => p.Contains("Raise the limit") && p.Contains("MaxUpload in src/Upload.cs:9"));
+        Assert.Contains(manager, p => p.Contains("Uploads live in src/Upload.cs"));
+    }
+
+    [Fact]
+    public async Task A_junior_after_the_senior_gets_its_report_as_a_final_hand_off_and_the_tester_does_not()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") =>
+                "<delegate to=\"senior\" id=\"plan\" explored=\"true\" effort=\"low\">Chunked or multipart for uploads over 100 MB in src/Upload.cs?</delegate>" +
+                "<delegate to=\"junior\" id=\"build\" after=\"plan\">Implement the senior's decision in src/Upload.cs.</delegate>" +
+                "<delegate to=\"tester\" after=\"plan,build\">Check large uploads.</delegate>",
+            "manager" => "Done.",
+            "senior" => "Result: chunked, 8 MB chunks.",
+            _ => "Result: " + role + " finished.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+
+        await team.SendAsync("Support large uploads");
+
+        var junior = Assert.Single(factory.Prompts("junior"));
+        Assert.Contains("[Hand-off of task 1 from senior: its decisions are made. Implement them as written", junior);
+        Assert.Contains("chunked, 8 MB chunks", junior);
+        var tester = Assert.Single(factory.Prompts("tester"));
+        Assert.Contains("[Report of task 1 from senior, which this task builds on]", tester);
+        Assert.Equal("low", factory.Sessions.First(s => s.Role == "senior").SpawnEffort);
+
+        var manager = WorkforceProtocol.ManagerInstructions("shop");
+        Assert.Contains("Ask them narrow questions, not open assignments", manager);
+        Assert.Contains("Medium when you leave it out.", manager);
+        Assert.DoesNotContain("High when you leave it out.", manager);
+        Assert.Contains("Keep the hand-off to about 40 lines", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("senior")!, "shop"));
+        Assert.Contains("A hand-off's decisions are final", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("junior")!, "shop"));
+    }
+
+    [Fact]
+    public void Leftover_drafts_are_removed_and_nothing_else_in_codale_is_touched()
+    {
+        var root = Directory.CreateTempSubdirectory("codale-drafts").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".codale", "drafts"));
+            File.WriteAllText(Path.Combine(root, ".codale", "drafts", "upload-guide.md"), "guide");
+            WorkforceOrchestrator.RemoveDrafts(root);
+            Assert.False(Directory.Exists(Path.Combine(root, ".codale")));
+
+            Directory.CreateDirectory(Path.Combine(root, ".codale", "drafts"));
+            File.WriteAllText(Path.Combine(root, ".codale", "keep.json"), "{}");
+            WorkforceOrchestrator.RemoveDrafts(root);
+            Assert.False(Directory.Exists(Path.Combine(root, ".codale", "drafts")));
+            Assert.True(File.Exists(Path.Combine(root, ".codale", "keep.json")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void No_role_is_told_to_write_guides_or_drafts_into_the_project()
+    {
+        foreach (var role in WorkforceRole.Specialists)
+        {
+            var instructions = WorkforceProtocol.SpecialistInstructions(role, "shop");
+            Assert.DoesNotContain(WorkforceRole.DraftsFolder, instructions);
+            Assert.Contains("Keep the workspace clean", instructions);
+        }
+        Assert.DoesNotContain("the exact code", WorkforceProtocol.ManagerInstructions("shop"));
+        // The juniors are trusted with the work; the heavy roles are a last resort, never a default step.
+        var manager = WorkforceProtocol.ManagerInstructions("shop");
+        Assert.Contains("Trust the juniors", manager);
+        Assert.Contains("The senior and the designer are a last resort, never a step in the process", manager);
+        Assert.Contains("UI and UX work goes to the juniors too", manager);
+        Assert.DoesNotContain("Bring in the senior for hard thinking", manager);
+        Assert.DoesNotContain("the designer writes the guide", manager);
+        Assert.DoesNotContain("<delegate to=\"designer\"", manager);
+        Assert.Contains("Implementation goes straight to the juniors", WorkforceProtocol.ManagerInstructions("shop"));
+    }
+
+    [Fact]
+    public void Only_a_report_that_opens_with_the_marker_counts_as_an_answer()
+    {
+        Assert.Null(WorkforceProtocol.ExplorationAnswer("Files:\n- src/A.cs"));
+        Assert.Null(WorkforceProtocol.ExplorationAnswer("Files: src/A.cs\n" + WorkforceProtocol.ExplorationAnsweredMarker + "\nIt is in A."));
+        Assert.Null(WorkforceProtocol.ExplorationAnswer(WorkforceProtocol.ExplorationAnsweredMarker));
+        Assert.Equal("It is in A.", WorkforceProtocol.ExplorationAnswer("\r\n" + WorkforceProtocol.ExplorationAnsweredMarker + "\r\nIt is in A."));
     }
 
     [Fact]
@@ -975,11 +1149,13 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public void The_designer_and_the_senior_have_an_auto_effort_dial()
+    public void The_manager_dials_every_specialists_effort_and_runs_on_medium()
     {
-        Assert.True(WorkforceRole.Find("designer")!.PerTaskEffort);
-        Assert.True(WorkforceRole.Find("senior")!.PerTaskEffort);
-        Assert.False(WorkforceRole.Find("junior")!.PerTaskEffort);
+        Assert.Equal("medium", WorkforceRole.Manager.Effort);
+        var manager = WorkforceProtocol.ManagerInstructions("shop");
+        Assert.Contains("Set effort=\"low|medium|high\" on every task, for every specialist", manager);
+        Assert.Contains("Raising a junior to medium is far cheaper than calling the senior", manager);
+        Assert.Equal("medium", WorkforceProtocol.Parse("<delegate to=\"junior\" effort=\"medium\">Build.</delegate>").Delegations.Single().Effort);
         Assert.True(WorkforceProtocol.Parse("<delegate to=\"designer\" explored=\"yes\">Look.</delegate>").Delegations.Single().Explored);
     }
 

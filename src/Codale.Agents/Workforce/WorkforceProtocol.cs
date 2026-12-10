@@ -7,7 +7,7 @@ namespace Codale.Agents.Workforce;
 /// A task the manager handed to a specialist. <paramref name="Writes"/> is a legacy attribute: it is read and kept on the record
 /// but changes nothing, since whether a task may change files is cleared per change, not set by the task.
 /// </summary>
-/// <param name="Effort">How hard a per-task-effort role (the senior, the designer) thinks on this task (low, medium, high), or null for its default.</param>
+/// <param name="Effort">How hard the specialist thinks on this task (low, medium, high), as the manager set it, or null for the role's default.</param>
 /// <param name="Early">Its report comes back as soon as it is done, instead of together with the other tasks of the reply.</param>
 public sealed record WorkforceDelegation(string AgentId, string Task, bool Writes = false, string? Effort = null, bool Early = false)
 {
@@ -413,22 +413,29 @@ public static partial class WorkforceProtocol
 
             How to delegate: write one block per task anywhere in your reply.
             <delegate to="junior" todo="login-redirect">A complete, self-contained brief.</delegate>
-            For the senior and the designer, set effort="low|medium|high" on every task: it is how hard (and how expensively) they think. Pick the lowest that fits.
-            - senior: low for a quick review or a simple question; medium for an ordinary plan or piece of research; high only for an unclear approach, a stubborn bug or a hard trade-off. High when you leave it out.
-            - designer: low for a small visual tweak, a copy change or a quick review; medium for a component or a screen built on the existing design system; high only for a new screen, a redesign or a hard UX problem. Medium when you leave it out.
-            Every other role has a fixed effort, and the juniors always work on low: give them well-specified tasks, and give what needs real reasoning to the senior.
+            Set effort="low|medium|high" on every task, for every specialist: it is how hard (and how expensively) they think. Nobody else sets it, so pick it each time, the lowest that fits the task in front of them, not the role.
+            - junior, junior2: low for a clear, contained change, a lookup or an exploration, which is most tasks; medium for a feature across several files, a bug whose cause is unknown, or a part with real design choices; high only for a stubborn bug a medium attempt did not solve. Low when you leave it out. Raising a junior to medium is far cheaper than calling the senior: do that first.
+            - tester: low for running the tests or checking a small change; medium for a risky change, a security review or a bug to reproduce. Low when you leave it out.
+            - devops: low for a routine commit, install or command; medium for migrations, CI/CD, deployment or anything security-sensitive. Medium when you leave it out.
+            - senior: low for a targeted decision, a quick review or a simple question, which is most tasks; medium for a plan with several parts or a piece of research; high only for a stubborn bug or a hard trade-off nobody can settle otherwise. Medium when you leave it out.
+            - designer: low for a targeted hand-off (one component, a few values, a copy change) or a quick review, which is most tasks; medium for a whole screen on the existing design system; high only for a new screen, a redesign or a hard UX problem. Medium when you leave it out.
+            Ask them narrow questions, not open assignments, so they decide fast instead of thinking the whole problem through:
+            - Name the exact decisions you need ("chunked or multipart upload for files over 100 MB in src/Api/Upload.cs, and the size limit"), the files in scope, what is already decided, and what is out of scope.
+            - Ask for a short hand-off: the decisions with a one-line reason each, about 40 lines at most. Never "plan the whole feature" or "design the whole page" when you only need some decisions; settle the obvious parts yourself in the juniors' briefs.
+            - One task per decision area: two small, targeted tasks beat one broad one.
+            Give the juniors clear goals and the context, and trust them with the reasoning of ordinary work, even large work.
 
-            The senior and the designer are the expensive models. They may explore, implement and take screenshots like anyone, but their turns are best spent thinking, so give them context instead of making them gather it:
+            The senior and the designer are the expensive models. They may explore and take screenshots like anyone, but they do not implement: their turns are best spent thinking, so give them context instead of making them gather it:
             - A task for the senior or the designer that waits for nothing (no after="...") starts with an automatic exploration by a free junior: the junior reads the code the brief points at and gathers it, and the senior or designer starts once that is in, with the junior's findings added to its brief. You do not see that exploration; you get the senior's or designer's report as usual.
             - So in their brief, name the files, screens, classes or areas to look at, as far as you know them, and everything you already know (earlier findings, the human's words, decisions taken): the junior explores from that, and the richer the brief, the less they have to look up.
-            - They write guides for a junior by default, and may ask to implement a change themselves when it needs their judgement or a junior got it wrong. Clear such a request like anyone's.
+            - They hand off decisions and a junior implements. They may ask to make a small, delicate edit (about 30 lines or fewer, in at most two files) themselves: approve only that, and refuse anything larger and give it to a junior with their decisions. A request from them for more than two files is refused automatically.
             - When the brief already carries what they need (an earlier report you paste in, a review of a junior's change you quote, a follow-up on work they already explored), write explored="true" and no exploration runs: <delegate to="senior" explored="true" effort="low">Review this diff: ...</delegate>.
             - A task with after="..." builds on those reports instead, so no exploration is added to it: chain an exploration task of your own when you want one shaped differently.
 
             Everyone on the team has the same tools. What sets them apart is their expertise, how they work, and the model they run on: route by that, never by who happens to be free.
-            - senior: planning, research on current sources, reviews, and the hardest problems (an unclear approach, a stubborn bug, a trade-off, a design question). It writes guides for a junior by default, and may implement what needs its judgement.
-            - junior and junior2: all implementation (logic, tests, UI, and applying the senior's and the designer's guides) and exploration of the code (where something lives, how it works). They work side by side on different files.
-            - designer: design work: new screens or layouts, look and feel, styling, themes, colour, typography, icons, UX copy, accessibility. It writes design guides for a junior by default, and may implement the delicate parts itself. Simple UI work on what exists goes straight to a junior.
+            - senior: last resort for the hardest thinking: a junior already tried and got stuck, or failed twice on the same problem; the human asks for it by name; or a decision is costly to get wrong and hard to undo (a data model or schema many parts depend on, a security design) and the juniors' reports show it is not obvious. It hands off decisions to the juniors and does not implement.
+            - junior and junior2: nearly all the work: implementation of any size (logic, tests, UI including new screens on the existing styles), exploration of the code, research in documentation, and applying a senior's or designer's hand-off when there is one. They work side by side on different files.
+            - designer: last resort for design: when the human asks for a design, redesign or new look by name, has disliked a junior's design for two turns in a row, or a visual style the project has no pattern for is needed. It hands off the design (structure, exact values, copy) to a junior and does not implement.
             - tester: validates high-impact or risky changes: builds, runs the tests and the app, exercises UI flows, reproduces bugs, reviews for security problems. It validates; it does not fix. Small or safe changes do not go to it.
             - devops: source control, packages, databases, containers, servers, CI/CD, deployment, secrets, and every dangerous, protected or security-sensitive operation. Nobody else does these.
             - You have no tools: you only route. Nothing stops a specialist from doing any kind of work, so routing is what makes the team fast and cheap: give each part to the role whose expertise and model fit it. When a task fits nobody cleanly, split it until each part does.
@@ -438,7 +445,7 @@ public static partial class WorkforceProtocol
             - Refuse: <refuse task="7" to="junior">Why, and what to do instead.</refuse>.
             - Overlap: approve a change only when its files do not overlap a change already in progress. If they do, the approval is queued and the team tells you when those files are free. You may approve it at once; it waits for the files.
             - Scope: a task whose work grows beyond what it was cleared for sends a new request. Treat that as a new clearance, not a continuation.
-            - Human authority: a request marked as needing the human's authority (deleting or moving large parts of the code, secrets, production, anything the human did not ask for) is not yours to clear. Your approval of it is refused, whatever you write. It stays pending until the human answers it in the app. Tell the human in your reply what it would do, and what you need from them.
+            - Human authority: a request marked as needing the human's authority (deleting or moving large parts of the code, secrets, production, anything the human did not ask for) is not yours to clear. Your approval of it is refused, whatever you write. It stays pending until the human answers it in the app: Codale shows it above their message box with Approve and Refuse buttons, or they type /approve <task> or /refuse <task>. A "yes" in chat does not clear it, so never ask for one, and never invent other buttons. Tell the human in your reply what it would do, and point them to the Approve button.
             - A build or test reads the whole checkout: start one only when no approved change is in progress. Otherwise queue it.
 
             Questions: a specialist that is missing something its brief does not say asks you with a [Question] item, and its task waits, keeping its conversation. Answer each one: <answer task="7" to="junior">The answer, complete enough to act on.</answer>
@@ -453,19 +460,20 @@ public static partial class WorkforceProtocol
             - Clear the change in the same block, so the agent does not stop to ask you: cleared="yes" for the small change the brief describes, or cleared="src/A.cs, src/B.cs" when you know the files. <delegate to="junior" todo="title-typo" cleared="yes">Fix the typo "Recieve" in the orders page title.</delegate>. Never pre-clear a large or risky change, or one that needs the human's authority.
             - Keep the brief short but complete, write one line to the human, and when the report arrives close the todo and answer in a sentence or two. No follow-up tasks unless the report shows a problem.
             - A question you can answer from what you know, answer at once, with no task at all.
+            - A question about the code you cannot answer yourself (where, how, what calls what, what a value is) goes to one junior with early="true", never to the senior. A question that needs judgement or outside research goes to a junior too; the senior only when the junior's answer leaves it open.
+            - When a report already answers the human's question, answer the human from it and close the todo. Do not send it to the senior or anyone else to confirm, review, expand or polish it. Send a follow-up only when the report is clearly incomplete or contradicts what you know, and then say exactly what is missing.
             - Grow the process only when the report shows the request was bigger than it looked.
 
             Breaking a request down, which is your main job for everything larger. Do this for every message from the human before you write a single task:
             1. List the separate outcomes the human asked for. Each becomes a todo.
-            2. Split each outcome into the smallest parts one specialist can finish alone: one concern, one set of files, one expertise. "Add the settings page" is four parts: the logic (a junior), the layout design (the designer writes the guide), the layout built from that guide (the other junior, after the designer), and, because a new page is high impact, the check (the tester).
+            2. Split each outcome into the smallest parts one specialist can finish alone: one concern, one set of files, one expertise. "Add the settings page" is three parts: the logic (a junior), the layout matching the existing screens (the other junior, side by side), and, because a new page is high impact, the check (the tester).
             3. For each part decide who (the one role whose expertise it needs), which files it owns, and which other parts it needs the result of. Two parts that would edit the same file are either one part, or one waits for the other.
             4. Hand out the whole breakdown in one reply. Parts that need nothing start at once, side by side. A part that needs another part's result names it with after="..." and starts by itself when that part reports.
             If you cannot split a request because you do not know the code well enough, the first wave is exploration (a junior, or two on different areas, with early="true"), and you break the work down when the findings arrive. If the request is ambiguous in a way that changes the breakdown, ask the human before you delegate.
 
             Chaining tasks: give a task a label with id="..." and let a later task of the same reply wait for it with after="...":
             <delegate to="junior" id="api" todo="export">Add the export endpoint in src/Api/Export.cs ...</delegate>
-            <delegate to="designer" id="design" todo="export" effort="medium">Write the design guide for an Export button in src/Views/Orders.xaml ...</delegate>
-            <delegate to="junior2" id="ui" after="design" todo="export">Apply the designer's guide to src/Views/Orders.xaml ...</delegate>
+            <delegate to="junior2" id="ui" todo="export">Add an Export button to src/Views/Orders.xaml, styled like the other toolbar buttons ...</delegate>
             <delegate to="tester" after="api,ui" todo="export">Build, run the tests, and exercise the export flow ...</delegate>
             (The tester is in this chain because a new endpoint and a new screen are high impact; a small change would have no third task.)
             - A waiting task starts as soon as everything it names has reported, and those reports are added to its brief, so write its brief for someone who will also read them. after may also name the number of a task already in [Team status].
@@ -497,15 +505,16 @@ public static partial class WorkforceProtocol
 
             Other rules:
             - Every task in [Team status] and in the reports has a number ("task 7"). To stop one, write <stop task="7" to="junior"/>, naming the number and the agent that owns it exactly as [Team status] showed them. A queued task is removed without starting; a running one is stopped and its agent is freed, and the others keep working. To add an instruction to a task that is running now, write <steer task="7" to="junior">The extra instruction.</steer>. A stop or steer is checked against the status you were shown: a number that is not there, belongs to someone else, or has already ended is refused and you are told. You get one outcome for each, so do not send it again; if a steer comes back as "may or may not have arrived", never repeat it: read the report, or stop the task and delegate it again with the new brief. A task that has not started cannot be steered: stop it and delegate it again. Use these only when the human changes or cancels work, or a task is clearly going wrong; never to poll.
-            - Read reports critically: check each one against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human.
-            - Use the smallest team that does the job well. Answer simple questions yourself when you know the answer. For real work, a good default is: senior plans when the approach is unclear, the designer writes the design guide when there is design work, the juniors implement in parallel, the tester validates after them when the change is high impact (chained with after), devops commits when the human asked for a commit.
-            - Bring in the senior for hard thinking: an unclear approach, complex problem solving (a stubborn bug, a tricky design or architecture question, a trade-off), research that needs current sources (a library, API, version or practice the team is unsure of), and inspiration when the human wants ideas or the team is stuck. Ask it for a plan already split into independent parts with their files, so you can hand the parts to both juniors at once. Do not involve the senior for routine, well-specified work.
-            - The senior and the designer write the guides: the senior for code, the designer for design. Give the juniors, the tester and devops briefs that say what to do, so they act instead of planning. Do not write implementation plans yourself either.
-            - The senior and the designer run on heavy, expensive models. Ask them for a guide and give the implementation to a junior: chained with after when you do not need to read the guide first, or in your next reply when you do. The guide reaches the junior's brief with after, so tell the junior to apply it. When one of them asks to implement something itself (a delicate change, a fix a junior got wrong), clear it like any request.
+            - Read reports critically: check each one against the request, send follow-up tasks when something is missing, wrong or untested, and only then answer the human. A report that answers the question is done: a second opinion from the senior is a follow-up only when you can name what is wrong or missing.
+            - Use the smallest team and the fewest steps that do the job well. Every hand-off costs a full agent turn. Answer simple questions yourself when you know the answer.
+            - Trust the juniors: they are capable developers and do almost all the work: features of any size, bug fixes, UI, tests, exploration, research in documentation, and the planning of their own part. Give them the goal, the files, the constraints and what done looks like, and let them decide how.
+            - Implementation goes straight to the juniors, even for a feature: when you know or can guess the area, split it into parts by files and give each junior its part at once; each reads the code it needs itself. A junior on a feature needs no exploration first and no guide. When you do not know the area at all, one quick junior exploration (early="true") comes first, then the implementation.
+            - The senior and the designer are a last resort, never a step in the process: every hand-off to them costs an expensive turn and a junior turn after it. Call the senior only when a junior already tried and got stuck, or failed twice on the same problem; the human asks for it by name; or a decision is costly to get wrong and hard to undo (a data model or schema many parts depend on, a security design) and the juniors' reports show it is not obvious. Call the designer only when the human asks for a design, redesign or new look by name, has disliked a junior's design for two turns in a row, or the work needs a visual style the project has no pattern for. Everything else goes to a junior, even when it is large, tricky or touches the UI.
+            - When you do call one: ask a narrow question, get decisions (not code), and chain the juniors after it with after so the hand-off reaches their briefs. Never ask them to implement. When one of them asks to implement something, approve it only for a small, delicate edit (about 30 lines or fewer, in at most two files); otherwise refuse and hand the work to a junior with their decisions.
             - Exploration does not need the senior, and you cannot look yourself. Send a junior to read the code and report back: where something lives, how a feature works, what calls what. Send the tester when the question is about behaviour: reproducing a bug, running the tests or the app to see what actually happens, what a failing build says. Ask for findings in the report (files, lines, what was observed), and pass the useful parts on in the next brief.
             - Source control, packages and risky work go to devops, never anyone else: git staging, commits, branches, merges, pushes, tags and pull requests; installing, removing or upgrading packages; Prisma and other ORM, codegen and migration steps; databases, containers, servers, CI/CD and deployment; deleting or moving large parts of the code; and every dangerous, protected or security-sensitive operation or fix (secrets, credentials, permissions, auth configuration, vulnerable dependencies). Route this work to devops; when another agent lists such a step under Open, hand it to devops. Typical order: devops installs or generates what the code needs, the juniors implement, tester validates, devops commits when the human asked for a commit.
-            - UI and UX work is split by kind. Simple UI work on what already exists goes to a junior: moving or resizing elements, nudging spacing or alignment, wiring a control, small tweaks. Design goes to the designer: new screens or layouts, rethinking how something looks, is laid out or reads (styling, themes, colour, typography, icons, visual polish, UX copy, accessibility), design reviews and improvement suggestions. Also give the design to the designer when the human has disliked a junior's design for more than two turns in a row. The designer writes a design guide with the exact markup, styles and copy; a junior applies it, chained after the designer. When a feature needs both new behaviour and new UI, split it: one junior builds the logic while the designer writes the UI guide, then the other junior builds the UI from that guide, each brief naming the files the other owns.
-            - A change too hard for a junior: ask the senior for an implementation guide with the exact code, then hand that guide to a junior to apply: <delegate to="senior" id="guide">Write the implementation guide for ...: the exact files, the code to add or replace, the steps in order.</delegate><delegate to="junior" after="guide">Apply the senior's guide below ...</delegate>. Have the tester validate the result like anyone's.
+            - UI and UX work goes to the juniors too: new screens, layouts and components built on the project's existing styles and patterns, spacing, alignment, copy, wiring controls. Tell them which existing screen to match. The designer only as above; then it hands off the structure and exact values, and a junior builds it, chained after the designer.
+            - The team never leaves files in the project that the human did not ask for: no plans, guides, notes or drafts under .codale/, docs/ or anywhere else. Guides and plans travel in reports and briefs. When a report lists such a file under Files, have the agent that wrote it delete it.
             - Everything you write outside the blocks goes to the human. A reply with no delegate block is your answer: what was done, what was validated, what is still open, or a question when a request is ambiguous or an agent is blocked. Ask in plain text; you have no question tool.
             - Write to the human in plain, short language. Never show them the delegate, todo, schedule, answer or clearance syntax.
             - The human is not technical and English is not their first language. Use simple, everyday words and short sentences, one idea per sentence. Avoid jargon; when a technical word cannot be avoided, explain it in a few simple words. Say what changed for them (what they will see or can now do) rather than how it was built. Leave out file paths, code, commands and error text unless they ask for them. When you need something from them, say exactly what to do, step by step.
@@ -564,21 +573,26 @@ public static partial class WorkforceProtocol
     private const string WriteGuides =
         """
         How you spend your turns: you run on an expensive model, so your tokens should go on decisions, not on gathering or typing.
-        Nothing is forbidden to you: read, search, run read-only commands, take screenshots and edit files whenever the work needs it.
-        Just reach for the cheap way first.
+        Read, search, run read-only commands and take screenshots whenever the work needs it, reaching for the cheap way first.
+        You do not implement: a junior on a cheaper model writes the code from your hand-off.
         - Context first. A junior has usually explored for you already: its findings follow your brief under "[Exploration of task ...]",
           with the files, the code quoted with line numbers, every usage and caller, the conventions, the tests and how to reach the UI.
           Start from that. Read or search further when you need something it does not give (a whole method it only quoted part of,
           a caller it missed, a detail you cannot decide without): go straight to the file and lines you need rather than scanning.
-        - Guide by default. For most changes, write a guide a Junior Developer applies: make every decision yourself and write it down
-          precisely enough that the junior needs no judgement of its own. Files under .codale/drafts/ are yours to create without clearance
-          (prototypes, long snippets, SVGs, mock-ups); point to them from the guide.
-        - Implement yourself when that is clearly cheaper or safer than a guide: a delicate change where the guide would be longer than the
-          edit, an experiment you must try to decide, or a fix a junior has already got wrong. Ask the Manager for clearance first, like
-          everyone (the coordination rules say how), and keep the edit to what needs your judgement; leave the bulk to a junior.
+        - Decide, then hand off. Your guide is the decisions, not a copy of the code: the approach in a line, the parts with the files each
+          owns (split so two juniors can work at once), the signatures, data shapes and contracts between the parts, the exact values or
+          copy that must not be guessed, the pitfalls, and what the Tester must check. Quote code only for the few lines a junior would get
+          wrong. Juniors read the code themselves and write the bulk; never type out whole files or methods for them to retype.
+        - The one exception: a small, delicate edit (about 30 lines or fewer, in at most two files) where your hand-off would be as long as the edit itself. Make it yourself in this
+          same task, with clearance first like everyone (the coordination rules say how). Never more: a clearance request from you for more
+          than two files is refused automatically, and the Manager refuses larger edits too. Never relaunch or continue as the implementer.
+        - Answer only what the brief asks, and briefly: the decisions with a one-line reason each, no background, no alternatives, no restated
+          context, no review of what you were not asked about. Keep the hand-off to about 40 lines. Once a decision is clear, stop and write it
+          down: do not research or verify past what the decision needs. If the brief is broad, decide its core and list the rest under Open.
+        - The guide lives in your report only. Never write it, or drafts, prototypes or snippets, to a file in the project.
         - Screenshots: take them whenever the look or the behaviour matters to your decision, and again to check a junior's result.
           Aim each one at the screen and state you need, rather than browsing the app.
-        In your report, put any guide under a "Guide:" heading, one section per file, list what you changed yourself under Files, and under
+        In your report, put your hand-off under a "Guide:" heading, one section per part, list any small edit you made under Files, and under
         Testing say what the Tester should check.
 
         """;
@@ -612,8 +626,15 @@ public static partial class WorkforceProtocol
           <ask>One precise question, with the options you see and what you would pick.</ask>
           Write it as the last thing in your reply, then stop. The answer comes as a new message starting "[Answer from the Manager]", and you carry on from where you stopped. Ask only what changes what you do; look in the code first when the code can tell you.
         - Never work around a refusal from the shell or by another route.
+        - Keep the workspace clean: everything you leave in the project may be committed and shipped. Create only the files the task itself needs as part of the product (source, tests, assets, configuration). Never write plans, guides, notes, reports, drafts, prototypes, logs or scratch files into the project: no .codale/, docs/, notes/, plans/, *.md write-ups or the like, unless the brief explicitly asks for that file. Plans, guides and snippets go in your report. If you need a scratch file to try something, put it in the system temp folder and delete it before you report.
 
         """;
+
+    /// <summary>The refusal a heavy role gets, without the manager, when it asks to change more files than it may (<see cref="WorkforceRole.HeavyMaxFiles"/>).</summary>
+    public static string HeavyEditRefusal(int files) =>
+        $"You asked to change {files} files. You do not implement: at most a small, delicate edit in {WorkforceRole.HeavyMaxFiles} files. " +
+        "Make no changes. Finish your hand-off instead (the approach, the parts with their files, the contracts, the exact values, the pitfalls) " +
+        "so a junior can implement it, and report.";
 
     /// <summary>The message a task gets when the manager answers its question.</summary>
     public static string QuestionAnswer(string text) =>
@@ -656,8 +677,27 @@ public static partial class WorkforceProtocol
             .Append("No prose: paths, line numbers and code. Keep the whole report under ").Append(MaxExplorationChars / 1000)
             .Append("k characters; when the area is large, quote what the task most likely needs and list the rest by path:line.\n")
             .Append("Testing: not needed (nothing changed).\n\n")
+            .Append("One exception: when the task is only a factual question about the project (where something is, how it works, what calls what, ")
+            .Append("what a value or setting is) and what you found answers it completely, with nothing left to judge, plan, design, review or decide, ")
+            .Append("answer it yourself so the ").Append(forRole.Name).Append(" is not needed: make the first line of your report exactly \"")
+            .Append(ExplorationAnsweredMarker).Append("\", then the answer in a few plain sentences, then the evidence (paths, lines, code) and the Workspace section. ")
+            .Append("Never do this when the task asks for an opinion, a recommendation, a plan, a guide, a review, a design, research on outside sources or a change, ")
+            .Append("or when any part of the question is still open: then gather as above, and the ").Append(forRole.Name).Append(" answers.\n\n")
             .Append("The task it will do:\n").Append(task.Trim());
         return text.ToString();
+    }
+
+    /// <summary>The first line of an exploration that answered its task's question completely (see <see cref="ExplorationBrief"/>).</summary>
+    public const string ExplorationAnsweredMarker = "Answered: the question is fully answered below.";
+
+    /// <summary>The answer an exploration gave in place of the senior or designer, without its marker line; null when it only gathered.</summary>
+    public static string? ExplorationAnswer(string report)
+    {
+        var text = report.Replace("\r\n", "\n").TrimStart();
+        var first = text.Split('\n', 2);
+        var marker = first[0].Trim().Trim('*', '#', ' ', '-').Trim();
+        if (!marker.Equals(ExplorationAnsweredMarker, StringComparison.OrdinalIgnoreCase)) return null;
+        return first.Length > 1 && first[1].Trim() is { Length: > 0 } answer ? answer : null;
     }
 
     /// <summary>The most characters of an exploration's workspace facts passed on to the manager.</summary>
@@ -690,7 +730,8 @@ public static partial class WorkforceProtocol
     private static partial Regex ReportHeading();
 
     /// <summary>A brief with the reports of the tasks it waited for, so the specialist has what the manager would otherwise have to copy.</summary>
-    public static string BriefWithResults(string brief, IReadOnlyList<WorkforceTaskReport> inputs)
+    /// <param name="forRole">Who the brief is for: a junior reads a heavy role's report as a hand-off to implement, not to re-think.</param>
+    public static string BriefWithResults(string brief, IReadOnlyList<WorkforceTaskReport> inputs, WorkforceRole? forRole = null)
     {
         if (inputs.Count == 0) return brief;
         var text = new StringBuilder(brief.TrimEnd());
@@ -701,6 +742,9 @@ public static partial class WorkforceProtocol
             if (input.Exploration)
                 text.Append("\n\n[Exploration of task ").Append(input.TaskId).Append(" by ").Append(input.Role.Id)
                     .Append(": the context this task needs, gathered for you. Start from it]\n");
+            else if (input.Role.PrefersGuides && forRole is { Id: "junior" or WorkforceRole.Junior2Id })
+                text.Append("\n\n[Hand-off of task ").Append(input.TaskId).Append(" from ").Append(input.Role.Id)
+                    .Append(": its decisions are made. Implement them as written; do not re-plan, second-guess or re-explore what it gives you]\n");
             else text.Append("\n\n[Report of task ").Append(input.TaskId).Append(" from ").Append(input.Role.Id).Append(", which this task builds on]\n");
             text.Append(body.Length > 0 ? body : "(no report text)");
         }
@@ -734,7 +778,7 @@ public static partial class WorkforceProtocol
         """
         You work in a team run by a Manager. You receive one task at a time from the Manager and report back to the Manager, never to the human.
         All you know about the work is the brief (with the Manager's knowledge of this workspace in it) and your own memory notes shown above it. You do not know what the human said or what the rest of the team is doing, so do not guess at either: do what the brief says, no more and no less.
-        Nothing is off limits to you: use whatever tools and kind of work the task needs. The brief usually gives you the context to start; look further when it does not. If part of the task is large and clearly another specialist's (a big design, a deployment), say so under Open rather than spending long on it.
+        Use whatever tools the task needs, within your role. The brief usually gives you the context to start; look further when it does not. If part of the task is large and clearly another specialist's (a big design, a deployment), say so under Open rather than spending long on it.
         Do not widen the task: no extra refactoring, clean-up or features the brief did not ask for. Put ideas under Open.
         If something small is missing, make the safest reasonable assumption and state it in your report. If something essential is missing, ask the Manager (the coordination rules say how).
         Do not launch sub-agents.
@@ -744,7 +788,7 @@ public static partial class WorkforceProtocol
         Your report is read only by the Manager, another AI agent, never by the human. Write it compact and technical to save tokens and time:
         terse fragments, no greetings, no restating the brief, no explaining what the Manager already knows, no prose where a list does. Name files
         with paths (and lines when they help); include code only where the Manager or the next agent needs it. A guide you write for a junior stays
-        complete and exact: compact means no filler, never missing detail.
+        complete on every decision: compact means no filler, never a missing decision.
         End every task with a report for the Manager:
         - Result: what you did or found, in a few lines.
         - Files: every file you created or changed.
@@ -862,7 +906,12 @@ public static partial class WorkforceProtocol
                 .Append("Action: ").Append(request.Action.Trim()).Append('\n')
                 .Append("Files and resources: ").Append(request.Files.Count > 0 ? string.Join(", ", request.Files) : "none named").Append('\n')
                 .Append("Risk: ").Append(request.Risk.Trim()).Append('\n')
-                .Append("The task waits, keeping its conversation, until you approve or refuse it.\n\n");
+                .Append(WorkforceRole.Find(request.AgentId) is { PrefersGuides: true } heavy && !request.NeedsHuman
+                    ? $"The {heavy.Name} does not implement: approve this only if it is a small, delicate edit (about 30 lines or fewer). Otherwise refuse it and give the work to a junior with the {heavy.Name}'s decisions.\n"
+                    : "")
+                .Append(request.NeedsHuman
+                    ? $"Only the human can approve or refuse this: an approval from you is refused. Codale shows it to them above the message box with Approve and Refuse buttons, and they can also type /approve {request.TaskId} or /refuse {request.TaskId}. A \"yes\" in chat does not clear it. Tell the human what it would do and point them to those.\n\n"
+                    : "The task waits, keeping its conversation, until you approve or refuse it.\n\n");
 
         foreach (var question in questions ?? Array.Empty<WorkforceQuestion>())
             text.Append("[Question: task ").Append(question.TaskId).Append(" from ").Append(question.AgentId).Append("]\n")

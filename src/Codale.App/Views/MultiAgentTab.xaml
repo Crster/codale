@@ -451,6 +451,72 @@
                 </Popup>
 
                 <StackPanel>
+                    <!--  Changes only the human can clear: each stays here, with its buttons, until it is answered or its task ends.
+                          A note typed in the message box goes with the decision.  -->
+                    <ItemsControl
+                        Margin="0,0,0,6"
+                        ItemsSource="{x:Bind ViewModel.Approvals}"
+                        Visibility="{x:Bind ViewModel.HasApprovals, Mode=OneWay}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="4" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WorkforceApprovalItem">
+                                <Grid
+                                    Padding="10,6,6,6"
+                                    BorderBrush="#FBBF24"
+                                    BorderThickness="1"
+                                    ColumnSpacing="10"
+                                    CornerRadius="6"
+                                    ToolTipService.ToolTip="{x:Bind Tip}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon
+                                        VerticalAlignment="Center"
+                                        FontSize="14"
+                                        Foreground="#FBBF24"
+                                        Glyph="&#xE7BA;" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock
+                                            AutomationProperties.HeadingLevel="Level2"
+                                            FontSize="12.5"
+                                            FontWeight="SemiBold"
+                                            Text="{x:Bind Title}"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            MaxLines="2"
+                                            Text="{x:Bind Action}"
+                                            TextTrimming="CharacterEllipsis"
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button
+                                        Grid.Column="2"
+                                        VerticalAlignment="Center"
+                                        Click="OnRefuseApprovalClick"
+                                        Content="Refuse"
+                                        Tag="{x:Bind TaskId}"
+                                        ToolTipService.ToolTip="Refuse this change. A note in the message box goes with it." />
+                                    <Button
+                                        Grid.Column="3"
+                                        VerticalAlignment="Center"
+                                        Click="OnApproveApprovalClick"
+                                        Content="Approve"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Tag="{x:Bind TaskId}"
+                                        ToolTipService.ToolTip="Approve this change. A note in the message box goes with it." />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
                     <!--  The manager's checklist: everything you asked for and where it stands, so nothing is buried in the chat.  -->
                     <StackPanel
                         Margin="0,0,0,6"

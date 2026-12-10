@@ -12,7 +12,7 @@ namespace Codale.App.Controls;
 
 /// <summary>
 /// Settings, Agents: the Multi Agent team's setup. One card per agent with the CLI and account it runs
-/// on, its model, and the memory it has built up. Effort is fixed per role and only shown. Changes are saved at once to the application
+/// on, its model, and the memory it has built up. Effort is not a setting: the manager picks it for each task. Changes are saved at once to the application
 /// database (the team is global, not per project) and open Multi Agent tabs follow them.
 /// </summary>
 public sealed partial class SettingsPanel
@@ -160,9 +160,6 @@ public sealed partial class SettingsPanel
         rows.Children.Add(AgentRow("Model", role.IsManager
             ? "The manager plans and checks the work: a stronger model helps here."
             : "The model this agent thinks with.", modelBox));
-        rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
-        rows.Children.Add(AgentRow("Effort", WorkforceEffort.Explain(role),
-            new TextBlock { Text = WorkforceEffort.Describe(role), VerticalAlignment = VerticalAlignment.Center }));
         rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
 
         var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = role.IsManager

@@ -258,11 +258,9 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// <summary>The account or endpoint without the CLI name in front ("Claude: me@x.com" reads "me@x.com").</summary>
     public string AccountLabel => ProfileLabel.IndexOf(": ", StringComparison.Ordinal) is >= 0 and var at ? ProfileLabel[(at + 2)..] : ProfileLabel;
 
-    /// <summary>The role's own effort, and the senior's for spillover coding ("High effort, Low when coding").</summary>
-    public string EffortLabel => WorkforceEffort.Describe(Role);
 
     /// <summary>What the agent runs with, for the card's tooltip. It is changed in Settings, under Agents.</summary>
-    public string ConfigTip => $"{Role.Summary}\n{CliName} · {Model ?? "Default model"} · {EffortLabel}\n{AccountLabel}\n{MultiAgentViewModel.Compact(Tokens)} tokens today";
+    public string ConfigTip => $"{Role.Summary}\n{CliName} · {Model ?? "Default model"}\n{AccountLabel}\n{MultiAgentViewModel.Compact(Tokens)} tokens today";
 
     public WorkforceAgentConfig ToConfig() => new(Role.Id, CliId, Profile, Model);
 }
@@ -278,6 +276,19 @@ public sealed class WorkforceScheduleItem(WorkforceScheduledTask task, string ag
         (task.Every is { } every ? " · " + WorkforceTime.Describe(every) : "");
 
     public string Task { get; } = task.Task.ReplaceLineEndings(" ");
+}
+
+/// <summary>A change waiting for the human's decision, shown above the composer with Approve and Refuse buttons.</summary>
+public sealed class WorkforceApprovalItem(WorkforceClearanceRequest request, string agentName)
+{
+    public int TaskId => request.TaskId;
+
+    public string Title => $"{agentName} asks for your approval (task {request.TaskId})";
+
+    public string Action => request.Action.ReplaceLineEndings(" ").Trim();
+
+    public string Tip => $"{request.Action.Trim()}\nFiles and resources: " +
+        (request.Files.Count > 0 ? string.Join(", ", request.Files) : "none named") + $"\nRisk: {request.Risk}";
 }
 
 /// <summary>One line of the manager's checklist, as the tab shows it: what you asked for, where it stands and who is on it.</summary>
@@ -541,31 +552,9 @@ public sealed record WorkforceResolvedConfig(string CliId, string Profile, strin
 }
 
 /// <summary>Each role's effort, as the tab and Settings say it.</summary>
-public static class WorkforceEffort
-{
-    private static string Name(string level) => char.ToUpperInvariant(level[0]) + level[1..];
-
-    /// <summary>
-    /// The senior's and the designer's effort is chosen by the manager for each task (low, medium or high; the role's own when not
-    /// given), as the orchestrator does in Dispatch. Every other role keeps a fixed one; the juniors always run on low.
-    /// </summary>
-    public static bool IsPerTask(WorkforceRole role) => role.PerTaskEffort;
-
-    public static string Describe(WorkforceRole role) =>
-        IsPerTask(role) ? "Auto: low to high, per task"
-        : $"{Name(role.Effort)} effort";
-
-    /// <summary>The Settings row's explanation under "Effort".</summary>
-    public static string Explain(WorkforceRole role) => !IsPerTask(role)
-        ? "How long the model reasons before it acts. Set for each role, to suit its work."
-        : role.Id == "designer"
-            ? $"How long the model reasons before it acts. The manager picks it for each task: low for a small visual tweak, copy or a quick review, medium for a component or screen on the existing design system, high for a new screen, a redesign or a hard UX problem. {Name(role.Effort)} when it does not say."
-            : $"How long the model reasons before it acts. The manager picks it for each task: low for a quick review or a simple question, medium for an ordinary plan or research, high for an unclear approach or a stubborn bug. {Name(role.Effort)} when it does not say.";
-}
-
 /// <summary>
 /// The Multi Agent tab: a manager who talks to the human and a fixed team of specialists the manager calls on.
-/// Shows who is doing what and what each one said. Which CLI, account, model and effort each agent runs with is
+/// Shows who is doing what and what each one said. Which CLI, account and model each agent runs with is
 /// set in Settings (Agents) and followed here.
 /// </summary>
 public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDisposable
@@ -1214,7 +1203,13 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     {
         if (token.Trigger == '/')
         {
-            return [.. ComposerCommands
+            // A change waiting for the human comes first: /approve and /refuse for each, with the task id filled in.
+            var decisions = Approvals.SelectMany(a => new[]
+            {
+                new SuggestionItem { Title = $"/approve {a.TaskId}", Detail = "Approve: " + a.Action, Insert = $"/approve {a.TaskId}", IsCommand = true },
+                new SuggestionItem { Title = $"/refuse {a.TaskId}", Detail = "Refuse: " + a.Action, Insert = $"/refuse {a.TaskId}", IsCommand = true },
+            }).Where(s => s.Title.StartsWith("/" + token.Query, StringComparison.OrdinalIgnoreCase));
+            return [.. decisions, .. ComposerCommands
                 .Where(c => c.Name.StartsWith(token.Query, StringComparison.OrdinalIgnoreCase))
                 .Select(c => new SuggestionItem { Title = "/" + c.Name, Detail = c.Description, Insert = "/" + c.Name, IsCommand = true })];
         }
@@ -1247,25 +1242,29 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
         var manager = Manager;
         Say(manager, WorkforceFeedKind.Human, "You", text, HumanId, HumanGlyph);
-        if (parts.Length < 2 || !int.TryParse(parts[1], out var taskId) || taskId <= 0)
+        int taskId;
+        string note;
+        if (parts.Length >= 2 && int.TryParse(parts[1], out taskId) && taskId > 0)
         {
-            Say(manager, WorkforceFeedKind.Notice, "Codale", "Use /approve <task id> [note] or /refuse <task id> [note]. The task id is in the request above.", NoticeId, NoticeGlyph);
-            return true;
+            note = parts.Length > 2 ? parts[2] : "";
         }
-
-        var note = parts.Length > 2 ? parts[2] : "";
-        if (_orchestrator.ResolveHumanClearance(taskId, approve, note))
+        else if (_orchestrator.PendingHumanClearances() is [var only])
         {
-            Say(manager, WorkforceFeedKind.Notice, "Codale",
-                (approve ? "Approved" : "Refused") + $" task {taskId}. The manager is told your answer.", NoticeId, NoticeGlyph);
+            // One change waits: "/approve" alone, or with a note, answers it.
+            taskId = only.TaskId;
+            note = text[parts[0].Length..].Trim();
         }
         else
         {
-            // Nothing is waiting under that id: it was answered already, stopped, or never needed the human's decision.
-            Say(manager, WorkforceFeedKind.Notice, "Codale",
-                $"No change is waiting for your decision under task {taskId}. It may have been answered or stopped already; check the feed for the current request.", NoticeId, NoticeGlyph);
+            var pending = _orchestrator.PendingHumanClearances();
+            Say(manager, WorkforceFeedKind.Notice, "Codale", pending.Count == 0
+                ? "No change is waiting for your decision."
+                : "Several changes wait for your decision (tasks " + string.Join(", ", pending.Select(p => p.TaskId)) +
+                  "). Use the Approve or Refuse buttons above the message box, or /approve <task id> [note].", NoticeId, NoticeGlyph);
+            return true;
         }
 
+        AnswerClearance(taskId, approve, note);
         return true;
     }
 
@@ -1470,6 +1469,51 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         ReturnQueueToComposer();
     }
 
+    #region Approvals
+
+    /// <summary>
+    /// The changes waiting for the human's decision, read from the orchestrator itself, so a request is never only a chat
+    /// bubble that scrolled away: it stays here, with its buttons, until it is answered or its task ends.
+    /// </summary>
+    public ObservableCollection<WorkforceApprovalItem> Approvals { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasApprovals { get; set; }
+
+    private void SyncApprovals()
+    {
+        var pending = _orchestrator.PendingHumanClearances();
+        if (pending.Select(p => p.TaskId).SequenceEqual(Approvals.Select(a => a.TaskId))) return;
+        Approvals.Clear();
+        foreach (var request in pending) Approvals.Add(new WorkforceApprovalItem(request, Agent(request.AgentId).Role.Name));
+        HasApprovals = Approvals.Count > 0;
+    }
+
+    /// <summary>The human's Approve or Refuse button on a waiting change.</summary>
+    public void AnswerApproval(int taskId, bool approve)
+    {
+        if (_disposed) return;
+        _toldWaiting = false;
+        var note = Draft.Trim();
+        Say(Manager, WorkforceFeedKind.Human, "You", (approve ? "Approved" : "Refused") + $" task {taskId}" + (note.Length > 0 ? ": " + note : ""), HumanId, HumanGlyph);
+        // A note typed in the composer goes with the decision, as it would after /approve.
+        if (AnswerClearance(taskId, approve, note) && note.Length > 0) Draft = "";
+    }
+
+    /// <summary>Gives the human's decision to the orchestrator and says what came of it. False when nothing waited under that id.</summary>
+    private bool AnswerClearance(int taskId, bool approve, string note)
+    {
+        var manager = Manager;
+        var answered = _orchestrator.ResolveHumanClearance(taskId, approve, note);
+        Say(manager, WorkforceFeedKind.Notice, "Codale", answered
+            ? (approve ? "Approved" : "Refused") + $" task {taskId}. The manager is told your answer."
+            : $"No change is waiting for your decision under task {taskId}. It may have been answered or stopped already.", NoticeId, NoticeGlyph);
+        SyncApprovals();
+        return answered;
+    }
+
+    #endregion
+
     #region Todos
 
     /// <summary>The manager's checklist as shown: open items and dropped ones, in the order asked. Done items leave the panel as soon as they are done.</summary>
@@ -1566,6 +1610,8 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         try
         {
             Show(item);
+            // Read from the orchestrator after every update, so a request shows (and leaves) whatever event brought it.
+            SyncApprovals();
         }
         catch (Exception e)
         {
@@ -1691,7 +1737,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 var files = clearance.Files.Count > 0 ? string.Join(", ", clearance.Files) : "no files named";
                 Say(manager, WorkforceFeedKind.Notice, $"{askingAgent.Role.Name} asks for your approval (task {clearance.TaskId})",
                     $"{clearance.Action}\nFiles and resources: {files}\nRisk: {clearance.Risk}\n" +
-                    $"Reply /approve {clearance.TaskId} or /refuse {clearance.TaskId}, optionally followed by a note.", NoticeId, NoticeGlyph);
+                    $"Use Approve or Refuse above the message box, or type /approve {clearance.TaskId} or /refuse {clearance.TaskId}, optionally followed by a note.", NoticeId, NoticeGlyph);
                 Signal?.Invoke(clearance.AgentId, HumanId);
                 TellWaiting($"{askingAgent.Role.Name} needs your approval", clearance.Action);
                 break;

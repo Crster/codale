@@ -279,8 +279,8 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     return StopForBlock(McpSignInReason(failedServer), failedServer);
                 case AgentError failure when AccessFailure(failure.Message) is { } access:
                     return StopForBlock(access);
-                case ToolCallCompleted { IsError: true, ResultText: { } result } when AccessFailure(result) is { } deniedAccess:
-                    return StopForBlock(deniedAccess);
+                // Any other failed tool (a shell command, a test run, a curl) is output for the agent to read, not a
+                // sign-in the human must fix: a test that asserts "401 Unauthorized" must not stop the task.
                 case ToolCallStarted tool when Role.IsManager:
                     return StopForBlock($"The manager's provider exposed {tool.ToolName}. Check the CLI's tool configuration before continuing.");
                 case AgentError failure:

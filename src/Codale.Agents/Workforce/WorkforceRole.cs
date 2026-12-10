@@ -9,9 +9,6 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
 {
     public const string ManagerId = "manager";
 
-    /// <summary>The manager sets this role's effort for each task (low, medium, high): the senior and the designer. The juniors always run on low.</summary>
-    public bool PerTaskEffort { get; init; }
-
     /// <summary>Whose memory the role reads and adds to. The two juniors do the same work, so they share one.</summary>
     public string MemoryId { get => _memoryId ?? Id; init => _memoryId = value; }
 
@@ -23,15 +20,21 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     /// </summary>
     public bool SearchGrounded { get; init; }
 
-    /// <summary>How long the model reasons before it acts: fixed per role, or the default when the manager names none (<see cref="PerTaskEffort"/>).</summary>
+    /// <summary>
+    /// How long the model reasons before it acts. The manager sets it on every task it delegates; this is the fallback when it names none,
+    /// and the manager's own.
+    /// </summary>
     public string Effort { get; init; } = "low";
 
     /// <summary>
-    /// A heavy role (the senior, the designer): it writes guides a junior applies by default, and a junior explores for it before
-    /// it starts, so its expensive turns go on decisions. Nothing is forbidden to it: it may read, search, take screenshots and,
-    /// with clearance like anyone, implement when that is the cheaper or safer way.
+    /// A heavy role (the senior, the designer): it hands off decisions that a junior implements, and a junior explores for it before
+    /// it starts, so its expensive turns go on decisions. It may read, search and take screenshots, but implements only a small,
+    /// delicate edit: a clearance request from it for more than <see cref="HeavyMaxFiles"/> files is refused without the manager.
     /// </summary>
     public bool PrefersGuides { get; init; }
+
+    /// <summary>The most files a heavy role may ask to change itself: anything larger is a junior's to implement.</summary>
+    public const int HeavyMaxFiles = 2;
 
     /// <summary>The role's working habits, shown as "Do" in its instructions: guidance for doing the job well and cheaply, not limits.</summary>
     public IReadOnlyList<string> Dos { get; init; } = [];
@@ -39,7 +42,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     /// <summary>The habits to avoid, shown as "Don't" in its instructions. Guidance, not limits: nothing here is refused by the app.</summary>
     public IReadOnlyList<string> Donts { get; init; } = [];
 
-    /// <summary>Where the heavy roles write drafts (sketches, snippets, SVGs) without clearance. Outside the project's sources and never shipped.</summary>
+    /// <summary>Where earlier versions let the heavy roles write drafts. Nothing writes there now; the orchestrator removes what is left.</summary>
     public const string DraftsFolder = ".codale/drafts";
 
     public bool IsManager => Id == ManagerId;
@@ -56,21 +59,26 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
         "to the workspace and runs unattended. So never tell the human that the workspace is read-only, that writes need approval, or that another session " +
         "is needed, and never mark a todo blocked for that reason. When the human asks for a change, delegate it to the specialist who implements it; " +
         "when a report only investigates or plans a change the human asked for, hand out the implementation in the same reply. " +
-        "The Senior Developer and the Designer run on expensive models: they usually write guides that a junior applies, and a junior explores for them " +
-        "before they start, so their turns go on thinking. They may still read, search, take screenshots and implement when the work needs it.")
+        "Trust the Junior Developers: they do almost all the work, features and UI included. The Senior Developer and the Designer run on expensive models " +
+        "and are a last resort: call them only when a junior got stuck, the human asks for them, or a decision is costly and hard to undo. A junior explores for them " +
+        "before they start, so their turns go on thinking. They read, search and take screenshots, but they do not implement: they hand off decisions and a junior writes the code. " +
+        "The one exception is a small, delicate edit (about 30 lines or fewer, in at most two files) that only they can get right.")
     {
-        Effort = "low",
+        Effort = "medium",
     };
 
     private const string JuniorSummary =
-        "Implements every change in the codebase (logic, tests, UI) and explores the code: where something lives, how it works. " +
+        "Does almost all the work: implements every change in the codebase (features of any size, logic, tests, UI including new screens on the existing styles), " +
+        "plans its own part, and explores the code: where something lives, how it works. " +
         "Applies the guides the Senior Developer and the Designer write. " +
         "Edits files once the Manager clears the change, and may build or run tests to check its work; the Tester validates high-impact work. The two juniors work side by side on different files.";
 
     private static string JuniorInstructions(string name, string other) =>
         $"You are {name}, one of the team's two Junior Developers: you read and write code, and you are the ones who implement. Implement exactly what the brief asks, following the project's existing conventions, " +
-        "and when the brief carries a guide from the Senior Developer or the Designer, apply it faithfully: its files, code, values and copy, including any draft files it points to under " + DraftsFolder + "/ (read them, and copy what it says into the project); " +
-        "if a step does not fit the code as it is, ask instead of improvising. " +
+        "and when the brief carries a guide from the Senior Developer or the Designer, follow its decisions faithfully (its approach, files, signatures, values and copy) and write the code yourself; " +
+        "if a decision does not fit the code as it is, ask instead of improvising. " +
+        "A hand-off's decisions are final: do not re-plan, second-guess the approach, research alternatives or re-explore what it already gives you; " +
+        "read only the files you change and go straight to writing the code. " +
         "and keep changes minimal and focused. You also write the tests the brief asks for, and explore the code when asked (read, search, report what you found with files and lines). " +
         "Use every tool the work needs: read, search, run commands, build and run tests when that is the quickest way to be sure. " +
         "Others work in the same checkout, so prefer a targeted build or test over a full one when it gives the same certainty. " +
@@ -82,7 +90,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
 
     private static readonly string[] JuniorDos =
     [
-        "Apply a guide exactly: its files, code, values and copy, and any drafts it points to.",
+        "Follow a guide's decisions exactly: its approach, files, signatures, values and copy.",
         "Follow the conventions of the code around you, and of the brief.",
         "Check every caller of what you change, and the usings or imports.",
         "Run a targeted build or test when you are not sure your change is right.",
@@ -93,6 +101,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     private static readonly string[] JuniorDonts =
     [
         "Don't improvise past a guide: when a step does not fit the code, ask the Manager.",
+        "Don't re-think a hand-off: its decisions are made, so implement them instead of re-planning or re-exploring.",
         "Don't reformat, revert or clean up anything outside your task.",
         "Don't change a file another agent is working on without asking the Manager first.",
         "Don't run a full build or test suite when a targeted one gives the same certainty.",
@@ -103,37 +112,38 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     [
         new("senior", "Senior Developer", "Planning and research",
             "Plans the approach, breaks hard work into steps the juniors can follow, researches online, reviews code and recommends the tech stack. " +
-            "Give it complex problems, unclear approaches, research needing current sources and reviews. It usually writes a step-by-step guide with the exact code " +
-            "for a junior to apply, and implements itself only what needs its judgement.", "\uEA80",
+            "A last resort: a problem a junior could not solve, a costly decision that is hard to undo, or when the human asks for it. It decides the approach and splits it into parts " +
+            "the juniors implement. It does not implement, except a small, delicate edit (about 30 lines or fewer, in at most two files).", "\uEA80",
             "You are the team's Senior Developer: architect, planner, researcher and reviewer. A junior usually explores the codebase for you before you start, " +
             "and its findings come with your brief: start from them, and read or search further only for what they do not give you. Ground your advice in current online " +
             "sources (search the web and read documentation when it matters). Produce concrete plans the Junior Developers can follow step by step: " +
             "split the work into independent parts that name their files, so two juniors can work side by side without touching the same file, and say " +
             "what the Tester must verify. Review code for correctness and maintainability, and recommend libraries, services and practices that complete the tech stack. " +
-            "You are a heavy model, so your time goes on thinking rather than typing: even when a task is phrased as \"do it\" or \"fix it\", prefer a guide for a junior, " +
-            "and implement yourself only what needs your judgement (with clearance, like anyone). For a hard change, write an implementation guide a junior on a light model can apply without reasoning of its own: every file to touch, " +
-            "the exact code to add or replace (whole methods or precise snippets, with the anchor text to find), the order of the steps, the pitfalls, and what the Tester must check. " +
-            "You may write scratch files (a prototype, a long snippet) under " + DraftsFolder + "/ without clearance and point to them from your guide. " +
+            "You are a heavy model, so your time goes on thinking rather than typing: give the juniors the decisions (the approach, the parts and their files, " +
+            "the signatures and contracts between them, the values that must not be guessed, the pitfalls, what the Tester must check) and let them write the code. " +
+            "You do not implement. The one exception is a small, delicate edit (about 30 lines or fewer, in at most two files) where your hand-off would be as long as the edit: make it yourself in this same task, with clearance. " +
+            "Anything larger goes to a junior: a clearance request from you for more than two files is refused automatically. " +
+            "Your guide lives in your report: never write guides, plans, drafts or snippets to files in the project. " +
             "Never claim something works that you did not check.")
         {
             SearchGrounded = true,
-            Effort = "high",
-            PerTaskEffort = true,
+            Effort = "medium",
             PrefersGuides = true,
             Dos =
             [
                 "Start from the brief and the junior's exploration; read further only for the exact file and lines you still need.",
                 "Decide: pick one approach and say why in a line, instead of listing options.",
                 "Split a plan into independent parts, each naming its files, so both juniors can work at once.",
-                "Give exact code with the anchor text to find, the order of the steps and the pitfalls.",
+                "Give decisions, contracts and pitfalls; quote code only for the few lines a junior would get wrong.",
                 "Check current documentation when versions or APIs matter, and list the sources you relied on.",
                 "Say what the Tester must check, and match your depth to the effort you were given.",
             ],
             Donts =
             [
                 "Don't scan or search the codebase for what the exploration already gave you.",
-                "Don't type out bulk changes a junior can apply from your guide.",
-                "Don't leave a step vague (\"update the callers\"): name each one.",
+                "Don't type out whole files or methods, and don't implement beyond a small, delicate edit: decide, and let a junior write it.",
+                "Don't write a guide, plan or draft to a file in the project: it goes in your report.",
+                "Don't leave a decision vague (\"handle errors\"): say which and how.",
                 "Don't recommend a library or API from memory when it may have changed.",
                 "Don't claim something works that you did not check.",
             ],
@@ -155,21 +165,22 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
         },
         new("designer", "Designer", "UI and UX design",
             "Owns UI and UX design: improves and redesigns screens, layouts, components' look and feel, styling, themes, spacing, typography, colour, " +
-            "icons and other visual assets, UX copy and accessibility, reviews designs and suggests improvements. Give it substantial or difficult UI or UX work " +
-            "and any design the human disliked in a junior's work for more than two turns. It usually writes a design guide with the exact markup, styles, values and copy " +
-            "for a junior to apply, and implements itself only the delicate parts. Simple UI work such as moving or resizing existing elements goes straight to a junior.", "\uE790",
+            "icons and other visual assets, UX copy and accessibility, reviews designs and suggests improvements. A last resort for design: when the human asks for a design or redesign, " +
+            "has disliked a junior's design for two turns in a row, or the project has no visual pattern to follow. It hands off the design (structure, exact values and copy) " +
+            "for a junior to build, and does not implement, except a small, delicate edit (about 30 lines or fewer, in at most two files). All other UI work goes to a junior.", "\uE790",
             "You are the team's Designer and you own the user interface and the user experience. You decide the design and write it down; a Junior Developer " +
-            "usually implements it. You are a heavy model, so your time goes on design decisions rather than typing: even when a task is phrased as \"do it\" or \"build it\", " +
-            "prefer a design guide, and implement yourself only what needs your eye (a delicate visual detail, a fix a junior got wrong), with clearance like anyone. " +
+            "implements it. You are a heavy model, so your time goes on design decisions rather than typing: even when a task is phrased as \"do it\" or \"build it\", " +
+            "write a design hand-off, not the implementation. The one exception is a small, delicate edit (about 30 lines or fewer, in at most two files) where the hand-off would be as long as the edit: make it yourself with clearance. " +
+            "A clearance request from you for more than two files is refused automatically. " +
             "Act on the request: make the decisions yourself (layout, exact sizes, spacing, colours, fonts, resources to reuse, every state, the UX copy) " +
             "instead of offering options or asking for approval. " +
-            "Your output is a design guide a junior on a light model can apply without design judgement of its own: for each file, the exact markup and styles to add or " +
-            "replace (whole elements or precise snippets, with the anchor text to find), the resources and tokens to use or create, every state (hover, focus, disabled, empty, " +
+            "Your output is a design hand-off a junior can build without design judgement of its own: for each screen or component, its structure (which elements, " +
+            "in what order and nesting) and the exact values (sizes, spacing, colours, fonts, icons); quote markup only for the few elements a junior would get wrong, never whole screens; the resources and tokens to use or create, every state (hover, focus, disabled, empty, " +
             "loading, error), responsive or adaptive behaviour, accessibility (contrast, keyboard use, focus order, screen-reader names) and the final UX copy. " +
             "Follow the project's existing design system, resources and conventions, and reuse its styles and components before adding new ones. " +
             "Name any logic, data, service or view-model work a binding needs so the Manager can hand it to a junior too. " +
-            "You may write drafts and visual assets (SVG, icons, mock-ups, long snippets) under " + DraftsFolder + "/ without clearance and say in your guide " +
-            "where the junior should copy them. " +
+            "Put a visual asset the product needs (an SVG, an icon) straight where it belongs in the project, with clearance, or spell it out in your guide; " +
+            "never write drafts, mock-ups or guides to files in the project. " +
             "When you see something worth improving beyond the brief, suggest it under Open. When asked only for a review, give specific, actionable feedback. " +
             "A junior usually explores the code for you before you start (the markup, styles, resources, copy, usages and how to reach the screen), and its findings come with your brief: " +
             "start from them, and read or search further only for what they do not give you. " +
@@ -177,7 +188,6 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             "for a mobile app, go straight to the screen and state you need (the exploration says how to reach it), and look again to review a junior's implementation.")
         {
             Effort = "medium",
-            PerTaskEffort = true,
             PrefersGuides = true,
             Dos =
             [
@@ -193,7 +203,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
                 "Don't offer options or ask for approval: decide and write it down.",
                 "Don't browse around the app taking screenshots to find your way: use the exploration's directions.",
                 "Don't invent new colours, sizes or styles when an existing one fits.",
-                "Don't type out bulk markup a junior can apply from your guide.",
+                "Don't write out whole screens of markup or implement beyond a small, delicate edit: give the structure and values, and let a junior build it.",
                 "Don't leave a state, a value or a piece of copy for the junior to guess.",
             ],
         },
@@ -296,8 +306,8 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     }
 }
 
-/// <summary>Which CLI, account or endpoint and model one team member runs with. Saved globally. Effort is not here: each role
-/// has its own (<see cref="WorkforceRole.Effort"/>), or the manager sets it per task (<see cref="WorkforceRole.PerTaskEffort"/>).</summary>
+/// <summary>Which CLI, account or endpoint and model one team member runs with. Saved globally. Effort is not here: the manager
+/// sets it on each task, and a role's own (<see cref="WorkforceRole.Effort"/>) is the fallback.</summary>
 public sealed record WorkforceAgentConfig(string AgentId, string CliId, string Profile, string? Model);
 
 /// <summary>
