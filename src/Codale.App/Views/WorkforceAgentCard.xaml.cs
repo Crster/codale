@@ -15,9 +15,13 @@ public sealed partial class WorkforceFeedTemplateSelector : DataTemplateSelector
     public DataTemplate? Folded { get; set; }
     public DataTemplate? Step { get; set; }
 
+    /// <summary>A human's prompt: said only in the manager's conversation, so it is the one with a themed surface.</summary>
+    public DataTemplate? HumanPrompt { get; set; }
+
     protected override DataTemplate? SelectTemplateCore(object item) => item switch
     {
         WorkforceFeedItem { Kind: WorkforceFeedKind.Step } => Step,
+        WorkforceFeedItem { Kind: WorkforceFeedKind.Human } => HumanPrompt ?? Bubble,
         WorkforceFeedItem { IsFolded: true } => Folded,
         _ => Bubble,
     };
@@ -37,6 +41,7 @@ public sealed partial class WorkforceAgentCard : UserControl
         TalkList.ItemTemplateSelector = new WorkforceFeedTemplateSelector
         {
             Bubble = (DataTemplate)Resources["BubbleTemplate"],
+            HumanPrompt = (DataTemplate)Resources["HumanPromptTemplate"],
             Folded = (DataTemplate)Resources["FoldedTemplate"],
             Step = (DataTemplate)Resources["StepTemplate"],
         };

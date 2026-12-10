@@ -69,6 +69,53 @@
             </Grid>
         </DataTemplate>
 
+        <!--  A human's prompt in the manager's conversation (the only place one is said): the same avatar and title as a bubble,
+              with its words on a themed, padded surface. One rendering: the files as PromptText's pills, else the Markdown.  -->
+        <DataTemplate x:Key="HumanPromptTemplate" x:DataType="vm:WorkforceFeedItem">
+            <Grid Margin="0,7" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border
+                    Width="26"
+                    Height="26"
+                    VerticalAlignment="Top"
+                    Background="{StaticResource DetailSurfaceBrush}"
+                    CornerRadius="13">
+                    <FontIcon
+                        FontSize="12"
+                        Foreground="{x:Bind Accent}"
+                        Glyph="{x:Bind Glyph}" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Foreground="{x:Bind Accent}"
+                        Text="{x:Bind Title}" />
+                    <Border
+                        Padding="12,9"
+                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8">
+                        <Grid>
+                            <views:PromptText
+                                Attachments="{x:Bind Attachments}"
+                                FontSize="13.5"
+                                Text="{x:Bind Text}"
+                                Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToVisibility}}" />
+                            <views:MarkdownView
+                                BaseFontSize="13.5"
+                                Markdown="{x:Bind Text}"
+                                Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToInverseVisibility}}" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+
         <!--  A hand-off in the manager's conversation: folded, since the manager's own words summarise it.  -->
         <DataTemplate x:Key="FoldedTemplate" x:DataType="vm:WorkforceFeedItem">
             <Expander
