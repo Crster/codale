@@ -37,7 +37,7 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
         "apps", "browser_use", "browser_use_external", "code_mode", "code_mode_only", "computer_use",
         "context_management", "current_time_reminder", "deferred_executor", "enable_fanout",
         "goals", "hooks", "image_generation", "in_app_browser", "memories", "multi_agent", "multi_agent_v2",
-        "plugins", "request_permissions_tool", "shell_snapshot", "shell_tool", "standalone_web_search",
+        "plugins", "request_permissions_tool", "shell_snapshot", "shell_tool", "sleep_tool", "standalone_web_search",
         "token_budget", "tool_suggest", "view_image",
     ];
 
@@ -183,7 +183,11 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
                 args.AddRange(["-c", $"features.{name}=false"]);
             args.AddRange(["-c", "web_search='disabled'", "-c", "cloud.skills.enabled=false",
                 "-c", "skills.include_instructions=false", "-c", "tools.experimental_request_user_input.enabled=false",
-                "-c", "tools.update_plan.enabled=false"]);
+                "-c", "tools.update_plan.enabled=false",
+                // The model catalog can select a subagent version itself; only this switch overrides it.
+                "-c", "agents.enabled=false",
+                // The sandbox note describes the manager's own tool-free thread; it reads it as "the team cannot write".
+                "-c", "include_permissions_instructions=false"]);
         }
         else if (WorkforceAccess == WorkforceSessionAccess.Specialist)
             args.AddRange(["-c", "features.shell_tool=true"]);

@@ -330,6 +330,8 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                     throw new WorkforceSessionBlockedException($"Codex kept the {name} feature enabled for the manager. Check managed settings or choose a different profile.");
                 config[$"features.{name}"] = false;
             }
+            config["agents.enabled"] = false;
+            config["include_permissions_instructions"] = false;
         }
         else if (effective.Prop("features")?.Prop("shell_tool")?.ValueKind == JsonValueKind.False ||
             pinned?.Prop("shell_tool")?.ValueKind == JsonValueKind.False)
