@@ -17,6 +17,7 @@
 
     <UserControl.Resources>
         <views:UsageToBrushConverter x:Key="UsageToBrush" />
+        <views:SuggestionGlyphConverter x:Key="SuggestionGlyph" />
 
         <!--  The typing surface, as in a chat's composer: a RichEditBox that holds attachments inline as pills
               (see PromptEditor), drawing nothing but text and placeholder, so the card is the input.  -->
@@ -64,9 +65,20 @@
             <Setter Property="Height" Value="30" />
             <Setter Property="CornerRadius" Value="6" />
         </Style>
+
+        <!--  Slim rounded rows for the / and @ suggestion popup, as in a chat's composer.  -->
+        <Style x:Key="SuggestItem" TargetType="ListViewItem">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="8,7" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="UseSystemFocusVisuals" Value="False" />
+        </Style>
     </UserControl.Resources>
 
-    <Grid x:Name="Board" Padding="20,18,20,16">
+    <Grid x:Name="Board" Padding="20,18,20,16" SizeChanged="OnBoardSizeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -358,13 +370,85 @@
             BorderThickness="1"
             CornerRadius="10"
             Tapped="OnComposerTapped">
-            <Grid>
+            <Grid x:Name="ComposerHost">
+                <!--  Property elements first: a Grid's children must follow its RowDefinitions, or the compiler reports a duplicate Children assignment (WMC0035).  -->
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+
+                <!--  The / and @ suggestions, as in a chat's composer: a Popup that never takes focus, so the draft keeps
+                      typing and drives it with Up/Down, Tab, Enter and Escape. The code lifts it above the card.  -->
+                <Popup
+                    x:Name="SuggestPopup"
+                    IsLightDismissEnabled="False"
+                    ShouldConstrainToRootBounds="True">
+                    <Border
+                        x:Name="SuggestPanel"
+                        Padding="6"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        SizeChanged="OnSuggestPanelSizeChanged">
+                        <Grid RowSpacing="4">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock
+                                x:Name="SuggestHeader"
+                                Margin="8,2,8,0"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Text="Commands" />
+                            <ListView
+                                x:Name="SuggestList"
+                                Grid.Row="1"
+                                MaxHeight="280"
+                                AllowFocusOnInteraction="False"
+                                AutomationProperties.Name="Suggestions"
+                                IsItemClickEnabled="True"
+                                ItemClick="OnSuggestionClick"
+                                ItemContainerStyle="{StaticResource SuggestItem}"
+                                SelectionMode="Single">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SuggestionItem">
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <FontIcon
+                                                FontSize="13"
+                                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                Glyph="{x:Bind IsCommand, Converter={StaticResource SuggestionGlyph}}" />
+                                            <TextBlock
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                FontFamily="Cascadia Mono, Consolas"
+                                                FontSize="12.5"
+                                                Text="{x:Bind Title}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                Grid.Column="2"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Center"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                Text="{x:Bind Detail}"
+                                                TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </Grid>
+                    </Border>
+                </Popup>
 
                 <StackPanel>
                     <!--  The manager's checklist: everything you asked for and where it stands, so nothing is buried in the chat.  -->
@@ -379,7 +463,6 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <FontIcon
                                 VerticalAlignment="Center"
@@ -393,21 +476,8 @@
                                 FontSize="11.5"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 Text="{x:Bind ViewModel.TodoLabel, Mode=OneWay}" />
-                            <Button
-                                Grid.Column="2"
-                                Height="22"
-                                Padding="8,0"
-                                AutomationProperties.Name="Clear finished todos"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Click="OnClearTodosClick"
-                                FontSize="11.5"
-                                ToolTipService.ToolTip="Take the done and dropped items off the list"
-                                Visibility="{x:Bind ViewModel.HasClosedTodos, Mode=OneWay}">
-                                Clear done
-                            </Button>
                         </Grid>
-                        <ScrollViewer MaxHeight="132" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer x:Name="TodoScroll" MaxHeight="132" VerticalScrollBarVisibility="Auto">
                             <ItemsControl ItemsSource="{x:Bind ViewModel.Todos}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
@@ -488,7 +558,7 @@
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Text="{x:Bind ViewModel.QueueLabel, Mode=OneWay}" />
                     </StackPanel>
-                    <ScrollViewer MaxHeight="132" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="QueueScroll" MaxHeight="132" VerticalScrollBarVisibility="Auto">
                         <ItemsControl ItemsSource="{x:Bind ViewModel.Queue}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -575,6 +645,7 @@
                     IsTextPredictionEnabled="False"
                     KeyboardAcceleratorPlacementMode="Hidden"
                     LostFocus="OnInputFocusChanged"
+                    KeyDown="OnComposerKeyDown"
                     Paste="OnInputPaste"
                     PlaceholderText="Tell the manager what you want done, now or later. You can keep writing while the team works."
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -589,6 +660,8 @@
 
                 <Grid Grid.Row="2" Margin="0,4,0,0" ColumnSpacing="2">
                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -606,9 +679,37 @@
                         <FontIcon FontSize="14" Glyph="&#xE723;" />
                     </Button>
 
-                    <!--  Work set for later: the manager schedules it when you ask for "tonight", "at 9" or "every day".  -->
+                    <!--  The / and @ buttons, next to the paperclip, as in a chat's composer: they type the trigger for you.  -->
                     <Button
                         Grid.Column="1"
+                        AutomationProperties.Name="Commands"
+                        Click="OnInsertTriggerClick"
+                        Style="{StaticResource ComposerIconButton}"
+                        Tag="/"
+                        ToolTipService.Placement="Top"
+                        ToolTipService.ToolTip="Commands (/)">
+                        <TextBlock
+                            FontFamily="Cascadia Mono, Consolas"
+                            FontSize="14"
+                            Text="/" />
+                    </Button>
+                    <Button
+                        Grid.Column="2"
+                        AutomationProperties.Name="Mention a file"
+                        Click="OnInsertTriggerClick"
+                        Style="{StaticResource ComposerIconButton}"
+                        Tag="@"
+                        ToolTipService.Placement="Top"
+                        ToolTipService.ToolTip="Mention a file (@)">
+                        <TextBlock
+                            FontFamily="Cascadia Mono, Consolas"
+                            FontSize="14"
+                            Text="@" />
+                    </Button>
+
+                    <!--  Work set for later: the manager schedules it when you ask for "tonight", "at 9" or "every day".  -->
+                    <Button
+                        Grid.Column="3"
                         Height="26"
                         Padding="8,0"
                         VerticalAlignment="Center"
@@ -671,7 +772,7 @@
 
 
                     <Button
-                        Grid.Column="4"
+                        Grid.Column="6"
                         Width="32"
                         Height="32"
                         Padding="0"
@@ -683,7 +784,7 @@
                         <FontIcon FontSize="14" Glyph="&#xE74A;" />
                     </Button>
                     <Grid
-                        Grid.Column="3"
+                        Grid.Column="5"
                         Margin="0,0,4,0"
                         Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}">
                         <Border

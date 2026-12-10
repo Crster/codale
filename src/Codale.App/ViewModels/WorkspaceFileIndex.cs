@@ -94,4 +94,66 @@ public static class WorkspaceFileIndex
         // path matches) reads the way the user typed.
         return [.. files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)];
     }
+
+    /// <summary>
+    /// The composer's @-file ranking, shared by the chat and the Multi Agent composer: names that start with the query,
+    /// then names that contain it, then paths that contain it. At most <paramref name="limit"/> rows.
+    /// </summary>
+    public static IEnumerable<string> Match(IReadOnlyList<string> files, string query, int limit = 12)
+    {
+        if (files is not { Count: > 0 })
+        {
+            yield break;
+        }
+
+        // One pass instead of three: each path's file name is taken once, each candidate
+        // is bucketed into the strongest tier, and the first <limit> wins short-circuit the
+        // rest of the index.
+        var prefix = new List<string>();
+        var nameContains = new List<string>();
+        var pathContains = new List<string>();
+
+        foreach (var file in files)
+        {
+            var name = Path.GetFileName(file);
+            if (name.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+            {
+                // A full prefix tier makes the rest of the index irrelevant.
+                if (prefix.Count < limit)
+                {
+                    prefix.Add(file);
+                }
+
+                continue;
+            }
+
+            if (name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                nameContains.Add(file);
+            }
+            else if (file.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                pathContains.Add(file);
+            }
+        }
+
+        foreach (var file in prefix)
+        {
+            yield return file;
+        }
+
+        foreach (var file in nameContains.Take(limit - Math.Min(prefix.Count, limit)))
+        {
+            yield return file;
+        }
+
+        var shown = prefix.Count + Math.Min(nameContains.Count, Math.Max(0, limit - prefix.Count));
+        if (shown < limit)
+        {
+            foreach (var file in pathContains.Take(limit - shown))
+            {
+                yield return file;
+            }
+        }
+    }
 }

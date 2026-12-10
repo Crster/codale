@@ -27,7 +27,7 @@ public sealed record WorkforceDelegated(string AgentId, string Task, int TaskId 
 /// </summary>
 public sealed record WorkforceMessagesTaken(IReadOnlyList<long> Ids) : WorkforceEvent;
 
-/// <summary>A task waits for its agent, or for another agent that changes files, to finish first.</summary>
+/// <summary>A task waits for its agent to finish its work first.</summary>
 public sealed record WorkforceQueued(string AgentId, int TaskId, string Task) : WorkforceEvent;
 
 /// <summary>A specialist reported back to the manager.</summary>
@@ -41,7 +41,7 @@ public sealed record WorkforceUsed(string AgentId, Codale.Core.Agents.UsageSnaps
 /// <summary>The CLI reported how much of the agent's account quota is used.</summary>
 public sealed record WorkforceQuotaChanged(string AgentId, Codale.Core.Agents.RateLimitSnapshot Limits) : WorkforceEvent;
 
-/// <summary>Something went wrong outside any agent's own report.</summary>
+/// <summary>Something went wrong outside any agent's own report. With a manager block, it is the block's reason, shown at once.</summary>
 public sealed record WorkforceNotice(string Text) : WorkforceEvent;
 
 /// <summary>The team started working (something is running or waiting for the manager), or has nothing left to do.</summary>
@@ -57,16 +57,34 @@ public sealed record WorkforceScheduleChanged(IReadOnlyList<WorkforceScheduledTa
 public sealed record WorkforceScheduleFired(WorkforceScheduledTask Task) : WorkforceEvent;
 
 /// <summary>
+/// A task stopped because it cannot go on: access or a permission is missing, the human must answer, or the project's knowledge is
+/// needed. Shown to the human at once; its todo is blocked and nothing retries it.
+/// </summary>
+public sealed record WorkforceBlockedTask(string AgentId, int TaskId, string Kind, string Reason) : WorkforceEvent;
+
+/// <summary>A specialist asks to change something. Its task waits for the manager's clearance, keeping its conversation.</summary>
+public sealed record WorkforceClearanceRequested(string AgentId, int TaskId, string Action, IReadOnlyList<string> Files, string Risk, bool NeedsHuman) : WorkforceEvent;
+
+/// <summary>A specialist asks the manager for something its brief does not say. Its task waits for the answer, keeping its conversation.</summary>
+public sealed record WorkforceQuestionAsked(string AgentId, int TaskId, string Question) : WorkforceEvent;
+
+/// <summary>
+/// The manager wrote to the human and nothing can move until they answer: every task out is waiting on a clearance or a
+/// question that is still open. Raised once per such manager turn.
+/// </summary>
+public sealed record WorkforceWaitingForHuman(string Text) : WorkforceEvent;
+
+/// <summary>
 /// Runs the team. The human may write at any time: messages wait in the manager's inbox with the team's
-/// reports and due reminders, and the manager takes everything waiting in one turn. Tasks it delegates run
-/// in the background, so the manager is free for the next message while they work. Agents that only edit
-/// files (the juniors, the designer) work side by side; one that runs commands (the tester, devops, the
-/// senior on a coding task) has the checkout to itself; one that only reads runs beside anyone. The reports
-/// for the tasks of one manager reply go back together once all of them are done. What the human asked for
-/// is kept as a checklist of todos the manager maintains. A specialist keeps its conversation while a todo it
-/// worked on is open, starts fresh once that work is closed, and its CLI process ends after a few idle minutes.
-/// Work set for later is kept in the schedule and started when it comes due. Each agent recalls its own
-/// memory before a task and may add to it after.
+/// reports, blockers, clearance requests and due reminders, and the manager takes everything waiting in one turn. Tasks it
+/// delegates run in the background, so the manager is free for the next message while they work. Each agent takes its own
+/// tasks one after another, in the order given; agents otherwise run side by side. Before a specialist changes something it
+/// asks the manager for clearance, and its task waits (keeping its conversation) until the answer; a clearance whose files
+/// overlap work in progress is queued until they are free. A blocked task stops at once, and the human hears of it at once.
+/// A task may wait for other tasks (after): it starts when they have reported, with their reports in its brief. A specialist that
+/// lacks something asks the manager, and its task waits for the answer the same way it waits for a clearance.
+/// Work set for later is kept in the schedule and started when it comes due. Each agent recalls its own memory before a task
+/// and may add to it after.
 /// </summary>
 public sealed class WorkforceOrchestrator : IAsyncDisposable
 {
@@ -106,7 +124,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     private readonly SortedDictionary<int, WorkforceTaskStatus> _tasks = [];
 
     // The scheduler's state (see ScheduleLocked): jobs by task number, those waiting to start in the order given, the roles that
-    // hold their agent (a running task, or its reset after the team went idle), and whether an agent is changing the checkout.
+    // hold their agent (a running task, or its reset after the team went idle).
     private readonly Dictionary<int, Job> _jobs = [];
     private readonly List<Job> _queue = [];
     private readonly HashSet<string> _busyRoles = [with(StringComparer.Ordinal)];
@@ -114,8 +132,6 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     private readonly List<Task> _workers = [];
     private readonly List<Task> _resets = [];
     private readonly HashSet<string> _resetting = [with(StringComparer.Ordinal)];
-    private int _editorsRunning;
-    private bool _exclusiveRunning;
 
     // The checklist, in the order added; the todos each specialist's conversation has worked on (it is kept while one is open);
     // and since when each specialist has had nothing to do.
@@ -128,6 +144,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     private bool _nudged;
     private readonly Lock _todoGate = new();
     private WorkforceTodo[] _shownTodos = [];
+
+    /// <summary>A block the provider reported for the manager's current turn, announced at once; the turn's failure does not repeat it.</summary>
+    private string? _managerBlock;
     private readonly Dictionary<string, WorkforceScheduledTask> _scheduled = [with(StringComparer.OrdinalIgnoreCase)];
     private CancellationTokenSource _cts = new();
     private Task _pump = Task.CompletedTask;
@@ -151,6 +170,15 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     /// <summary>Something Codale must tell the manager that cannot wait for its next turn (a schedule it got wrong).</summary>
     private sealed record NoteItem(string Text) : InboxItem;
 
+    /// <summary>A task was blocked: the manager hears of it at once, whatever its batch.</summary>
+    private sealed record BlockerItem(WorkforceBlocker Blocker) : InboxItem;
+
+    /// <summary>A task waits for the manager's clearance of a change.</summary>
+    private sealed record ClearanceItem(WorkforceClearanceRequest Request) : InboxItem;
+
+    /// <summary>A task waits for the manager's answer to a question.</summary>
+    private sealed record QuestionItem(WorkforceQuestion Question) : InboxItem;
+
     /// <summary>The tasks of one manager reply: their reports go back together (those marked early, or stopped, come back alone).</summary>
     private sealed class Batch(int count, CancellationToken token)
     {
@@ -169,32 +197,20 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         Cancelled,
     }
 
-    /// <summary>How a task shares the checkout with the others.</summary>
-    private enum Lane
-    {
-        /// <summary>Only reads: runs beside anyone.</summary>
-        Reads,
-
-        /// <summary>Edits files and runs nothing: runs beside other editors, never beside a task that runs commands.</summary>
-        Edits,
-
-        /// <summary>Builds, tests or runs commands: alone on the checkout, so nothing changes under it.</summary>
-        Alone,
-    }
+    /// <summary>The manager's verdict on a clearance request: approved (with the manager's note) or refused (with its reason).</summary>
+    private sealed record ClearanceDecision(bool Approved, string Text);
 
     /// <summary>
-    /// One task handed to an agent. <paramref name="lane"/> says who it may run beside.
-    /// <paramref name="coding"/>: a coding task of a read-only role.
+    /// One task handed to an agent. It starts when its agent is free (<see cref="ScheduleLocked"/>), and may pause for a clearance
+    /// request, then resume on the same conversation, or end blocked. <paramref name="early"/>: its report comes back alone.
     /// </summary>
-    private sealed class Job(int id, WorkforceRole role, string brief, Batch batch, string? scheduleId, bool coding, Lane lane, string? effort, bool early, string? todo)
+    private sealed class Job(int id, WorkforceRole role, string brief, Batch batch, string? scheduleId, string? effort, bool early, string? todo)
     {
         public int Id { get; } = id;
         public WorkforceRole Role { get; } = role;
         public string Brief { get; } = brief;
         public Batch Batch { get; } = batch;
         public string? ScheduleId { get; } = scheduleId;
-        public bool Coding { get; } = coding;
-        public Lane Lane { get; } = lane;
         public string? Todo { get; } = todo;
         public string? Effort { get; } = effort;
         public bool Early { get; } = early;
@@ -208,6 +224,48 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
         /// <summary>Completed when the scheduler lets it run, or when it is removed from the queue.</summary>
         public TaskCompletionSource Start { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The agent's turn in progress. Cut short (not stopped) to pause the task for a blocker or a clearance request.</summary>
+        public CancellationTokenSource? Attempt;
+
+        /// <summary>Set when the task is blocked: it ends with this reason and is never retried.</summary>
+        public WorkforceBlocker? Blocker;
+
+        /// <summary>The clearance request the task waits on, or null when it is not waiting.</summary>
+        public WorkforceClearanceRequest? Clearance;
+
+        /// <summary>Completed with the manager's verdict on <see cref="Clearance"/>.</summary>
+        public TaskCompletionSource<ClearanceDecision>? Decision;
+
+        /// <summary>The approval text when the manager approved while other work held the files: granted once they are free. Null when none waits.</summary>
+        public string? QueuedApproval;
+
+        /// <summary>The files this task may change now: granted by a clearance and not yet released (normalized).</summary>
+        public HashSet<string> Claims { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Every message the task wrote, in order: its report is built from them.</summary>
+        public List<string> Written { get; } = [];
+
+        /// <summary>The tasks it waits for before it may start (their numbers). Empty when it waits for none.</summary>
+        public HashSet<int> After { get; } = [];
+
+        /// <summary>The reports of the tasks it waited for: they open its brief.</summary>
+        public List<WorkforceTaskReport> Inputs { get; } = [];
+
+        /// <summary>Why it was never started, when a task it waited for did not succeed.</summary>
+        public string? NotStarted;
+
+        /// <summary>The change the manager cleared when it delegated (its files; none means what the brief describes), or null.</summary>
+        public IReadOnlyList<string>? Cleared;
+
+        /// <summary>The question the task waits on, or null when it is not asking.</summary>
+        public WorkforceQuestion? Question;
+
+        /// <summary>Completed with the manager's answer to <see cref="Question"/>.</summary>
+        public TaskCompletionSource<string>? Answer;
+
+        /// <summary>It waits on the manager (or, through it, the human): a clearance or a question that is still open.</summary>
+        public bool WaitsForAnswer => Decision is { Task.IsCompleted: false } || Answer is { Task.IsCompleted: false };
     }
 
     public WorkforceOrchestrator(IAgentSessionFactory factory, IWorkforceMemory memory, string projectPath, IReadOnlyList<string> extraRoots,
@@ -227,8 +285,12 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             agent.Activity += detail => Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, detail));
             agent.Usage += tokens => Raise(new WorkforceUsed(role.Id, tokens));
             agent.Limits += limits => Raise(new WorkforceQuotaChanged(role.Id, limits));
-            if (role.IsManager)
-                agent.Message += text => { if (WorkforceProtocol.Visible(text) is { Length: > 0 } visible) Raise(new WorkforceManagerSaid(visible)); };
+            agent.Message += text =>
+            {
+                if (!role.IsManager) OnSpecialistMessage(role, text);
+                else if (WorkforceProtocol.Visible(text) is { Length: > 0 } visible) Raise(new WorkforceManagerSaid(visible));
+            };
+            agent.Blocked += (taskId, reason) => OnAgentBlocked(role, taskId, reason);
             _agents[role.Id] = agent;
         }
 
@@ -345,6 +407,13 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         return UpdateBusy();
     }
 
+    /// <summary>Adds an item for the manager and starts its turn if none is running. Call with the gate held.</summary>
+    private void EnqueueLocked(InboxItem item)
+    {
+        _inbox.Add(item);
+        StartPumpLocked();
+    }
+
     private void StartPumpLocked()
     {
         if (_pumping || _inbox.Count == 0 || _disposed) return;
@@ -392,6 +461,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         var files = items.OfType<HumanItem>().SelectMany(h => h.Attachments).ToArray();
         var reports = items.OfType<ReportsItem>().SelectMany(r => r.Reports).ToArray();
         var reminders = items.OfType<ReminderItem>().Select(r => r.Task).ToArray();
+        var blockers = items.OfType<BlockerItem>().Select(b => b.Blocker).ToArray();
+        var clearances = items.OfType<ClearanceItem>().Select(c => c.Request).ToArray();
+        var questions = items.OfType<QuestionItem>().Select(q => q.Question).ToArray();
         notes = [.. notes, .. items.OfType<NoteItem>().Select(n => n.Text)];
 
         int rounds;
@@ -412,23 +484,34 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             }
         }
 
-        var body = WorkforceProtocol.ManagerMessage(human, reports, reminders, notes, status, scheduled, _time.GetUtcNow(), _time.LocalTimeZone, todos);
+        var body = WorkforceProtocol.ManagerMessage(human, reports, reminders, notes, status, scheduled, _time.GetUtcNow(), _time.LocalTimeZone, todos,
+            blockers, clearances, questions);
         var query = string.Join('\n', human.Concat(reminders.Select(r => r.Task)));
         var prompt = query.Length > 0 ? WorkforceProtocol.WithMemory(body, Recall(manager.Role.MemoryId, query), "") : body;
         Raise(new WorkforceAgentChanged(manager.Role.Id, WorkforceAgentState.Working,
             human.Length > 1 ? $"Reading your {human.Length} messages" : human.Length == 1 ? "Reading your message"
-            : reminders.Length > 0 ? "A scheduled task is due" : "Reading the team's reports"));
+            : reminders.Length > 0 ? "A scheduled task is due"
+            : blockers.Length + clearances.Length + questions.Length > 0 ? "Reading the team's blockers, questions and clearance requests" : "Reading the team's reports"));
 
         try
         {
             var turn = await manager.RunAsync(prompt, ct, files);
             var reply = WorkforceProtocol.Parse(turn.Text);
             Remember(manager.Role, reply);
+            string? announced;
+            lock (_gate)
+            {
+                announced = _managerBlock;
+                _managerBlock = null;
+            }
+
             if (turn.Failed)
             {
                 Raise(new WorkforceAgentChanged(manager.Role.Id, WorkforceAgentState.Failed, turn.Error ?? "The manager's turn failed."));
-                Raise(new WorkforceNotice("The manager could not finish: " + (turn.Error ?? "unknown error") +
-                    " Check its CLI and account, then send your message again."));
+                // A block the provider already announced at once is not announced a second time.
+                if (announced is null || announced != turn.Error)
+                    Raise(new WorkforceNotice("The manager could not finish: " + (turn.Error ?? "unknown error") +
+                        " Check its CLI and account, then send your message again."));
                 return;
             }
 
@@ -446,8 +529,22 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             }
 
             int running;
-            lock (_gate) running = _tasks.Count;
-            Raise(running > 0
+            bool stalled;
+            lock (_gate)
+            {
+                running = _tasks.Count;
+                // Nothing can move without the human: the manager spoke, nothing waits for it, and every task that runs waits on an
+                // open clearance or question (tasks behind those wait with them).
+                var active = _jobs.Values.Where(job => job.State == JobState.Running).ToArray();
+                stalled = reply.Text.Length > 0 && _inbox.Count == 0 && active.Length > 0 && active.All(job => job.Blocker is null && job.WaitsForAnswer);
+            }
+
+            if (stalled)
+            {
+                Raise(new WorkforceAgentChanged(manager.Role.Id, WorkforceAgentState.Working, "Waiting for you"));
+                Raise(new WorkforceWaitingForHuman(reply.Text));
+            }
+            else Raise(running > 0
                 ? new WorkforceAgentChanged(manager.Role.Id, WorkforceAgentState.Working, running == 1 ? "Waiting for the team (1 task)" : $"Waiting for the team ({running} tasks)")
                 : new WorkforceAgentChanged(manager.Role.Id, WorkforceAgentState.Idle, "Waiting for you"));
         }
@@ -467,8 +564,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     #region Specialists
 
     /// <summary>
-    /// Hands each task to the scheduler. A task whose agent is free and which the checkout allows starts at once; the rest wait
-    /// (<see cref="ScheduleLocked"/> says in what order). The tasks of one reply report together unless marked early.
+    /// Hands each task to the scheduler. A task whose agent is free starts at once; the rest wait behind that agent's earlier tasks
+    /// (<see cref="ScheduleLocked"/>). The tasks of one reply report together unless marked early.
     /// </summary>
     private void Dispatch(IReadOnlyList<WorkforceDelegation> delegations, string? scheduleId, CancellationToken ct)
     {
@@ -478,10 +575,13 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             if (ct.IsCancellationRequested || _disposed) return;
             var batch = new Batch(delegations.Count(d => !d.Early), ct);
             var added = new List<Job>();
+            // The labels of this reply's earlier tasks: the task each became, or null when it was not started.
+            var labels = new Dictionary<string, int?>(StringComparer.Ordinal);
             _workers.RemoveAll(worker => worker.IsCompleted);
             foreach (var delegation in delegations)
             {
                 var id = ++_nextTask;
+                if (delegation.Label is { } label) labels.TryAdd(label, null);
                 var role = WorkforceRole.Find(delegation.AgentId);
                 if (role is null or { IsManager: true })
                 {
@@ -491,17 +591,47 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                     continue;
                 }
 
-                // A read-only role may change files for a coding task. Whoever runs commands is alone on the checkout;
-                // those who only edit share it; the rest only read.
-                var coding = delegation.Writes && role.EditsWhenAsked;
-                var lane = role.Runs || coding ? Lane.Alone : role.Writes ? Lane.Edits : Lane.Reads;
+                // A blocked todo is never retried by a new delegation alone: the manager sets it back to doing first (its todo blocks
+                // were applied before this, so a todo set to doing in the same reply is not blocked here).
+                if (delegation.Todo is { } blockedTodo && _todos.Any(t => t.Id == blockedTodo && t.State == WorkforceTodoState.Blocked))
+                {
+                    DeliverLocked(batch, new(id, role, new("", true,
+                        $"Not started: todo {blockedTodo} is blocked. Tell the human what it needs, then set the todo to doing before you delegate again.")),
+                        delegation.Early, counted: !delegation.Early);
+                    continue;
+                }
+
+                // What it waits for: an earlier task of this reply by its label, or a task already out by its number. A name that is
+                // neither is one that has already ended (or was never there), so nothing is waited for, and the manager is told.
+                var after = new List<Job>();
+                string? broken = null;
+                foreach (var name in delegation.After)
+                {
+                    if (labels.TryGetValue(name, out var labelled))
+                    {
+                        if (labelled is { } earlier) after.Add(_jobs[earlier]);
+                        else broken ??= name;
+                    }
+                    else if (int.TryParse(name, out var number) && _jobs.TryGetValue(number, out var existing) && number != id) after.Add(existing);
+                    else _notes.Add($"Task {id} ({role.Id}) names after=\"{name}\", which is not an earlier task of that reply nor a task still out, so it did not wait for it.");
+                }
+
+                if (broken is not null)
+                {
+                    DeliverLocked(batch, new(id, role, new("", true, $"Not started: the task \"{broken}\" it waits for was not started.")),
+                        delegation.Early, counted: !delegation.Early);
+                    continue;
+                }
+
                 var todo = delegation.Todo is { } named ? WorkOnTodoLocked(named, delegation.Task) : null;
-                // The manager may set a junior's effort per task; every other role keeps its own.
-                var job = new Job(id, role, delegation.Task, batch, scheduleId, coding, lane,
-                    effort: role.PerTaskEffort ? delegation.Effort : null, delegation.Early, todo);
+                // The manager may set the senior's effort per task; every other role keeps its own.
+                var job = new Job(id, role, delegation.Task, batch, scheduleId, role.PerTaskEffort ? delegation.Effort : null, delegation.Early, todo);
+                foreach (var earlier in after) job.After.Add(earlier.Id);
+                job.Cleared = delegation.Cleared;
+                if (delegation.Label is { } own) labels[own] = id;
                 _jobs[id] = job;
                 _queue.Add(job);
-                _tasks[id] = new(id, role.Id, delegation.Task, Running: false, coding) { Todo = todo };
+                _tasks[id] = new(id, role.Id, delegation.Task, Running: false) { Todo = todo, After = [.. job.After.Order()] };
                 added.Add(job);
                 _workers.Add(Task.Run(() => RunJobAsync(job)));
             }
@@ -516,39 +646,19 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts every queued job that may start now, in the order the manager gave them. A job starts when
-    /// - its agent is free (an agent has one conversation, so its own tasks run one after another, in order), and
-    /// - the checkout allows it: a job that runs commands needs it alone (nobody editing, nobody else running), a job that
-    ///   only edits needs nobody running commands, and a job that only reads always may.
-    /// A job that waits to be alone holds back the editors queued after it, so it is not starved; editors queued before it go
-    /// first, which is how a wave of edits ends before the tester looks at it. A job waiting only for its busy agent holds
-    /// nothing back.
+    /// Starts every queued task whose agent is free, in the order the manager gave them. An agent has one conversation, so its own
+    /// tasks run one after another (per-agent FIFO), and nothing else holds the checkout: which files a task may change is decided by
+    /// the manager's clearance (see <see cref="Approve"/>), not by the role.
     /// </summary>
     private void ScheduleLocked()
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var aloneWaits = false;
         foreach (var job in _queue.ToArray())
         {
-            if (job.State != JobState.Queued) continue;
+            // Waiting for another task's report: it holds nobody back meanwhile, and takes its turn when that report is in.
+            if (job.State != JobState.Queued || job.After.Count > 0) continue;
             // Behind an earlier task for the same agent, whether that one is running or still waiting.
             if (!seen.Add(job.Role.Id) || _busyRoles.Contains(job.Role.Id)) continue;
-            if (job.Lane == Lane.Alone)
-            {
-                if (_exclusiveRunning || _editorsRunning > 0 || aloneWaits)
-                {
-                    aloneWaits = true;
-                    continue;
-                }
-
-                _exclusiveRunning = true;
-            }
-            else if (job.Lane == Lane.Edits)
-            {
-                if (_exclusiveRunning || aloneWaits) continue;
-                _editorsRunning++;
-            }
-
             job.State = JobState.Running;
             _busyRoles.Add(job.Role.Id);
             _idleSince.Remove(job.Role.Id);
@@ -573,14 +683,14 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             if (job.State == JobState.Cancelled)
             {
                 // Removed from the queue: it never started, and its outcome is this one report.
-                turn = new("", true, job.Stopping ? "Stopped by the manager before it started." : "Stopped before it started.");
-                if (job.Stopping) Raise(new WorkforceReported(job.Role.Id, turn.Error!, true));
+                turn = new("", true, job.Stopping ? "Stopped by the manager before it started." : job.NotStarted ?? "Stopped before it started.");
+                if (job.Stopping || job.NotStarted is not null) Raise(new WorkforceReported(job.Role.Id, turn.Error!, true));
                 return;
             }
 
             job.Cts.Token.ThrowIfCancellationRequested();
             RaiseTodos();
-            turn = await RunSpecialistAsync(job.Role, job.Brief, job.Id, job.Cts.Token, job.Coding, job.Effort).ConfigureAwait(false);
+            turn = await RunSpecialistAsync(job).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -603,22 +713,42 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             lock (_gate)
             {
                 // The report reaches the inbox before the task leaves the list, so the team never looks idle in between.
-                // The agent and the checkout are released only now, after the agent's process has been torn down.
+                // The agent is released only now, after the agent's process has been torn down.
                 if (turn is not null) DeliverLocked(job.Batch, new(job.Id, job.Role, turn, job.ScheduleId), job.Early || job.Stopping, counted: !job.Early);
                 _tasks.Remove(job.Id);
                 _jobs.Remove(job.Id);
                 _queue.Remove(job);
+                // Tasks that waited for this one: they take its report into their brief, or are not started when it did not succeed
+                // (each then tells its own followers the same way, when its worker ends).
+                foreach (var follower in _queue.Where(q => q.State == JobState.Queued && q.After.Contains(job.Id)).ToArray())
+                {
+                    if (turn is { Failed: false })
+                    {
+                        follower.After.Remove(job.Id);
+                        follower.Inputs.Add(new(job.Id, job.Role, turn));
+                        if (_tasks.TryGetValue(follower.Id, out var waiting)) _tasks[follower.Id] = waiting with { After = [.. follower.After.Order()] };
+                    }
+                    else
+                    {
+                        follower.NotStarted = $"Not started: task {job.Id} ({job.Role.Id}), which it waits for, {(job.Stopping || turn is null ? "was stopped" : "failed")}.";
+                        follower.State = JobState.Cancelled;
+                        _queue.Remove(follower);
+                        follower.Start.TrySetResult();
+                    }
+                }
+
+                // Its files are released with it: an approval that waited for them may now start.
+                job.Claims.Clear();
                 if (job.State == JobState.Running)
                 {
                     _busyRoles.Remove(job.Role.Id);
-                    if (job.Lane == Lane.Alone) _exclusiveRunning = false;
-                    else if (job.Lane == Lane.Edits) _editorsRunning--;
                     _idleSince[job.Role.Id] = _time.GetUtcNow();
                     // Its todo was closed while it worked and nothing else waits for it: that work is finished, so it starts fresh.
                     if (job.Todo is not null && !HoldsOpenLocked(job.Role.Id) && !_queue.Any(q => q.Role.Id == job.Role.Id))
                         StartResetLocked(_agents[job.Role.Id], forget: true);
                 }
 
+                GrantQueuedLocked();
                 ScheduleLocked();
             }
 
@@ -643,24 +773,120 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         StartPumpLocked();
     }
 
-    private async Task<WorkforceTurn> RunSpecialistAsync(WorkforceRole role, string task, int taskId, CancellationToken ct, bool writes, string? effort)
+    /// <summary>
+    /// Runs a task on its agent. A blocker or a clearance request read in the agent's text cuts its turn short, so nothing more
+    /// is done before the answer: a clearance waits for the manager's verdict on the same conversation (the agent is held meanwhile),
+    /// then the turn goes on with that verdict; a blocker ends the task.
+    /// </summary>
+    private async Task<WorkforceTurn> RunSpecialistAsync(Job job)
     {
-        Raise(new WorkforceDelegated(role.Id, task, taskId));
-        var (starting, header) = writes
-            ? ("Starting a coding task", WorkforceProtocol.OverflowHeader)
-            : ("Starting", "[Task from the Manager]");
-        Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, starting, task));
+        var role = job.Role;
+        Raise(new WorkforceDelegated(role.Id, job.Brief, job.Id));
+        Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, "Starting", job.Brief));
         // A specialist sees only the few notes that really match its task, so old lessons do not crowd the brief.
-        var notes = WorkforceProtocol.RelevantNotes(Recall(role.MemoryId, task), task, WorkforceProtocol.SpecialistMemoryNotes, WorkforceProtocol.SpecialistMemoryChars);
-        var prompt = WorkforceProtocol.WithMemory(task, notes, header);
+        var notes = WorkforceProtocol.RelevantNotes(Recall(role.MemoryId, job.Brief), job.Brief, WorkforceProtocol.SpecialistMemoryNotes, WorkforceProtocol.SpecialistMemoryChars);
         IReadOnlyList<TurnAttachment> files;
-        lock (_gate) files = [.. _jobFiles];
-        var turn = await _agents[role.Id].RunAsync(prompt, ct, files, writes, effort, taskId);
-        var reply = WorkforceProtocol.Parse(turn.Text);
-        Remember(role, reply);
-        var report = new WorkforceTurn(reply.Text, turn.Failed, turn.Error);
-        Raise(new WorkforceReported(role.Id, report.Text.Length > 0 ? report.Text : report.Error ?? "(no report)", report.Failed));
-        Raise(new WorkforceAgentChanged(role.Id, report.Failed ? WorkforceAgentState.Failed : WorkforceAgentState.Done,
+        WorkforceTaskReport[] inputs;
+        var cleared = false;
+        lock (_gate)
+        {
+            files = [.. _jobFiles];
+            inputs = [.. job.Inputs];
+            // Cleared in advance: it holds those files from the start, with no round trip to the manager. When other work holds
+            // them it is not cleared, and asks like any task (its request then queues behind that work).
+            if (job.Cleared is { } scope && ConflictLocked(job, scope) is null)
+            {
+                foreach (var claim in ScopesOf(scope)) job.Claims.Add(claim);
+                cleared = true;
+            }
+        }
+
+        // The brief, then the reports of the tasks it waited for: with its memory, that is all the specialist knows.
+        var prompt = WorkforceProtocol.WithMemory(
+            (cleared ? WorkforceProtocol.ClearedInAdvance(job.Cleared!) : "") + WorkforceProtocol.BriefWithResults(job.Brief, inputs), notes, "[Task from the Manager]");
+
+        while (true)
+        {
+            var attempt = CancellationTokenSource.CreateLinkedTokenSource(job.Cts.Token);
+            WorkforceTurn? turn = null;
+            lock (_gate) job.Attempt = attempt;
+            try
+            {
+                turn = await _agents[role.Id].RunAsync(prompt, attempt.Token, files, effortOverride: job.Effort, taskId: job.Id).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!job.Cts.IsCancellationRequested)
+            {
+                // Paused: OnSpecialistMessage cut this attempt short for a blocker or a clearance request. A stop is not caught here.
+            }
+            finally
+            {
+                lock (_gate) job.Attempt = null;
+                attempt.Dispose();
+            }
+
+            WorkforceBlocker? blocked;
+            WorkforceClearanceRequest? waiting;
+            TaskCompletionSource<ClearanceDecision>? decision;
+            TaskCompletionSource<string>? answer;
+            lock (_gate)
+            {
+                blocked = job.Blocker;
+                waiting = job.Clearance;
+                decision = job.Decision;
+                answer = job.Question is null ? null : job.Answer;
+            }
+
+            if (blocked is null && answer is not null)
+            {
+                // Like a clearance: the conversation is kept and the agent is held until the manager answers.
+                var text = await answer.Task.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    job.Question = null;
+                    job.Answer = null;
+                    if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Asking = null };
+                }
+
+                Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, "Got the manager's answer"));
+                prompt = WorkforceProtocol.QuestionAnswer(text);
+                continue;
+            }
+
+            if (blocked is null && waiting is not null && decision is not null)
+            {
+                // The conversation is kept and the agent is held until the verdict. A stop reaches this wait through the job's token.
+                var verdict = await decision.Task.WaitAsync(job.Cts.Token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    job.Clearance = null;
+                    job.Decision = null;
+                    if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = null };
+                }
+
+                Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, verdict.Approved ? "Clearance granted" : "Clearance refused"));
+                prompt = WorkforceProtocol.ClearanceAnswer(waiting, verdict.Approved, verdict.Text);
+                continue;
+            }
+
+            return Finish(job, turn, blocked);
+        }
+    }
+
+    /// <summary>
+    /// The task's report: everything it wrote, including what it wrote before any pause, parsed for memory and shown without the
+    /// protocol blocks. A blocked task fails with its reason; it is reported once, like any other.
+    /// </summary>
+    private WorkforceTurn Finish(Job job, WorkforceTurn? turn, WorkforceBlocker? blocked)
+    {
+        string all;
+        lock (_gate) all = job.Written.Count > 0 ? string.Join("\n\n", job.Written) : turn?.Text ?? "";
+        var reply = WorkforceProtocol.Parse(all);
+        Remember(job.Role, reply);
+        var failed = blocked is not null || turn is null || turn.Failed;
+        var error = blocked?.Reason ?? turn?.Error ?? (turn is null ? "The task was interrupted." : null);
+        var report = new WorkforceTurn(reply.Text, failed, error);
+        Raise(new WorkforceReported(job.Role.Id, report.Text.Length > 0 ? report.Text : report.Error ?? "(no report)", report.Failed));
+        Raise(new WorkforceAgentChanged(job.Role.Id, report.Failed ? WorkforceAgentState.Failed : WorkforceAgentState.Done,
             report.Failed ? report.Error ?? "Failed" : "Reported to the manager"));
         return report;
     }
@@ -670,13 +896,16 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     #region Controls
 
     /// <summary>
-    /// Applies the manager's stop and steer requests. Each is checked against the status the manager was shown at the start of
-    /// this turn (<paramref name="shown"/>), so it can only name a task it could see, with the agent that owned it, and against the
-    /// task as it is now. Anything else is refused with one note back to the manager. Nothing is guessed from a partial match.
+    /// Applies the manager's stop, approval, refusal and steer requests. Each is checked against the status the manager was shown at
+    /// the start of this turn (<paramref name="shown"/>), so it can only name a task it could see, with the agent that owned it, and
+    /// against the task as it is now. Anything else is refused with one note back to the manager. Nothing is guessed from a partial match.
     /// </summary>
     private void ApplyControls(WorkforceReply reply, IReadOnlyList<WorkforceTaskStatus> shown)
     {
         foreach (var stop in reply.Stops) StopTask(stop, shown);
+        foreach (var approval in reply.Approvals) Approve(approval, shown);
+        foreach (var refusal in reply.Refusals) Refuse(refusal, shown);
+        foreach (var answer in reply.Answers) Answer(answer, shown);
         foreach (var steer in reply.Steers)
         {
             lock (_gate) _workers.Add(SteerTaskAsync(steer, shown));
@@ -734,6 +963,109 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         if (problem is not null) Post(new NoteItem(problem));
     }
 
+    /// <summary>
+    /// Clears a task's change. A change that needs the human's authority is never cleared by the manager, whatever the reply
+    /// says: it stays pending until the human answers through <see cref="ResolveHumanClearance"/>. A change whose files other
+    /// work holds is queued, and granted by <see cref="GrantQueuedLocked"/> once they are free.
+    /// </summary>
+    private void Approve(WorkforceApprovalDraft approval, IReadOnlyList<WorkforceTaskStatus> shown)
+    {
+        string? problem = null;
+        lock (_gate)
+        {
+            var (job, why) = ResolveLocked(approval.TaskId, approval.AgentId, shown, "approve");
+            var request = job?.Clearance;
+            if (job is null) problem = why;
+            else if (request is null || job.Decision is null || job.Decision.Task.IsCompleted)
+                problem = $"Not approved: task {approval.TaskId} is not waiting for clearance.";
+            else if (job.Stopping) problem = $"Not approved: task {approval.TaskId} is being stopped.";
+            else if (request.NeedsHuman)
+                problem = $"Not approved: task {approval.TaskId}'s change needs the human's authority, and only the human can give it. It stays pending. Tell the human what it would do.";
+            else if (ConflictLocked(job, request.Files) is { } busy)
+            {
+                job.QueuedApproval = approval.Text;
+                problem = $"Approved, but queued: task {approval.TaskId} waits until task {busy.Job.Id} ({busy.Job.Role.Id}) releases {busy.Claim}. It goes on then.";
+            }
+            else GrantLocked(job, approval.Text);
+        }
+
+        if (problem is not null) Post(new NoteItem(problem));
+    }
+
+    /// <summary>
+    /// The human's answer to a clearance that needs their authority. Only the human can give it: the app calls this from an
+    /// action the human takes, and the manager never does (its own approval of such a change is refused). Returns false when
+    /// no such request is waiting. The manager is told the answer, and the task goes on with it, or queues behind files in use.
+    /// </summary>
+    public bool ResolveHumanClearance(int taskId, bool approved, string text)
+    {
+        var answer = text.Trim();
+        string note;
+        lock (_gate)
+        {
+            if (!_jobs.TryGetValue(taskId, out var job) || job.Stopping) return false;
+            var request = job.Clearance;
+            if (request is null || !request.NeedsHuman || job.Decision is null || job.Decision.Task.IsCompleted) return false;
+            if (!approved)
+            {
+                job.QueuedApproval = null;
+                job.Decision.TrySetResult(new(false, answer));
+                note = $"The human did not approve task {taskId} ({job.Role.Id})" + (answer.Length > 0 ? ": " + answer : ".");
+            }
+            else if (ConflictLocked(job, request.Files) is { } busy)
+            {
+                job.QueuedApproval = answer;
+                note = $"The human approved task {taskId} ({job.Role.Id}), but it waits until task {busy.Job.Id} ({busy.Job.Role.Id}) releases {busy.Claim}.";
+            }
+            else
+            {
+                GrantLocked(job, answer);
+                note = $"The human approved task {taskId} ({job.Role.Id}). It goes on.";
+            }
+
+            EnqueueLocked(new NoteItem(note));
+        }
+
+        _ = UpdateBusy();
+        return true;
+    }
+
+    /// <summary>The manager refuses a task's change: the task is told, and carries on without it.</summary>
+    private void Refuse(WorkforceRefusalDraft refusal, IReadOnlyList<WorkforceTaskStatus> shown)
+    {
+        string? problem = null;
+        lock (_gate)
+        {
+            var (job, why) = ResolveLocked(refusal.TaskId, refusal.AgentId, shown, "refuse");
+            if (job is null) problem = why;
+            else if (job.Clearance is null || job.Decision is null || job.Decision.Task.IsCompleted)
+                problem = $"Not refused: task {refusal.TaskId} is not waiting for clearance.";
+            else
+            {
+                job.QueuedApproval = null;
+                job.Decision.TrySetResult(new(false, refusal.Text));
+            }
+        }
+
+        if (problem is not null) Post(new NoteItem(problem));
+    }
+
+    /// <summary>The manager answers a task's question: the task is told, and carries on.</summary>
+    private void Answer(WorkforceAnswerDraft answer, IReadOnlyList<WorkforceTaskStatus> shown)
+    {
+        string? problem = null;
+        lock (_gate)
+        {
+            var (job, why) = ResolveLocked(answer.TaskId, answer.AgentId, shown, "answer");
+            if (job is null) problem = why;
+            else if (job.Question is null || job.Answer is null || job.Answer.Task.IsCompleted)
+                problem = $"Not sent: task {answer.TaskId} is not waiting for an answer. To change what a running task does, steer it.";
+            else job.Answer.TrySetResult(answer.Text);
+        }
+
+        if (problem is not null) Post(new NoteItem(problem));
+    }
+
     private async Task SteerTaskAsync(WorkforceSteer steer, IReadOnlyList<WorkforceTaskStatus> shown)
     {
         Job? job;
@@ -771,6 +1103,191 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             _ => $"Steer for task {steer.TaskId} may or may not have reached {job.Role.Id}. It will NOT be sent again. Read the report, or stop the task and delegate it again.",
         };
         await Post(new NoteItem(text)).ConfigureAwait(false);
+    }
+
+    #endregion
+
+    #region Clearance and blockers
+
+    /// <summary>
+    /// A specialist's complete message. A blocker in it ends the task (it is cut short, then reported once); a clearance request or a
+    /// question in it pauses the task until the manager answers. The manager hears of each at once.
+    /// </summary>
+    private void OnSpecialistMessage(WorkforceRole role, string text)
+    {
+        var reply = WorkforceProtocol.Parse(text);
+        WorkforceBlocker? blocker = null;
+        WorkforceClearanceRequest? request = null;
+        WorkforceQuestion? question = null;
+        CancellationTokenSource? attempt = null;
+        lock (_gate)
+        {
+            var job = RunningJobLocked(role.Id);
+            if (job is null) return;
+            // Every message of the task is kept, in order, so its report holds all of it, whatever pauses came between.
+            job.Written.Add(text);
+            if (reply.Blockers.Count == 0 && reply.Clearances.Count == 0 && reply.Questions.Count == 0) return;
+            if (job.Stopping || job.Blocker is not null || job.Clearance is not null || job.Question is not null) return;
+            if (reply.Blockers.Count > 0)
+            {
+                var draft = reply.Blockers[0];
+                blocker = new(job.Id, role.Id, draft.Kind, draft.Reason);
+                job.Blocker = blocker;
+                MarkTodoBlockedLocked(job, draft.Reason);
+                EnqueueLocked(new BlockerItem(blocker));
+            }
+            else if (reply.Questions.Count > 0)
+            {
+                // Asked first, cleared after: a message with both waits for the answer, and asks for clearance again once it knows.
+                // It keeps the files it was cleared for: it goes on with the same change when the answer comes.
+                question = new(job.Id, role.Id, string.Join("\n", reply.Questions));
+                job.Question = question;
+                job.Answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Asking = question.Text };
+                EnqueueLocked(new QuestionItem(question));
+            }
+            else
+            {
+                var draft = reply.Clearances[0];
+                request = new(job.Id, role.Id, draft.Action, draft.Files, draft.Risk, draft.NeedsHuman);
+                job.Clearance = request;
+                job.Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (_tasks.TryGetValue(job.Id, out var status)) _tasks[job.Id] = status with { Waiting = draft.Action };
+                EnqueueLocked(new ClearanceItem(request));
+            }
+
+            if (question is null)
+            {
+                // Whatever it held is free while it waits: an approval that was queued for those files may now start.
+                job.Claims.Clear();
+                GrantQueuedLocked();
+            }
+
+            attempt = job.Attempt;
+        }
+
+        try { attempt?.Cancel(); }
+        catch (ObjectDisposedException) { }
+
+        if (blocker is not null)
+        {
+            Raise(new WorkforceBlockedTask(role.Id, blocker.TaskId, blocker.Kind, blocker.Reason));
+            Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Failed, "Blocked: " + blocker.Reason));
+        }
+        else if (request is not null)
+        {
+            Raise(new WorkforceClearanceRequested(role.Id, request.TaskId, request.Action, request.Files, request.Risk, request.NeedsHuman));
+            Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, "Waiting for clearance: " + request.Action));
+        }
+        else if (question is not null)
+        {
+            Raise(new WorkforceQuestionAsked(role.Id, question.TaskId, question.Text));
+            Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Working, "Asked the manager: " + TodoTitle(question.Text)));
+        }
+
+        RaiseTodos();
+        UpdateBusy();
+    }
+
+    /// <summary>
+    /// The provider reports that a turn cannot go on. For a task it blocks the task (it is reported once, when its turn ends, and
+    /// nothing retries it). For the manager (task 0) the reason is announced to the human at once.
+    /// </summary>
+    private void OnAgentBlocked(WorkforceRole role, int taskId, string reason)
+    {
+        if (taskId == 0)
+        {
+            lock (_gate) _managerBlock = reason;
+            Raise(new WorkforceNotice(reason));
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (!_jobs.TryGetValue(taskId, out var job) || job.Role.Id != role.Id || job.State != JobState.Running || job.Blocker is not null) return;
+            job.Blocker = new(taskId, role.Id, "provider", reason);
+            MarkTodoBlockedLocked(job, reason);
+            job.Claims.Clear();
+            GrantQueuedLocked();
+            EnqueueLocked(new BlockerItem(job.Blocker));
+        }
+
+        Raise(new WorkforceBlockedTask(role.Id, taskId, "provider", reason));
+        Raise(new WorkforceAgentChanged(role.Id, WorkforceAgentState.Failed, "Blocked: " + reason));
+        RaiseTodos();
+        UpdateBusy();
+    }
+
+    /// <summary>The job of the agent that is running now (an agent runs one task at a time), or null. Call with the gate held.</summary>
+    private Job? RunningJobLocked(string roleId) =>
+        _jobs.Values.FirstOrDefault(job => job.State == JobState.Running && job.Role.Id == roleId);
+
+    /// <summary>Makes a task's clearance: its files are claimed and its agent goes on with the verdict. Call with the gate held.</summary>
+    private static void GrantLocked(Job job, string text)
+    {
+        job.QueuedApproval = null;
+        if (job.Clearance is { } request)
+        {
+            foreach (var scope in ScopesOf(request.Files)) job.Claims.Add(scope);
+        }
+
+        job.Decision?.TrySetResult(new(true, text));
+    }
+
+    /// <summary>Grants the approvals that waited for files other work held, once those files are free. Call with the gate held.</summary>
+    private void GrantQueuedLocked()
+    {
+        foreach (var job in _jobs.Values.Where(j => j.QueuedApproval is not null).OrderBy(j => j.Id).ToArray())
+        {
+            var request = job.Clearance;
+            if (request is null || ConflictLocked(job, request.Files) is not null) continue;
+            GrantLocked(job, job.QueuedApproval ?? "");
+            EnqueueLocked(new NoteItem($"The approval for task {job.Id} ({job.Role.Id}) now applies: its files are free, so it goes on."));
+        }
+    }
+
+    /// <summary>The other task whose claimed files overlap these files, with the claim that overlaps; null when none. Call with the gate held.</summary>
+    private (Job Job, string Claim)? ConflictLocked(Job asking, IReadOnlyList<string> files)
+    {
+        var scopes = ScopesOf(files);
+        foreach (var other in _jobs.Values)
+        {
+            if (ReferenceEquals(other, asking) || other.Claims.Count == 0) continue;
+            foreach (var scope in scopes)
+            {
+                foreach (var claim in other.Claims)
+                {
+                    if (Overlaps(scope, claim)) return (other, claim);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The scope a change that names no file claims: every file, so it waits for all other work and blocks it.</summary>
+    private const string WholeCheckout = "*";
+
+    /// <summary>The normalized scopes a clearance claims: its files, or the whole checkout when it names none.</summary>
+    private static string[] ScopesOf(IReadOnlyList<string> files) =>
+        files.Count == 0 ? [WholeCheckout] : files.Select(NormalizeScope).ToArray();
+
+    /// <summary>A file, folder or resource as it is compared: forward slashes, lower case, no trailing slash.</summary>
+    private static string NormalizeScope(string file) => file.Trim().Replace('\\', '/').TrimEnd('/').ToLowerInvariant();
+
+    /// <summary>Two normalized scopes overlap when they are the same, one is a folder that holds the other, or either is the whole checkout.</summary>
+    private static bool Overlaps(string scope, string claim) =>
+        scope == WholeCheckout || claim == WholeCheckout || scope == claim ||
+        scope.StartsWith(claim + "/", StringComparison.Ordinal) || claim.StartsWith(scope + "/", StringComparison.Ordinal);
+
+    /// <summary>The todo a blocked task was given for is blocked, with the reason. Call with the gate held.</summary>
+    private void MarkTodoBlockedLocked(Job job, string reason)
+    {
+        if (job.Todo is not { } id) return;
+        var index = _todos.FindIndex(t => t.Id == id);
+        if (index < 0) return;
+        _todos[index] = _todos[index] with { State = WorkforceTodoState.Blocked, Note = TodoTitle(reason), UpdatedAt = _time.GetUtcNow() };
+        TodosChangedLocked();
     }
 
     #endregion
@@ -1289,7 +1806,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             // The human stopped the team: the manager is not sent back to the checklist until they write again.
             _nudged = true;
             // Waiting jobs are removed without starting; running ones are cancelled with the token below and give the agent
-            // and the checkout back as each is torn down.
+            // back as each is torn down.
             foreach (var job in _queue)
             {
                 job.State = JobState.Cancelled;

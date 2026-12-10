@@ -11,7 +11,12 @@
     xmlns:vm="using:Codale.App.ViewModels">
 
     <UserControl.Resources>
-        <!--  Something said: a brief, a report, your message, the manager's answer, a notice.  -->
+        <views:CountToVisibilityConverter x:Key="CountToVisibility" />
+        <views:CountToInverseVisibilityConverter x:Key="CountToInverseVisibility" />
+
+        <!--  Something said: a brief, a report, your message, the manager's answer, a notice.
+              A message that went out with files shows them as the chat's pills (PromptText, which also previews each file);
+              everything else, and older messages with only the plain footer, keeps its Markdown.  -->
         <DataTemplate x:Key="BubbleTemplate" x:DataType="vm:WorkforceFeedItem">
             <Grid Margin="0,7" ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
@@ -35,7 +40,15 @@
                         FontWeight="SemiBold"
                         Foreground="{x:Bind Accent}"
                         Text="{x:Bind Title}" />
-                    <views:MarkdownView BaseFontSize="13.5" Markdown="{x:Bind Text}" />
+                    <views:PromptText
+                        Attachments="{x:Bind Attachments}"
+                        FontSize="13.5"
+                        Text="{x:Bind Text}"
+                        Visibility="{x:Bind Attachments.Count, Mode=OneWay, Converter={StaticResource CountToVisibility}}" />
+                    <views:MarkdownView
+                        BaseFontSize="13.5"
+                        Markdown="{x:Bind Text}"
+                        Visibility="{x:Bind Attachments.Count, Mode=OneWay, Converter={StaticResource CountToInverseVisibility}}" />
                 </StackPanel>
             </Grid>
         </DataTemplate>
@@ -196,7 +209,12 @@
                         TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 
-                <!--  What it is doing: its state ("Idle" with no task) and, while it works, the task it is on (small or grown).  -->
+                <!--
+                    What it is doing, in one line: a state dot and its status, trimmed; the tooltip has it whole.
+                    A small card shows the status as it comes ("Running "…pwsh.exe" …") under its name, plus the task
+                    it is on (two lines at most). A grown card shows only a short label ("Running", "Thinking"): the
+                    full command, the brief and every step are in the conversation right under the header.
+                -->
                 <Border
                     x:Name="Activity"
                     Grid.Row="1"
@@ -215,13 +233,16 @@
                                 Height="8"
                                 VerticalAlignment="Center"
                                 Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
+                            <!--  Text set by UpdateActivity: a grown card shows only the activity word ("Running").  -->
                             <TextBlock
+                                x:Name="StatusLine"
                                 Grid.Column="1"
+                                VerticalAlignment="Center"
                                 FontSize="12"
-                                MaxLines="2"
-                                Text="{x:Bind Agent.StatusText, Mode=OneWay}"
+                                MaxLines="1"
                                 TextTrimming="CharacterEllipsis"
-                                TextWrapping="Wrap" />
+                                TextWrapping="NoWrap"
+                                ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}" />
                         </Grid>
                         <TextBlock
                             x:Name="TaskLine"
@@ -230,7 +251,9 @@
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             IsHitTestVisible="False"
                             IsTextSelectionEnabled="False"
+                            MaxLines="2"
                             Text="{x:Bind Agent.TaskText, Mode=OneWay}"
+                            TextTrimming="CharacterEllipsis"
                             TextWrapping="Wrap"
                             Visibility="Collapsed" />
                     </StackPanel>
@@ -266,17 +289,6 @@
                     Orientation="Horizontal"
                     Spacing="10">
                     <StackPanel
-                        x:Name="Quota"
-                        VerticalAlignment="Center"
-                        Orientation="Horizontal"
-                        AutomationProperties.Name="5-hour usage"
-                        ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
-                        Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
-                        <views:QuotaRing
-                            Value="{x:Bind Agent.Quota.FiveHour, Mode=OneWay, FallbackValue=0}"
-                            Visibility="{x:Bind Agent.Quota.HasFiveHour, Mode=OneWay, FallbackValue=Collapsed}" />
-                    </StackPanel>
-                    <StackPanel
                         x:Name="Memory"
                         VerticalAlignment="Center"
                         Opacity="0.8"
@@ -292,6 +304,17 @@
                             FontSize="11"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
+                    </StackPanel>
+                    <StackPanel
+                        x:Name="Quota"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        AutomationProperties.Name="5-hour usage"
+                        ToolTipService.ToolTip="{x:Bind Agent.Quota.Tip, Mode=OneWay, FallbackValue=''}"
+                        Visibility="{x:Bind Agent.HasQuota, Mode=OneWay}">
+                        <views:QuotaRing
+                            Value="{x:Bind Agent.Quota.FiveHour, Mode=OneWay, FallbackValue=0}"
+                            Visibility="{x:Bind Agent.Quota.HasFiveHour, Mode=OneWay, FallbackValue=Collapsed}" />
                     </StackPanel>
                 </StackPanel>
 
@@ -328,9 +351,13 @@
                             FontSize="12"
                             Visibility="{x:Bind Agent.HasEarlier, Mode=OneWay}" />
                     </ListView.Header>
+                    <!--
+                        Top-aligned, so a short conversation starts right under the header (bottom-aligned, it left a
+                        blank band above the first line). Once it overflows, new lines still keep the last one in view.
+                    -->
                     <ListView.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <ItemsStackPanel VerticalAlignment="Bottom" ItemsUpdatingScrollMode="KeepLastItemInView" />
+                            <ItemsStackPanel VerticalAlignment="Top" ItemsUpdatingScrollMode="KeepLastItemInView" />
                         </ItemsPanelTemplate>
                     </ListView.ItemsPanel>
                     <ListView.ItemContainerStyle>

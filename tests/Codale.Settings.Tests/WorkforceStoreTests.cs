@@ -184,4 +184,34 @@ public sealed class WorkforceStoreTests
         Assert.Single(store.LoadCliSessions(Shop));
         Assert.Equal("", database.GetSetting(legacyKey));
     });
+
+    [Fact]
+    public void Attachments_round_trip_and_legacy_rows_without_the_field_come_back_without_them() => InTemp(root =>
+    {
+        var file = new Codale.Core.Agents.TurnAttachment { Kind = Codale.Core.Agents.TurnAttachmentKind.Image, Name = "332c95.png", Path = @"C:\work\shop\332c95.png" };
+        var legacyKey = "workforce.session:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Shop.ToLowerInvariant())))[..32];
+
+        using (var database = new ApplicationDatabase(root))
+        {
+            var store = Store(database, root);
+            store.AppendLines(Shop,
+            [
+                new WorkforceSavedLine("manager", "Human", "You", "@332c95.png look", false, "human", "", [file]) { Seq = 1 },
+                new WorkforceSavedLine("manager", "Human", "You", "no files", false, "human", "") { Seq = 2 },
+            ]);
+            // A session saved before attachments were kept: its lines have no attachment field at all.
+            database.SetSetting(legacyKey, """{"SavedAt":"2026-12-10T10:00:00+00:00","Lines":[{"AgentId":"manager","Kind":"Human","Title":"You","Text":"Attached: 332c95.png","Folded":false,"Accent":"human","Glyph":""}],"Sessions":[]}""");
+        }
+
+        using var reopened = new ApplicationDatabase(root);
+        var later = Store(reopened, root);
+        Assert.True(later.ImportLegacySession(Shop));
+
+        var lines = later.RecentLines(Shop, "manager", 10);
+        Assert.Equal(3, lines.Count);
+        Assert.Equal(file, Assert.Single(Assert.Single(lines, l => l.Text == "@332c95.png look").Attachments!));
+        Assert.Null(Assert.Single(lines, l => l.Text == "no files").Attachments);
+        Assert.Null(Assert.Single(lines, l => l.Text == "Attached: 332c95.png").Attachments);
+    });
 }

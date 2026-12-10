@@ -16,6 +16,7 @@ namespace Codale.Agents.Claude;
 public sealed class ClaudeStreamParser
 {
     private string? _mainModel;
+    internal WorkforceSessionAccess WorkforceAccess { get; init; }
 
     /// <summary>
     /// System subtypes that are real protocol members but carry nothing the UI needs.
@@ -85,7 +86,7 @@ public sealed class ClaudeStreamParser
             "assistant" => ParseAssistant(root),
             "user" => ParseUser(root),
             "stream_event" => ParseStreamEvent(root),
-            "result" => [ParseResult(root)],
+            "result" => ParseResultEvents(root),
             "rate_limit_event" => [ParseRateLimit(root)],
             "control_request" => ParseControlRequest(root),
 
@@ -125,7 +126,7 @@ public sealed class ClaudeStreamParser
         }
     }
 
-    private static IEnumerable<AgentEvent> ParseSystem(JsonElement root, string raw)
+    private IEnumerable<AgentEvent> ParseSystem(JsonElement root, string raw)
     {
         var subtype = root.Str("subtype");
 
@@ -210,6 +211,13 @@ public sealed class ClaudeStreamParser
                 var maxRetries = root.Int("max_retries");
                 var delayMs = root.Int("retry_delay_ms");
                 var errorStatus = root.Int("error_status");
+                if (WorkforceAccess != WorkforceSessionAccess.Default && errorStatus is 401 or 403)
+                {
+                    yield return new WorkforceProviderBlocked(errorStatus == 401
+                        ? "Claude authentication failed. Sign in again or update this profile's credentials."
+                        : "Claude was denied access. Check this profile's account permissions and managed settings.");
+                    break;
+                }
                 var retry = attempt is { } n
                     ? maxRetries is { } max ? $"retry {n} of {max}" : $"retry {n}"
                     : "retrying";
@@ -272,7 +280,7 @@ public sealed class ClaudeStreamParser
         }
     }
 
-    private static IEnumerable<AgentEvent> ParseAssistant(JsonElement root)
+    private IEnumerable<AgentEvent> ParseAssistant(JsonElement root)
     {
         if (root.Prop("message") is not { } message)
         {
@@ -283,6 +291,11 @@ public sealed class ClaudeStreamParser
         // diagnostics, so never turn their text into a conversation reply.
         if (root.Str("error") is { Length: > 0 } error)
         {
+            if (WorkforceAccess != WorkforceSessionAccess.Default && Workforce.WorkforceAgent.AccessFailure(error) is { } reason)
+            {
+                yield return new WorkforceProviderBlocked(reason);
+                yield break;
+            }
             var detail = ContentAsText(message.Prop("content"));
             yield return new AgentError(string.IsNullOrWhiteSpace(detail)
                 ? RetryCause(null, error) + "."
@@ -405,6 +418,17 @@ public sealed class ClaudeStreamParser
 
                 // signature_delta and input_json_delta carry no user-visible text.
         }
+    }
+
+    private IEnumerable<AgentEvent> ParseResultEvents(JsonElement root)
+    {
+        if (WorkforceAccess != WorkforceSessionAccess.Default &&
+            root.Prop("permission_denials") is { ValueKind: JsonValueKind.Array } denials && denials.GetArrayLength() > 0)
+        {
+            var tool = denials[0].Str("tool_name") ?? "A Claude tool";
+            yield return new WorkforceProviderBlocked($"{tool} was refused. Check the provider policy or grant access for the operation.");
+        }
+        yield return ParseResult(root);
     }
 
     private AgentEvent ParseResult(JsonElement root)

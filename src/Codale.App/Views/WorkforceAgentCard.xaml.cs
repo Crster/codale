@@ -69,17 +69,49 @@ public sealed partial class WorkforceAgentCard : UserControl
 
     private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(WorkforceAgentItem.TaskText) or nameof(WorkforceAgentItem.State) or null) UpdateTaskLine();
+        if (e.PropertyName is nameof(WorkforceAgentItem.TaskText) or nameof(WorkforceAgentItem.State)
+            or nameof(WorkforceAgentItem.StatusText) or null)
+        {
+            UpdateTaskLine();
+        }
+    }
+
+    /// <summary>A status at most this long, with no path or quoted argument in it, is already a short label.</summary>
+    private const int ShortStatusLength = 24;
+
+    /// <summary>
+    /// The status line. A small card shows the status as it comes (trimmed to one line). A grown card that is working
+    /// shows only a short label: "Thinking" or "Starting Codex" stay as they are, a long detail such as
+    /// <c>Running "C:\…\pwsh.exe" …</c> becomes its first word, "Running". The full detail is the step in the
+    /// conversation below, and the tooltip.
+    /// </summary>
+    private void UpdateStatusLine()
+    {
+        var status = Agent?.StatusText ?? "";
+        StatusLine.Text = IsExpanded && Agent is { State: WorkforceAgentState.Working } ? ShortLabel(status) : status;
+    }
+
+    private static string ShortLabel(string status)
+    {
+        status = status.Trim();
+        if (status.Length <= ShortStatusLength && status.IndexOfAny(['"', '\\', '/']) < 0) return status;
+        var space = status.IndexOf(' ');
+        var word = (space > 0 ? status[..space] : status).TrimEnd('.', '…', ':');
+        return word.Length is > 0 and <= ShortStatusLength ? word : "Working";
     }
 
     /// <summary>
-    /// The task line shows, small or grown, only while the agent is working on its task. TaskText keeps the last
-    /// task after it ends, so a done, failed or idle agent shows just its status ("Idle", "Reported to the
-    /// manager", the error): an old task is never shown as current work. It stays in the conversation.
+    /// The task line shows on a small card only, and only while the agent is working on its task. TaskText keeps
+    /// the last task after it ends, so a done, failed or idle agent shows just its status ("Idle", "Reported to
+    /// the manager", the error): an old task is never shown as current work. A grown card leaves it out: the
+    /// brief is the first entry of the conversation right below, so the header stays one compact row.
     /// </summary>
-    private void UpdateTaskLine() =>
-        TaskLine.Visibility = Agent is { State: WorkforceAgentState.Working } agent
+    private void UpdateTaskLine()
+    {
+        TaskLine.Visibility = !IsExpanded && Agent is { State: WorkforceAgentState.Working } agent
             && !string.IsNullOrWhiteSpace(agent.TaskText) ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStatusLine();
+    }
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Arrange(e.NewSize.Width);
 
@@ -114,7 +146,7 @@ public sealed partial class WorkforceAgentCard : UserControl
         Activity.Margin = wide ? new Thickness(6, 0, 0, 0) : new Thickness(0);
     }
 
-    /// <summary>Grown: the conversation shows under the header, which keeps the status and current task.</summary>
+    /// <summary>Grown: the conversation shows under the header, which keeps a one-line status; the task is in the conversation.</summary>
     public bool IsExpanded
     {
         get;

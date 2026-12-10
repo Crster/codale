@@ -33,6 +33,7 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh", "max",
     /// The user can change this mid-session. Null/empty passes no flag: the CLI starts in its own default.
     /// </summary>
     public string? PermissionMode { get; init; } = DefaultPermissionMode;
+    public WorkforceSessionAccess WorkforceAccess { get; init; }
 
     /// <summary>The mode a fresh session starts in: Automatic.</summary>
     public const string DefaultPermissionMode = Codale.Core.Agents.AgentPermissionMode.Default;
@@ -112,14 +113,24 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh", "max",
             "--replay-user-messages",
         };
 
-        if (PermissionMode is { Length: > 0 } permissionMode)
+        var manager = WorkforceAccess == WorkforceSessionAccess.Manager;
+        var specialist = WorkforceAccess == WorkforceSessionAccess.Specialist;
+        var permission = specialist ? "bypassPermissions" : manager ? "dontAsk" : PermissionMode;
+        if (permission is { Length: > 0 } permissionMode)
         {
             args.AddRange(["--permission-mode", permissionMode]);
         }
 
         // Full is bypassPermissions; without this the CLI refuses a live switch into it
         // (and may start in "default"), so Full would silently fall back to Manual.
-        args.Add("--allow-dangerously-skip-permissions");
+        if (!manager) args.Add("--allow-dangerously-skip-permissions");
+
+        if (WorkforceAccess != WorkforceSessionAccess.Default)
+            args.AddRange(["--system-prompt-snapshot", "off"]);
+        if (manager)
+            args.AddRange(["--safe-mode", "--tools", "", "--disallowedTools", "*", "--disable-slash-commands",
+                "--strict-mcp-config", "--mcp-config", """{"mcpServers":{}}""", "--no-chrome",
+                "--settings", """{"disableAllHooks":true,"disableClaudeAiConnectors":true}"""]);
 
         if (IncludePartialMessages)
         {
@@ -155,31 +166,38 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh", "max",
             args.Add(id.ToString());
         }
 
-        foreach (var dir in AdditionalDirectories)
+        foreach (var dir in manager ? [] : AdditionalDirectories)
         {
             args.Add("--add-dir");
             args.Add(dir);
         }
 
-        if (Codale.Core.Agents.McpServerSpec.ToClaudeConfig(McpServers) is { } mcpConfig)
+        if (!manager && Codale.Core.Agents.McpServerSpec.ToClaudeConfig(McpServers) is { } mcpConfig)
         {
             args.Add("--mcp-config");
             args.Add(mcpConfig);
         }
 
-        if (Chrome is { } chrome)
+        if (!manager && Chrome is { } chrome)
         {
             args.Add(chrome ? "--chrome" : "--no-chrome");
         }
 
         var hooks = new Codale.Core.Agents.ClaudeHookSettings { ShellGuardCommand = BackgroundShellGuardCommand };
-        if (Codale.Core.Agents.McpServerSpec.ToClaudeSettings(McpServers, hooks) is { } settings)
+        if (!manager)
         {
-            args.Add("--settings");
-            args.Add(settings);
+            var settings = Codale.Core.Agents.McpServerSpec.ToClaudeSettings(McpServers, hooks);
+            if (specialist)
+            {
+                var document = settings is null ? new System.Text.Json.Nodes.JsonObject()
+                    : System.Text.Json.Nodes.JsonNode.Parse(settings)!.AsObject();
+                document["sandbox"] = new System.Text.Json.Nodes.JsonObject { ["enabled"] = false };
+                settings = document.ToJsonString();
+            }
+            if (settings is not null) args.AddRange(["--settings", settings]);
         }
 
-        if (DisallowedTools is { Length: > 0 } disallowed)
+        if (!manager && DisallowedTools is { Length: > 0 } disallowed)
         {
             args.Add("--disallowedTools");
             args.Add(disallowed);

@@ -400,9 +400,11 @@ public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedul
 
 /// <summary>
 /// One saved entry of an agent's conversation. <paramref name="Kind"/> and <paramref name="Accent"/> are the app's own names;
-/// <see cref="Seq"/> orders the entries and is unique per agent in a project.
+/// <see cref="Seq"/> orders the entries and is unique per agent in a project. <paramref name="Attachments"/> are the files
+/// a human message went out with; rows saved before they were kept have none (null), and their paths are never guessed.
 /// </summary>
-public sealed record WorkforceSavedLine(string AgentId, string Kind, string Title, string Text, bool Folded, string Accent, string Glyph)
+public sealed record WorkforceSavedLine(string AgentId, string Kind, string Title, string Text, bool Folded, string Accent, string Glyph,
+    IReadOnlyList<Codale.Core.Agents.TurnAttachment>? Attachments = null)
 {
     public long Seq { get; init; }
 }

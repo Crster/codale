@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Codale.Core.Agents;
-using Codale.Core.Shell;
 
 namespace Codale.Agents.Workforce;
 
@@ -10,7 +9,7 @@ public sealed record WorkforceTurn(string Text, bool Failed, string? Error = nul
 /// <summary>
 /// One team member's CLI session. It starts when the agent is given a turn, can be released when the
 /// agent goes idle (the CLI process ends) and resumes the same conversation the next time it is called.
-/// Nobody is asked for approval: the host answers every tool request by the role's own rules.
+/// Specialists share unattended tool access. The manager coordinates through text.
 /// </summary>
 public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory factory, Func<WorkforceRole, AgentSessionRequest> requestFor, string instructions) : IAsyncDisposable
 {
@@ -18,7 +17,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     private string? _resumeId;
     private string? _sessionKey;
 
-    /// <summary>The model and effort the live session runs with: effort follows the turn (the senior codes on less).</summary>
+    /// <summary>The model and effort the live session runs with.</summary>
     private string? _sessionModel;
     private string? _sessionEffort;
 
@@ -36,12 +35,12 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// <summary>The account's subscription windows, as the CLI last reported them.</summary>
     public event Action<RateLimitSnapshot>? Limits;
 
-    /// <summary>This turn may change files although the role is read-only: an overflow coding task.</summary>
-    private volatile bool _mayWrite;
+    /// <summary>A provider failure needs attention. Task ID 0 denotes a manager turn.</summary>
+    public event Action<int, string>? Blocked;
 
     /// <summary>
-    /// Runs one turn to its end. A cancelled turn stops the CLI and throws. <paramref name="mayWrite"/> lets a read-only
-    /// role change files for this turn only. <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
+    /// Runs one turn to its end. A cancelled turn stops the CLI and throws.
+    /// <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
     /// </summary>
     public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false,
         string? effortOverride = null, int taskId = 0)
@@ -49,7 +48,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         Volatile.Write(ref _activeTask, taskId);
         try
         {
-            return await RunTurnAsync(prompt, ct, attachments, mayWrite, effortOverride);
+            return await RunTurnAsync(prompt, ct, attachments, effortOverride);
         }
         finally
         {
@@ -81,14 +80,14 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
     private string? _sessionCli;
 
-    private async Task<WorkforceTurn> RunTurnAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments, bool mayWrite,
+    private async Task<WorkforceTurn> RunTurnAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments,
         string? effortOverride)
     {
-        _mayWrite = mayWrite && !Role.IsManager;
-        var effort = effortOverride ?? Role.EffortFor(_mayWrite);
+        var effort = effortOverride ?? Role.Effort;
         for (var attempt = 0; ; attempt++)
         {
             var resumed = false;
+            var sent = false;
             try
             {
                 if (_session is { } live && _sessionEffort != effort)
@@ -101,7 +100,6 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 if (_session is null)
                 {
                     var request = requestFor(Role);
-                    _askTools = AskToolsOf(request.McpServers);
                     // A different CLI or account cannot continue the earlier conversation.
                     // Hashed, since the environment can hold an endpoint's API key and this key is saved with the session.
                     var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
@@ -116,10 +114,17 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     _session = factory.Create(request with
                     {
                         Effort = effort,
-                        CodexWebSearch = Role.SearchGrounded ? "live" : request.CodexWebSearch,
+                        CodexWebSearch = Role.IsManager ? "disabled" : "live",
                         ResumeSessionId = _resumeId,
                         ClaudeSessionId = _resumeId is null ? Guid.NewGuid() : null,
-                        PermissionMode = "manual",
+                        WorkforceAccess = Role.IsManager ? WorkforceSessionAccess.Manager : WorkforceSessionAccess.Specialist,
+                        PermissionMode = Role.IsManager ? "dontAsk" : "bypassPermissions",
+                        McpServers = Role.IsManager ? [] : [.. request.McpServers.Select(server => server with
+                        {
+                            RequireApproval = false,
+                            AutoApprove = true,
+                            AskTools = [],
+                        })],
                         // The role's instructions, then how to use the tools the host gave it.
                         SystemPromptAppend = request.SystemPromptAppend is { Length: > 0 } tools ? instructions + "\n\n" + tools : instructions,
                         DisallowedTools = string.Join(',', new[] { request.DisallowedTools, "Agent,Task" }.Where(s => !string.IsNullOrEmpty(s))),
@@ -129,17 +134,11 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 }
 
                 var session = _session;
+                sent = true;
                 await session.SendAsync(new UserTurn(prompt) { Attachments = attachments ?? [] }, ct);
                 Activity?.Invoke("Thinking");
                 var turn = await ReadTurnAsync(session, ct);
                 if (session.SessionId is { Length: > 0 } id) _resumeId = id;
-                if (turn.Failed && turn.Text.Length == 0 && resumed && attempt == 0)
-                {
-                    // The saved conversation could not be continued: start a new one.
-                    // Reset, not release: a release would keep the id the CLI just rejected.
-                    await ResetAsync();
-                    continue;
-                }
                 if (turn.Failed) await ReleaseAsync();
                 return turn;
             }
@@ -148,13 +147,42 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 await ReleaseAsync();
                 throw;
             }
+            catch (StaleWorkforceSessionException) when (resumed && !sent && attempt == 0)
+            {
+                await ResetAsync();
+            }
             catch (Exception e)
             {
-                if (resumed && attempt == 0) { await ResetAsync(); continue; }
+                var reason = e switch
+                {
+                    WorkforceSessionBlockedException => e.Message,
+                    UnauthorizedAccessException or System.ComponentModel.Win32Exception { NativeErrorCode: 5 } =>
+                        "Windows denied access. Grant the agent account the access required by this task.",
+                    FileNotFoundException or DirectoryNotFoundException or System.ComponentModel.Win32Exception { NativeErrorCode: 2 or 3 } =>
+                        "A required file or directory is missing. Check the configured CLI, workspace and any attachments.",
+                    _ => AccessFailure(e.Message),
+                };
+                if (reason is not null) ReportBlocked(reason);
                 await ReleaseAsync();
-                return new("", true, e.Message);
+                return new("", true, reason ?? e.Message);
             }
         }
+    }
+
+    private void ReportBlocked(string reason) => Blocked?.Invoke(Volatile.Read(ref _activeTask), reason);
+
+    internal static string? AccessFailure(string detail)
+    {
+        bool Has(string value) => detail.Contains(value, StringComparison.OrdinalIgnoreCase);
+        if (Has("authentication_failed") || Has("authentication_error") || Has("not logged in") || Has("please run /login") ||
+            Has("invalid api key") || Has("invalid_api_key") || Has("incorrect api key") || Has("sign in required") ||
+            Has("authentication required") || Has("token expired") || Has("401 unauthorized") || Has("status 401") ||
+            Has("status code: 401") || Has("status code 401") || Has("HTTP 401") || Has("unauthorized:"))
+            return "Authentication failed. Sign in again or update the credentials for the affected CLI or MCP connection.";
+        if (Has("permission denied") || Has("permission_denied") || Has("access is denied") || Has("access denied") ||
+            Has("403 forbidden") || Has("status 403") || Has("status code: 403") || Has("status code 403") || Has("HTTP 403"))
+            return "Access was denied. Check the account permissions, filesystem access or provider policy for the operation.";
+        return null;
     }
 
     private async Task<WorkforceTurn> ReadTurnAsync(IAgentSession session, CancellationToken ct)
@@ -163,11 +191,20 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         var said = new List<string>();
         var calls = new Dictionary<string, UsageSnapshot>();
         string? error = null;
+        var usageReported = false;
+
+        WorkforceTurn StopForBlock(string reason)
+        {
+            ReportBlocked(reason);
+            ReportUsage(null);
+            return new(string.Join("\n\n", messages), true, reason);
+        }
 
         // Each model call reports its own tokens (a streamed message repeats them, so the last reading per call counts).
         void ReportUsage(UsageSnapshot? turnTotal)
         {
-            if (calls.Count == 0 && turnTotal is null) return;
+            if (usageReported || calls.Count == 0 && turnTotal is null) return;
+            usageReported = true;
             Usage?.Invoke(calls.Count == 0 ? turnTotal!.Value : new UsageSnapshot
             {
                 InputTokens = calls.Values.Sum(u => u.InputTokens),
@@ -190,12 +227,27 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     Message?.Invoke(message.Text);
                     Activity?.Invoke("Thinking");
                     break;
-                case ToolCallStarted { ParentToolUseId: null } tool:
+                case ToolCallStarted { ParentToolUseId: null } tool when !Role.IsManager:
                     Activity?.Invoke(Describe(tool.ToolName, tool.Input));
                     break;
                 case ApprovalRequested approval:
-                    await session.RespondToApprovalAsync(approval.RequestId, Decide(approval), ct);
+                    if (Role.IsManager || approval.ToolName is "AskUserQuestion" or "ExitPlanMode" or "EnterPlanMode" or "Agent" or "Task")
+                    {
+                        var inputBlocker = Role.IsManager
+                            ? $"The manager's provider requested {approval.ToolName}. The manager must run with tools disabled."
+                            : DescribeInputBlocker(approval);
+                        return StopForBlock(inputBlocker);
+                    }
+                    await session.RespondToApprovalAsync(approval.RequestId, ApprovalDecision.Allow(), ct);
                     break;
+                case WorkforceProviderBlocked blocked:
+                    return StopForBlock(blocked.Reason);
+                case AgentError failure when AccessFailure(failure.Message) is { } access:
+                    return StopForBlock(access);
+                case ToolCallCompleted { IsError: true, ResultText: { } result } when AccessFailure(result) is { } deniedAccess:
+                    return StopForBlock(deniedAccess);
+                case ToolCallStarted tool when Role.IsManager:
+                    return StopForBlock($"The manager's provider exposed {tool.ToolName}. Check the CLI's tool configuration before continuing.");
                 case AgentError failure:
                     error = failure.Message;
                     break;
@@ -206,8 +258,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     said.Add(information.Text);
                     break;
                 case PermissionDenied denied:
-                    said.Add($"{denied.ToolName} was refused: {denied.Reason ?? denied.Message}");
-                    break;
+                    return StopForBlock($"{denied.ToolName} was refused. Check the provider policy or grant the access needed for this operation.");
                 case UnknownEvent unknown:
                     said.Add($"[{unknown.RawType}] {(unknown.Raw.Length > 300 ? unknown.Raw[..300] : unknown.Raw)}");
                     break;
@@ -219,9 +270,13 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     return new("", true, "The CLI ended the turn without replying"
                         + (turn.StopReason is { Length: > 0 } reason ? $" (stop reason: {reason})" : "") + "."
                         + (error is null ? "" : " " + error) + (said.Count == 0 ? "" : " CLI said: " + string.Join(" | ", said.TakeLast(6))));
+                case TurnCompleted turn when turn.IsError && AccessFailure(string.Join(" ", turn.Errors)) is { } turnAccess:
+                    return StopForBlock(turnAccess);
                 case TurnCompleted turn:
                     return new(string.Join("\n\n", messages), turn.IsError,
                         turn.IsError ? (turn.Errors.Count > 0 ? string.Join("; ", turn.Errors) : error ?? turn.Subtype) : null);
+                case SessionEnded { Error: { } details } when AccessFailure(details) is { } endAccess:
+                    return StopForBlock(endAccess);
                 case SessionEnded ended:
                     return new(string.Join("\n\n", messages), true, ended.Error ?? error ?? $"The CLI exited ({ended.ExitCode}).");
             }
@@ -229,84 +284,23 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         return new(string.Join("\n\n", messages), true, error ?? "The CLI stopped before finishing.");
     }
 
-    private string _cwd = "";
-    private IReadOnlyList<string> _roots = [];
+    // Retained while the orchestrator still supplies advisory workspace roots.
+    public void SetRoots(string cwd, IReadOnlyList<string> extraRoots) { }
 
-    /// <summary>Where the agent may work; the approval rules judge paths against these.</summary>
-    public void SetRoots(string cwd, IReadOnlyList<string> extraRoots)
+    private static string DescribeInputBlocker(ApprovalRequested approval)
     {
-        _cwd = cwd;
-        _roots = extraRoots;
-    }
-
-    /// <summary>The full names (mcp__server__tool) of the tools the session's servers mark as asking the human first.</summary>
-    private IReadOnlySet<string> _askTools = new HashSet<string>();
-
-    private static HashSet<string> AskToolsOf(IReadOnlyList<McpServerSpec> servers) =>
-        new(servers.SelectMany(s => s.AskTools.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => McpServerSpec.PrefixOf(s.Name) + t.Trim())),
-            StringComparer.Ordinal);
-
-    /// <summary>
-    /// A tool that would ask the human in a chat (typing on the desktop, a page script, a phone shell): the role's trusted
-    /// ones run, the rest are refused, since nobody is here to answer. Null for every other tool.
-    /// </summary>
-    private ApprovalDecision? DecideAskTool(string name)
-    {
-        if (!_askTools.Contains(name)) return null;
-        var tool = name[(name.LastIndexOf("__", StringComparison.Ordinal) + 2)..];
-        if (Role.TrustedTools.Contains(tool) && !(Role.ReadOnly && !_mayWrite)) return ApprovalDecision.Allow();
-        return ApprovalDecision.Deny(
-            $"Not run: {tool} needs the human's approval in a chat, and your role does not use it unattended. " +
-            "Use screenshots and the safe tools instead, or list what you needed under Open in your report.");
-    }
-
-    private ApprovalDecision Decide(ApprovalRequested approval)
-    {
-        var name = approval.ToolName;
-        // Full MCP access: Codale's servers and the CLI's own, the tools that would ask in a chat included.
-        if (Role.FullMcp && name.StartsWith("mcp__", StringComparison.Ordinal)) return ApprovalDecision.Allow();
-        if (DecideAskTool(name) is { } asked) return asked;
-        if (name is "AskUserQuestion")
-            return ApprovalDecision.Deny(Role.IsManager
-                ? "Ask the human in plain text in your reply instead; it ends your turn and they will answer."
-                : "You cannot ask questions mid-task. State your assumption, or report what you need to the Manager.");
-        if (name is "ExitPlanMode" or "EnterPlanMode" or "Agent" or "Task")
-            return ApprovalDecision.Deny("Not available here. " + (Role.IsManager ? "Delegate with a <delegate> block." : "Do the task yourself and report back."));
-        if (!Role.UsesTools)
-            return ApprovalDecision.Deny("Not run: you have no tools. You route work: send a junior to look and report back (a <delegate> block), " +
-                "or answer from your memory and the team's reports.");
-
-        var command = approval.Input.ValueKind == JsonValueKind.Object && approval.Input.TryGetProperty("command", out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() : null;
-        // Source control, packages, databases, deployment and other risky work belong to DevOps alone.
-        if (Role.Id != WorkforceRole.DevOpsId && !Role.IsManager && WorkforceDevOpsWork.IsDevOpsCommand(command))
-            return ApprovalDecision.Deny(WorkforceDevOpsWork.Refusal);
-        // What the role may do this turn: edit files, and run commands that change things. Reading is open to every specialist.
-        var edits = Role.Writes || _mayWrite;
-        var runs = Role.Runs || _mayWrite;
-        var shell = name is "Bash" or "PowerShell";
-        var edit = name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit";
-        // Each kind of tool is judged by its own permission: an editor's shell is read-only, the tester's edits are refused.
-        var allowed = shell ? runs : edit ? edits : edits || runs;
-        var plan = ApprovalPolicy.Decide(allowed ? ApprovalPolicy.AutomaticMode : ApprovalPolicy.AskMode, name, command, approval.Input, _cwd, _roots);
-        return plan.Verdict switch
+        if (approval.ToolName == "AskUserQuestion" && approval.Input.ValueKind == JsonValueKind.Object &&
+            approval.Input.TryGetProperty("questions", out var questions) && questions.ValueKind == JsonValueKind.Array)
         {
-            ApprovalVerdict.Allow => ApprovalDecision.Allow(),
-            // Research tools from the user's own MCP servers are fine for a read-only specialist.
-            ApprovalVerdict.Ask when !allowed && name.StartsWith("mcp__", StringComparison.Ordinal) => ApprovalDecision.Allow(),
-            _ when !allowed && shell && edits => ApprovalDecision.Deny(
-                "Not run: your role edits files but does not run builds, tests, scripts or programs (read-only commands are fine). " +
-                "Do not try another way. Finish your edits, check them by reading, and list under Open what must be built or run: the Tester does it."),
-            _ when !allowed && edit && runs => ApprovalDecision.Deny(
-                "Not done: the Tester does not change files. Do not work around it from the shell. Report the failure with the command, " +
-                "its output and the file and line, so the Manager hands the fix to a developer."),
-            ApprovalVerdict.Ask when !allowed => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
-            ApprovalVerdict.Ask => ApprovalDecision.Deny(
-                "Not run: this reaches outside the project or could lose data, and the team works without human approval. " +
-                "Find a safer way inside the project, or explain in your report why it is needed so the human can run it."),
-            _ when !allowed => ApprovalDecision.Deny("Your role is read-only: this was not run. Describe the change in your reply instead."),
-            _ => ApprovalDecision.Deny(plan.Reason.Length > 0 ? plan.Reason : "Not allowed for your role."),
-        };
+            var prompts = questions.EnumerateArray()
+                .Where(question => question.ValueKind == JsonValueKind.Object)
+                .Select(question => question.TryGetProperty("question", out var text) && text.ValueKind == JsonValueKind.String
+                    ? text.GetString()?.Trim() : null)
+                .Where(text => !string.IsNullOrWhiteSpace(text))
+                .Take(3).ToArray();
+            if (prompts.Length > 0) return "The specialist needs an answer before continuing. " + string.Join(" ", prompts);
+        }
+        return $"{approval.ToolName} requires input or a workflow decision. Ask the human for the information needed to continue.";
     }
 
     private static string Describe(string tool, JsonElement input)

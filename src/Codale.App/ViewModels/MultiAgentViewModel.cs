@@ -5,6 +5,7 @@ using Codale.Agents;
 using Codale.Agents.Workforce;
 using Codale.App.Services;
 using Codale.Core.Agents;
+using Codale.Core.Text;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 
@@ -284,7 +285,6 @@ public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> n
     private static readonly Brush PendingBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x94, 0xA3, 0xB8));
     private static readonly Brush DoingBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x38, 0xBD, 0xF8));
     private static readonly Brush BlockedBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0xFB, 0xBF, 0x24));
-    private static readonly Brush DoneBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0xD3, 0x99));
 
     public string Id => todo.Id;
 
@@ -292,7 +292,7 @@ public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> n
 
     public bool IsOpen => todo.IsOpen;
 
-    /// <summary>A closed item steps back, so the open ones are what the eye lands on.</summary>
+    /// <summary>A dropped item steps back, so the open ones are what the eye lands on.</summary>
     public double Opacity => todo.IsOpen ? 1 : 0.55;
 
     public Windows.UI.Text.TextDecorations Strike =>
@@ -300,7 +300,6 @@ public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> n
 
     public string Glyph => ((char)(todo.State switch
     {
-        WorkforceTodoState.Done => 0xE73E,     // check mark
         WorkforceTodoState.Dropped => 0xE711,  // cancel
         WorkforceTodoState.Blocked => 0xE769,  // pause
         WorkforceTodoState.Doing => 0xE768,    // play
@@ -309,7 +308,6 @@ public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> n
 
     public Brush Tint => todo.State switch
     {
-        WorkforceTodoState.Done => DoneBrush,
         WorkforceTodoState.Blocked => BlockedBrush,
         WorkforceTodoState.Doing => DoingBrush,
         _ => PendingBrush,
@@ -329,7 +327,6 @@ public sealed class WorkforceTodoItem(WorkforceTodo todo, Func<string, string> n
             }.OfType<string>());
             return todo.State switch
             {
-                WorkforceTodoState.Done => todo.Note.Length > 0 ? "Done · " + todo.Note : "Done",
                 WorkforceTodoState.Dropped => todo.Note.Length > 0 ? "Dropped · " + todo.Note : "Dropped",
                 WorkforceTodoState.Blocked => "Blocked" + (todo.Note.Length > 0 ? " · " + todo.Note : "") + (who.Length > 0 ? " · " + who : ""),
                 WorkforceTodoState.Doing => who.Length > 0 ? who : "In progress · with the manager",
@@ -498,6 +495,9 @@ public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, str
     /// <summary>Its place in the agent's conversation, as stored in the workspace's database.</summary>
     public long Seq { get; init; }
 
+    /// <summary>The files a human message went out with: shown as pills in its bubble. Empty for everything else and for old rows.</summary>
+    public IReadOnlyList<TurnAttachment> Attachments { get; init; } = [];
+
     /// <summary>One plain line for a folded entry's header: the text's opening words without Markdown marks.</summary>
     public string Preview
     {
@@ -535,19 +535,18 @@ public static class WorkforceEffort
     private static string Name(string level) => char.ToUpperInvariant(level[0]) + level[1..];
 
     /// <summary>
-    /// A junior's effort is chosen by the manager for each task (low, medium or high; its own when not given), as the
-    /// orchestrator does in Dispatch. Every other role keeps a fixed one.
+    /// The senior's effort is chosen by the manager for each task (low, medium or high; its own when not given), as the
+    /// orchestrator does in Dispatch. Every other role keeps a fixed one; the juniors always run on low.
     /// </summary>
     public static bool IsPerTask(WorkforceRole role) => role.PerTaskEffort;
 
     public static string Describe(WorkforceRole role) =>
         IsPerTask(role) ? "Low to high, per task"
-        : role.OverflowEffort is { } coding && coding != role.Effort ? $"{Name(role.Effort)} effort, {Name(coding)} when coding"
         : $"{Name(role.Effort)} effort";
 
     /// <summary>The Settings row's explanation under "Effort".</summary>
     public static string Explain(WorkforceRole role) => IsPerTask(role)
-        ? $"How long the model reasons before it acts. The manager picks it for each task: low for simple, clear edits, medium for ordinary changes, high for tricky logic or debugging. {Name(role.Effort)} when it does not say."
+        ? $"How long the model reasons before it acts. The manager picks it for each task: low for a quick review or a simple question, medium for an ordinary plan or research, high for an unclear approach or a stubborn bug. {Name(role.Effort)} when it does not say."
         : "How long the model reasons before it acts. Set for each role, to suit its work.";
 }
 
@@ -816,12 +815,16 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     private Brush AccentOf(string id) => id == HumanId ? HumanBrush : id == NoticeId ? NoticeBrush : Agents.FirstOrDefault(a => a.Role.Id == id)?.Accent ?? NoticeBrush;
 
     /// <summary>Adds an entry to an agent's conversation and queues it to be written to the workspace's database.</summary>
-    private void Say(WorkforceAgentItem agent, WorkforceFeedKind kind, string title, string text, string accentId, string glyph, bool folded = false)
+    private void Say(WorkforceAgentItem agent, WorkforceFeedKind kind, string title, string text, string accentId, string glyph, bool folded = false,
+        IReadOnlyList<TurnAttachment>? attachments = null)
     {
-        var item = new WorkforceFeedItem(kind, title, text, AccentOf(accentId), glyph) { IsFolded = folded, AccentId = accentId, Seq = NextSeq() };
+        var item = new WorkforceFeedItem(kind, title, text, AccentOf(accentId), glyph)
+        {
+            IsFolded = folded, AccentId = accentId, Seq = NextSeq(), Attachments = attachments ?? [],
+        };
         if (agent.IsRepeat(item)) return;
         agent.Say(item);
-        lock (_unsaved) _unsaved.Add(new(agent.Role.Id, kind.ToString(), title, text, folded, accentId, glyph) { Seq = item.Seq });
+        lock (_unsaved) _unsaved.Add(new(agent.Role.Id, kind.ToString(), title, text, folded, accentId, glyph, item.Attachments.Count > 0 ? item.Attachments : null) { Seq = item.Seq });
         HasFeed = true;
         SaveSoon();
     }
@@ -850,7 +853,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     private WorkforceFeedItem? ToFeed(Codale.Settings.WorkforceSavedLine line) =>
         Enum.TryParse<WorkforceFeedKind>(line.Kind, out var kind)
-            ? new(kind, line.Title, line.Text, AccentOf(line.Accent), line.Glyph) { IsFolded = line.Folded, AccentId = line.Accent, Seq = line.Seq }
+            ? new(kind, line.Title, line.Text, AccentOf(line.Accent), line.Glyph) { IsFolded = line.Folded, AccentId = line.Accent, Seq = line.Seq, Attachments = line.Attachments ?? [] }
             : null;
 
     /// <summary>
@@ -1050,27 +1053,43 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     /// <summary>Something changed that the wires or the tab icon show.</summary>
     public event EventHandler? ActivityChanged;
 
-    /// <summary>The manager just said something to the human, live (never for restored history, reports or status).</summary>
-    public event EventHandler? ManagerReplied;
+    /// <summary>
+    /// The human is wanted, live: the team finished its work, or cannot go on without them (an approval, an answer). Never raised
+    /// for a step along the way, so a job that takes many manager replies notifies once. Arguments: a title and a line of detail.
+    /// </summary>
+    public event Action<string, string>? AttentionRequested;
+
+    /// <summary>What the manager last said, for the notification that the work ended.</summary>
+    private string _lastManagerText = "";
+
+    /// <summary>The human was already told the team waits for them; cleared when they answer or the work ends.</summary>
+    private bool _toldWaiting;
+
+    private static string NotificationLine(string text)
+    {
+        var line = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+        return line.Length > 140 ? line[..139] + "…" : line;
+    }
+
+    /// <summary>Asks for the human once while the team waits for them.</summary>
+    private void TellWaiting(string title, string detail)
+    {
+        if (_toldWaiting) return;
+        _toldWaiting = true;
+        AttentionRequested?.Invoke(title, NotificationLine(detail));
+    }
 
     /// <summary>
-    /// Codale's browser, desktop and phone servers the role works with, among those the user's tool settings allow.
+    /// The configured Codale servers available to every specialist.
     /// Each agent gets its own browser tab, kept when its CLI restarts.
     /// </summary>
     private IReadOnlyList<McpServerSpec> ToolServersFor(WorkforceRole role)
     {
-        if (role.Tools == WorkforceTools.None) return [];
-        bool Wants(string name) => name switch
-        {
-            McpServerSettings.BrowserName => role.Tools.HasFlag(WorkforceTools.Browser),
-            McpServerSettings.ComputerName => role.Tools.HasFlag(WorkforceTools.Desktop),
-            McpServerSettings.PhoneName => role.Tools.HasFlag(WorkforceTools.Phone),
-            _ => false,
-        };
+        if (role.IsManager) return [];
 
         var tab = "workforce-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(_projectPath.ToLowerInvariant())))[..12] + "-" + role.Id;
-        return [.. _mcp.Servers().Where(s => Wants(s.Name)).Select(server => server.Name == McpServerSettings.BrowserName
+        return [.. _mcp.Servers().Select(server => server.Name == McpServerSettings.BrowserName
             ? server with
             {
                 Env = new Dictionary<string, string>(server.Env ?? new Dictionary<string, string>())
@@ -1083,21 +1102,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     }
 
     /// <summary>
-    /// How the tools behave in the team, where the chat's rules do not hold: nobody approves, so of the tools that would ask
-    /// only the role's trusted ones run, and Codale does not step aside on the desktop.
+    /// Desktop behavior for Workforce sessions, whose tools run without Codale approval prompts.
     /// </summary>
-    private static string TeamToolNote(WorkforceRole role, IReadOnlyList<McpServerSpec> tools)
-    {
-        var asking = tools.SelectMany(s => s.AskTools).ToArray();
-        var trusted = role.FullMcp ? asking : asking.Where(role.TrustedTools.Contains).ToArray();
-        var refused = asking.Except(trusted).ToArray();
-        var note = "In this team nobody approves tool calls: " +
-            (trusted.Length > 0 ? "you may use " + string.Join(", ", trusted) + " unasked; " : "") +
-            (refused.Length > 0 ? string.Join(", ", refused) + " are refused for your role." : "every tool you have runs unasked.");
-        if (tools.Any(s => s.Name == McpServerSettings.ComputerName))
-            note += " On the desktop Codale does not minimize itself here: bring the window you need to the front before a screenshot, and never act in Codale's own window.";
-        return note;
-    }
+    private const string TeamDesktopDirective = "On the desktop, bring the window you need to the front and take a screenshot before acting. Use computer_find or computer_click_element for named controls. Leave Codale's own window alone.";
 
     private AgentSessionRequest RequestFor(WorkforceRole role)
     {
@@ -1110,6 +1117,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         var model = item.Model ?? (provider is { IsAccount: false } ? provider.ModelForTier("pro") : null);
         var roots = _extraRoots();
         var tools = ToolServersFor(role);
+        var directive = _mcp.Directive([.. tools.Where(server => server.Name != McpServerSettings.ComputerName)]);
+        if (tools.Any(server => server.Name == McpServerSettings.ComputerName))
+            directive = (directive + " " + TeamDesktopDirective).TrimStart();
         return new AgentSessionRequest
         {
             CliId = item.CliId,
@@ -1120,13 +1130,130 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             // Codale's tools the role needs (browser, desktop, phone), then the user's own MCP servers (asset generators,
             // data tools), which are part of each specialist's kit.
             McpServers = role.IsManager ? [] : [.. tools, .. _mcp.ExtensionServers(out _)],
-            SystemPromptAppend = tools.Count > 0 && _mcp.Directive(tools) is { Length: > 0 } directive ? directive + " " + TeamToolNote(role, tools) : null,
+            SystemPromptAppend = directive,
             AdditionalDirectories = roots,
             AdditionalDirectoriesSource = _extraRoots,
-            CodexFeatures = codex ? _mcp.CodexFeatures() : null,
+            CodexFeatures = codex && !role.IsManager ? _mcp.CodexFeatures() : null,
+            Chrome = !codex && !role.IsManager ? _mcp.ClaudeChrome() : null,
+            DisallowedTools = !codex && !role.IsManager ? _mcp.ClaudeDisallowedTools() : null,
             CodexProvider = codex ? _endpoints.CodexProvider(item.Profile) : null,
             ContextWindow = codex ? _endpoints.ContextWindowFor(item.Profile, model) : null,
         };
+    }
+
+    /// <summary>
+    /// Composer commands the manager takes as delegated requests. The request text is expanded only at dispatch, so the
+    /// queue and the feed keep the words as typed.
+    /// </summary>
+    public static IReadOnlyList<(string Name, string Description, string Request)> ComposerCommands { get; } =
+    [
+        ("diff", "Show the changes made in the working tree",
+            "Ask a Junior Developer to inspect the current working tree with git status and git diff and summarize the changes. This is an inspection task."),
+        ("review", "Review the current changes for problems",
+            "Ask the Senior Developer to inspect the current working tree directly and report correctness and maintainability findings. This is a review task."),
+    ];
+
+    /// <summary>
+    /// Expands a leading /diff or /review into its delegated request. Only a complete alias at the very start counts
+    /// ("/diffs" does not match); the words after it stay as the instruction.
+    /// </summary>
+    internal static string ExpandForManager(string text)
+    {
+        var trimmed = text.TrimStart();
+        foreach (var (name, _, request) in ComposerCommands)
+        {
+            var alias = "/" + name;
+            if (!trimmed.StartsWith(alias, StringComparison.OrdinalIgnoreCase)) continue;
+            var rest = trimmed[alias.Length..];
+            if (rest.Length > 0 && !char.IsWhiteSpace(rest[0])) continue;
+            var trailing = rest.Trim();
+            return trailing.Length == 0 ? request : request + "\n\nAlso: " + trailing;
+        }
+
+        return text;
+    }
+
+    private Task<IReadOnlyList<string>>? _composerIndex;
+    private string? _composerIndexRoot;
+    private DateTimeOffset _composerIndexAt;
+
+    /// <summary>The manager's workspace files, indexed once and refreshed after a minute so new files show up.</summary>
+    private Task<IReadOnlyList<string>> ComposerFileIndex()
+    {
+        var stale = DateTimeOffset.UtcNow - _composerIndexAt > TimeSpan.FromSeconds(60);
+        if (_composerIndex is null || stale || !string.Equals(_composerIndexRoot, _projectPath, StringComparison.OrdinalIgnoreCase))
+        {
+            var root = _projectPath;
+            _composerIndexRoot = root;
+            _composerIndexAt = DateTimeOffset.UtcNow;
+            _composerIndex = Task.Run(() => WorkspaceFileIndex.Enumerate(root));
+        }
+
+        return _composerIndex;
+    }
+
+    /// <summary>
+    /// Suggestion rows for the / or @ token at the caret: /diff and /review, or workspace files under the manager's root,
+    /// ranked as the chat composer ranks them. Files insert as relative paths, and a root file gets an explicit "./" so it
+    /// cannot be mistaken for an attachment's name.
+    /// </summary>
+    public async Task<IReadOnlyList<SuggestionItem>> GetComposerSuggestionsAsync(ComposerCompletion.Token token)
+    {
+        if (token.Trigger == '/')
+        {
+            return [.. ComposerCommands
+                .Where(c => c.Name.StartsWith(token.Query, StringComparison.OrdinalIgnoreCase))
+                .Select(c => new SuggestionItem { Title = "/" + c.Name, Detail = c.Description, Insert = "/" + c.Name, IsCommand = true })];
+        }
+
+        if (token.Trigger != '@' || token.Query.Length > 260)
+        {
+            return [];
+        }
+
+        var files = await ComposerFileIndex();
+        return [.. WorkspaceFileIndex.Match(files, token.Query).Take(12).Select(file => new SuggestionItem
+        {
+            Title = file,
+            Detail = Path.GetDirectoryName(file)?.Replace('\\', '/') ?? "",
+            Insert = file.Contains('/') ? file : "./" + file,
+        })];
+    }
+
+    /// <summary>
+    /// Answers a human decision typed in the composer: "/approve &lt;task id&gt; [note]" or "/refuse &lt;task id&gt; [note]". Only
+    /// the composer's Send calls this, so the manager can never issue one. Returns false (and does nothing) when the text is
+    /// not such a command, so it goes on to the manager as an ordinary message.
+    /// </summary>
+    private bool AnswerClearanceCommand(string text)
+    {
+        var parts = text.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return false;
+        bool approve = parts[0].Equals("/approve", StringComparison.OrdinalIgnoreCase);
+        if (!approve && !parts[0].Equals("/refuse", StringComparison.OrdinalIgnoreCase)) return false;
+
+        var manager = Manager;
+        Say(manager, WorkforceFeedKind.Human, "You", text, HumanId, HumanGlyph);
+        if (parts.Length < 2 || !int.TryParse(parts[1], out var taskId) || taskId <= 0)
+        {
+            Say(manager, WorkforceFeedKind.Notice, "Codale", "Use /approve <task id> [note] or /refuse <task id> [note]. The task id is in the request above.", NoticeId, NoticeGlyph);
+            return true;
+        }
+
+        var note = parts.Length > 2 ? parts[2] : "";
+        if (_orchestrator.ResolveHumanClearance(taskId, approve, note))
+        {
+            Say(manager, WorkforceFeedKind.Notice, "Codale",
+                (approve ? "Approved" : "Refused") + $" task {taskId}. The manager is told your answer.", NoticeId, NoticeGlyph);
+        }
+        else
+        {
+            // Nothing is waiting under that id: it was answered already, stopped, or never needed the human's decision.
+            Say(manager, WorkforceFeedKind.Notice, "Codale",
+                $"No change is waiting for your decision under task {taskId}. It may have been answered or stopped already; check the feed for the current request.", NoticeId, NoticeGlyph);
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -1139,6 +1266,16 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         var staged = Attachments.ToList();
         var files = staged.Select(a => a.ToTurnAttachment()).ToList();
         if ((text.Length == 0 && files.Count == 0) || _disposed) return;
+        // A decision on a change that needs the human's authority is the human's alone: it is answered here and never queued to the manager.
+        _toldWaiting = false;
+        if (AnswerClearanceCommand(text))
+        {
+            Draft = "";
+            Attachments.Clear();
+            AttachmentNotice = "";
+            return;
+        }
+
         Draft = "";
         Attachments.Clear();
         AttachmentNotice = "";
@@ -1166,7 +1303,8 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         IsBusy = true;
         Signal?.Invoke(HumanId, WorkforceRole.ManagerId);
         ActivityChanged?.Invoke(this, EventArgs.Empty);
-        _ = _orchestrator.SendAsync(text, files, queued.Id);
+        // The queue and the feed keep the words as typed; only the manager reads the expanded request.
+        _ = _orchestrator.SendAsync(ExpandForManager(text), files, queued.Id);
     }
 
     private long _nextMessage;
@@ -1194,10 +1332,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         {
             if (Queue.FirstOrDefault(q => q.Id == id) is not { } message) continue;
             Queue.Remove(message);
-            // The transcript keeps the names of the files sent with the words (the files themselves go to the agents).
-            var said = message.Attachments.Count == 0 ? message.Text
-                : (message.Text.Length == 0 ? "" : message.Text + "\n\n") + "Attached: " + string.Join(", ", message.Attachments.Select(f => f.Name));
-            Say(manager, WorkforceFeedKind.Human, "You", said, HumanId, HumanGlyph);
+            // The files ride with the message so the transcript shows them as pills (the files themselves go to the agents).
+            var files = message.Attachments.Select(f => f.ToTurnAttachment()).ToList();
+            Say(manager, WorkforceFeedKind.Human, "You", message.Text, HumanId, HumanGlyph, attachments: files);
         }
 
         UpdateQueue();
@@ -1273,14 +1410,11 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     #region Todos
 
-    /// <summary>The manager's checklist: open items first (in the order asked), then what was closed, newest first.</summary>
+    /// <summary>The manager's checklist as shown: open items and dropped ones, in the order asked. Done items leave the panel as soon as they are done.</summary>
     public ObservableCollection<WorkforceTodoItem> Todos { get; } = [];
 
     [ObservableProperty]
     public partial bool HasTodos { get; set; }
-
-    [ObservableProperty]
-    public partial bool HasClosedTodos { get; set; }
 
     [ObservableProperty]
     public partial string TodoLabel { get; set; } = "";
@@ -1289,18 +1423,17 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     {
         string NameOf(string id) => Agents.FirstOrDefault(a => a.Role.Id == id)?.Role.Name ?? id;
         Todos.Clear();
-        foreach (var todo in todos.Where(t => t.IsOpen).Concat(todos.Where(t => !t.IsOpen).OrderByDescending(t => t.UpdatedAt)))
+        var shown = todos.Where(t => t.IsOpen).Concat(todos.Where(t => t.State == WorkforceTodoState.Dropped).OrderByDescending(t => t.UpdatedAt)).ToArray();
+        foreach (var todo in shown)
             Todos.Add(new WorkforceTodoItem(todo, NameOf));
-        var open = todos.Count(t => t.IsOpen);
-        HasTodos = todos.Count > 0;
-        HasClosedTodos = open < todos.Count;
-        TodoLabel = open == 0 ? $"Todos · all {todos.Count} done" : $"Todos · {open} open" + (open < todos.Count ? $", {todos.Count - open} done" : "");
+        var open = shown.Count(t => t.IsOpen);
+        var dropped = shown.Length - open;
+        HasTodos = shown.Length > 0;
+        TodoLabel = "Todos · " + (dropped == 0 ? $"{open} open" : $"{open} open, {dropped} dropped");
     }
 
     /// <summary>Takes a todo off the list. The manager is told with your next message when it was still open.</summary>
     public void RemoveTodo(string id) => _orchestrator.RemoveTodo(id);
-
-    public void ClearClosedTodos() => _orchestrator.ClearClosedTodos();
 
     #endregion
 
@@ -1401,7 +1534,16 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             case WorkforceManagerSaid said:
                 Say(manager, WorkforceFeedKind.Manager, manager.Role.Name, said.Text, manager.Role.Id, manager.Role.Glyph);
                 Signal?.Invoke(WorkforceRole.ManagerId, HumanId);
-                ManagerReplied?.Invoke(this, EventArgs.Empty);
+                // Not a notification: the manager speaks at every step. The human is told when the work ends or waits for them.
+                _lastManagerText = said.Text;
+                break;
+            case WorkforceWaitingForHuman waitingForHuman:
+                TellWaiting("Your team is waiting for you", waitingForHuman.Text);
+                break;
+            case WorkforceQuestionAsked question:
+                var asker = Agent(question.AgentId);
+                Say(manager, WorkforceFeedKind.Report, $"{asker.Role.Name} asks (task {question.TaskId})", question.Question, asker.Role.Id, ReportGlyph, folded: true);
+                Signal?.Invoke(question.AgentId, WorkforceRole.ManagerId);
                 break;
             case WorkforceDelegated delegated:
                 var to = Agent(delegated.AgentId);
@@ -1435,7 +1577,16 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                     ActivityChanged?.Invoke(this, EventArgs.Empty);
                 }
                 // Raised after the send that started the next job is already shown: only a real end settles the tab.
-                else if (!_orchestrator.IsBusy) OnIdle();
+                else if (!_orchestrator.IsBusy)
+                {
+                    OnIdle();
+                    // The one notification for the whole job, however many steps and manager replies it took.
+                    var open = Todos.Count(t => t.IsOpen);
+                    AttentionRequested?.Invoke(open > 0 ? "Your team stopped with work still open" : "Your team finished",
+                        _lastManagerText.Length > 0 ? NotificationLine(_lastManagerText) : "The team has nothing left to do");
+                    _toldWaiting = false;
+                    _lastManagerText = "";
+                }
                 break;
             case WorkforceMessagesTaken taken:
                 TakeFromQueue(taken.Ids);
@@ -1455,6 +1606,22 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 Say(manager, WorkforceFeedKind.Notice, $"Scheduled task {fired.Task.Id} is due" + (target.Role.IsManager ? "" : " · " + target.Role.Name),
                     fired.Task.Task, NoticeId, NoticeGlyph, folded: true);
                 Signal?.Invoke(target.Role.IsManager ? HumanId : WorkforceRole.ManagerId, target.Role.Id);
+                break;
+            case WorkforceBlockedTask blocked:
+                // A specialist's task stopped (provider or access problem, or the human must answer). The manager's own block
+                // arrives as WorkforceNotice and is shown there, so it is not repeated here.
+                var blockedAgent = Agent(blocked.AgentId);
+                Say(manager, WorkforceFeedKind.Notice, $"{blockedAgent.Role.Name} is blocked on task {blocked.TaskId}", blocked.Reason, NoticeId, NoticeGlyph);
+                break;
+            case WorkforceClearanceRequested clearance when clearance.NeedsHuman:
+                // Only a change that needs the human's authority is shown to them; the manager handles the rest.
+                var askingAgent = Agent(clearance.AgentId);
+                var files = clearance.Files.Count > 0 ? string.Join(", ", clearance.Files) : "no files named";
+                Say(manager, WorkforceFeedKind.Notice, $"{askingAgent.Role.Name} asks for your approval (task {clearance.TaskId})",
+                    $"{clearance.Action}\nFiles and resources: {files}\nRisk: {clearance.Risk}\n" +
+                    $"Reply /approve {clearance.TaskId} or /refuse {clearance.TaskId}, optionally followed by a note.", NoticeId, NoticeGlyph);
+                Signal?.Invoke(clearance.AgentId, HumanId);
+                TellWaiting($"{askingAgent.Role.Name} needs your approval", clearance.Action);
                 break;
         }
     }

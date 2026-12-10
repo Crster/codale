@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Numerics;
 
@@ -19,6 +20,9 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Storage.Pickers;
 using Windows.UI;
+
+// A narrow alias: importing all of Windows.System would bring its DispatcherQueueTimer into conflict with Microsoft.UI.Dispatching's.
+using VirtualKey = Windows.System.VirtualKey;
 
 
 namespace Codale.App.Views;
@@ -53,8 +57,15 @@ public sealed partial class MultiAgentTab : UserControl
         _draft = new PromptEditor(Input);
         _draft.TextChanged += OnDraftTextChanged;
         _draft.PillInvoked += OnPillInvoked;
+        _draft.SelectionChanged += OnDraftSelectionChanged;
+        SuggestList.ItemsSource = _suggestions;
         foreach (var card in Cards) card.NaturalHeightChanged += (_, _) => FitRows();
-        Board.LayoutUpdated += (_, _) => { if (!_closed) Wires.Invalidate(); };
+        Board.LayoutUpdated += (_, _) =>
+        {
+            if (_closed) return;
+            Wires.Invalidate();
+            FitComposer();
+        };
         ActualThemeChanged += (_, _) => { if (!_closed) Wires.Invalidate(); };
     }
 
@@ -201,6 +212,7 @@ public sealed partial class MultiAgentTab : UserControl
         {
             _targetSizes.CopyTo(_sizes, 0);
             ApplySizes();
+            BringGrownIntoView();
             return;
         }
 
@@ -225,7 +237,9 @@ public sealed partial class MultiAgentTab : UserControl
                 }
 
                 ApplySizes();
-                if (settled) _growTimer?.Stop();
+                if (!settled) return;
+                _growTimer?.Stop();
+                BringGrownIntoView();
             };
         }
 
@@ -278,6 +292,84 @@ public sealed partial class MultiAgentTab : UserControl
     }
 
     private void OnSideSizeChanged(object sender, SizeChangedEventArgs e) => FitRows();
+
+    /// <summary>A resize refits the rows. It never scrolls: the reader's place in a side or a card stays where it was.</summary>
+    private void OnBoardSizeChanged(object sender, SizeChangedEventArgs e) => FitRows();
+
+    /// <summary>The floor the team keeps: the composer's lists never take the board below this.</summary>
+    private const double TeamFloor = 240;
+
+    /// <summary>The todo and queue lists share one budget: its ceiling is the two former caps of 132.</summary>
+    private const double ListBudgetMax = 264;
+    private const double ListBudgetMin = 48;
+
+    /// <summary>The input grows with a long draft, up to this; below it, a draft scrolls inside the box.</summary>
+    private const double InputMaxHeight = 220;
+
+    /// <summary>
+    /// Shares the board's height between the composer and the team. The input takes a share of a short window (it scrolls
+    /// a long draft). The todo and queue lists share what is left above the team's floor: a list that fits takes what it
+    /// needs, and when both overflow the todos keep 60% and the queue the rest. Runs on layout, so a new todo or queued
+    /// message is accounted for at once; it stops once the sizes are steady.
+    /// </summary>
+    private void FitComposer()
+    {
+        // Layout can run before the view model is set; there is nothing to fit until it is.
+        if (Board.ActualHeight <= 0 || (MultiAgentViewModel?)ViewModel is null) return;
+
+        var inputMax = Math.Clamp(Board.ActualHeight * 0.4, Input.MinHeight, InputMaxHeight);
+        if (Math.Abs(Input.MaxHeight - inputMax) >= 1) Input.MaxHeight = inputMax;
+
+        // What the composer takes apart from the two lists, and what the board keeps for itself.
+        var fixedHeight = InputBox.ActualHeight - TodoScroll.ActualHeight - QueueScroll.ActualHeight;
+        var room = Board.ActualHeight - Board.Padding.Top - Board.Padding.Bottom - Board.RowDefinitions[0].ActualHeight
+            - Team.Margin.Top - Team.Margin.Bottom - fixedHeight - TeamFloor;
+        var budget = Math.Clamp(room, ListBudgetMin, ListBudgetMax);
+
+        // A hidden list keeps its last measured extent, so it counts only while it has items.
+        var todoNeed = ViewModel.HasTodos ? TodoScroll.ExtentHeight : 0;
+        var queueNeed = ViewModel.HasQueue ? QueueScroll.ExtentHeight : 0;
+        double todoMax;
+        double queueMax;
+        if (todoNeed + queueNeed <= budget)
+        {
+            todoMax = budget;
+            queueMax = budget;
+        }
+        else if (todoNeed <= budget / 2)
+        {
+            todoMax = todoNeed;
+            queueMax = budget - todoNeed;
+        }
+        else if (queueNeed <= budget / 2)
+        {
+            queueMax = queueNeed;
+            todoMax = budget - queueNeed;
+        }
+        else
+        {
+            todoMax = budget * 0.6;
+            queueMax = budget - todoMax;
+        }
+
+        if (Math.Abs(TodoScroll.MaxHeight - todoMax) >= 1) TodoScroll.MaxHeight = todoMax;
+        if (Math.Abs(QueueScroll.MaxHeight - queueMax) >= 1) QueueScroll.MaxHeight = queueMax;
+    }
+
+    /// <summary>
+    /// After a side card has grown and its layout has settled, brings it to the top of its side. Only a grow does this;
+    /// a resize refits and leaves the reader where they were.
+    /// </summary>
+    private void BringGrownIntoView()
+    {
+        if (_closed || _grown is null || ReferenceEquals(_grown, ManagerCard)) return;
+        var card = _grown;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!_closed && ReferenceEquals(card, _grown))
+                card.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
+        });
+    }
 
     /// <summary>A side scrolled: its wires follow the cards.</summary>
     private void OnSideViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
@@ -468,6 +560,14 @@ public sealed partial class MultiAgentTab : UserControl
     private void OnEnterAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
+
+        // With the popup up, Enter completes the selected row for review; it does not send.
+        if (IsSuggestOpen && SuggestList.SelectedItem is SuggestionItem suggestion)
+        {
+            ApplySuggestion(suggestion);
+            return;
+        }
+
         _ = SendAsync();
     }
 
@@ -663,6 +763,8 @@ public sealed partial class MultiAgentTab : UserControl
         {
             _syncing = false;
         }
+
+        RefreshSuggestions();
     }
 
     /// <summary>The view model changed the draft itself (cleared it after sending): show that.</summary>
@@ -679,6 +781,8 @@ public sealed partial class MultiAgentTab : UserControl
         _syncing = true;
         try
         {
+            // The view model replaced the draft (sent, cleared, or restored): an open list belongs to the old text.
+            CloseSuggestions();
             var attached = ViewModel.Attachments.Select(a => AttachmentMention(a.Path)).ToHashSet(StringComparer.Ordinal);
             _draft.SetText(draft, draft.Length, pill => attached.Contains(pill.Text));
             if (draft.Length == 0) _detached.Clear();
@@ -716,9 +820,208 @@ public sealed partial class MultiAgentTab : UserControl
         await PromptPillVisuals.OpenAsync(XamlRoot, pill.Kind, pill.Title, attachment?.Path);
     }
 
+    #region Suggestions: the / and @ popup, as in a chat's composer
+
+    /// <summary>The rows the popup shows; the view model answers them, the popup only presents them.</summary>
+    private readonly ObservableCollection<SuggestionItem> _suggestions = [];
+
+    /// <summary>Set while a / or @ token is open: the popup may show, until it is dismissed.</summary>
+    private bool _suggestArmed;
+
+    /// <summary>The token the current request answers ("/" + query or "@" + query); a repeat of it asks nothing new.</summary>
+    private string? _suggestKey;
+
+    /// <summary>Counts every request and dismissal: an answer that is not the latest one never reopens the popup.</summary>
+    private int _suggestRequest;
+
+    private bool _suggestionRefreshQueued;
+
+    private bool IsSuggestOpen => SuggestPopup.IsOpen;
+
+    private void OnDraftSelectionChanged(object? sender, EventArgs e) => RefreshSuggestions();
+
+    /// <summary>The / and @ buttons: type the trigger for the user, so the list opens as if they had.</summary>
+    private void OnInsertTriggerClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string trigger } || trigger.Length == 0) return;
+
+        _suggestArmed = true;
+        var edit = ComposerCompletion.InsertTrigger(_draft.Text, _draft.SelectionStart, _draft.SelectionLength, trigger[0]);
+        ReplaceDraft(edit.Text, edit.Caret, []);
+        FocusInput();
+        RefreshSuggestions();
+    }
+
+    /// <summary>
+    /// Keys the composer takes for the popup, as the chat's composer does. Enter is an accelerator (it must not reach
+    /// the send path while a row is chosen), so it is not handled here.
+    /// </summary>
+    private void OnComposerKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_draft.IsEnabled) return;
+
+        if (e.Key is VirtualKey.Space && KeyChord.FromKeyPress(e.Key) is { Ctrl: true, Shift: false, Alt: false }
+            && _draft.SelectionLength == 0
+            && ComposerCompletion.FindToken(_draft.Text, Math.Min(_draft.SelectionStart, _draft.Text.Length)) is not null)
+        {
+            e.Handled = true;
+            _suggestArmed = true;
+            RunSuggestionRefresh();
+            return;
+        }
+
+        if (!IsSuggestOpen) return;
+
+        if (e.Key is VirtualKey.Tab && SuggestList.SelectedItem is SuggestionItem picked)
+        {
+            // Tab completes the row without sending, so a command's arguments can still be typed.
+            e.Handled = true;
+            ApplySuggestion(picked);
+        }
+        else if (e.Key is VirtualKey.Escape)
+        {
+            e.Handled = true;
+            CloseSuggestions();
+        }
+        else if (e.Key is VirtualKey.Up or VirtualKey.Down)
+        {
+            e.Handled = true;
+            MoveSuggestion(e.Key == VirtualKey.Down ? 1 : -1);
+        }
+    }
+
+    private void OnSuggestionClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is SuggestionItem suggestion) ApplySuggestion(suggestion);
+    }
+
+    /// <summary>Completes the active token and keeps the rest of the prompt; attachment pills stay where they are.</summary>
+    private void ApplySuggestion(SuggestionItem suggestion)
+    {
+        var edit = ComposerCompletion.Apply(_draft.Text, _draft.SelectionStart, suggestion.Insert, suggestion.IsCommand);
+        ReplaceDraft(edit.Text, edit.Caret, []);
+        CloseSuggestions();
+        FocusInput();
+    }
+
+    /// <summary>The draft changed or the caret moved: an open list follows its token, and closes when the caret leaves it.</summary>
+    private void RefreshSuggestions()
+    {
+        if (_suggestionRefreshQueued) return;
+        _suggestionRefreshQueued = true;
+        if (!DispatcherQueue.TryEnqueue(RunSuggestionRefresh)) RunSuggestionRefresh();
+    }
+
+    private void RunSuggestionRefresh()
+    {
+        _suggestionRefreshQueued = false;
+        if (_closed || !_suggestArmed) return;
+
+        var text = _draft.Text;
+        var token = ComposerCompletion.FindToken(text, Math.Min(_draft.SelectionStart, text.Length));
+        if (token is null)
+        {
+            CloseSuggestions();
+            return;
+        }
+
+        RequestSuggestions(token.Value);
+    }
+
+    /// <summary>
+    /// Asks the view model for the rows of this token. The answer lands only if it is still the latest request, the popup
+    /// is still armed, and the caret still sits on the same token; otherwise it is dropped.
+    /// </summary>
+    private async void RequestSuggestions(ComposerCompletion.Token token)
+    {
+        var key = $"{token.Trigger}{token.Query}";
+        if (key == _suggestKey) return;
+        _suggestKey = key;
+        var request = ++_suggestRequest;
+
+        IReadOnlyList<SuggestionItem> items;
+        try
+        {
+            items = await ViewModel.GetComposerSuggestionsAsync(token);
+        }
+        catch (Exception)
+        {
+            if (request == _suggestRequest) _suggestKey = null;
+            return;
+        }
+
+        if (_closed || request != _suggestRequest || !_suggestArmed) return;
+
+        var text = _draft.Text;
+        var now = ComposerCompletion.FindToken(text, Math.Min(_draft.SelectionStart, text.Length));
+        if (now is null || now.Value.Trigger != token.Trigger || now.Value.Query != token.Query) return;
+
+        _suggestions.Clear();
+        foreach (var item in items) _suggestions.Add(item);
+        ShowSuggestions();
+    }
+
+    private void ShowSuggestions()
+    {
+        if (!_suggestArmed || _suggestions.Count == 0)
+        {
+            SuggestPopup.IsOpen = false;
+            return;
+        }
+
+        SuggestHeader.Text = _suggestions[0].IsCommand ? "Commands" : "Files";
+        if (!SuggestPopup.IsOpen)
+        {
+            SuggestPopup.IsOpen = true;
+            PlaceSuggestions();
+        }
+
+        // Selection after opening: a closed popup's list has no containers yet.
+        SuggestList.SelectedIndex = 0;
+        SuggestList.ScrollIntoView(SuggestList.SelectedItem);
+    }
+
+    private void MoveSuggestion(int delta)
+    {
+        var count = _suggestions.Count;
+        if (count == 0) return;
+
+        SuggestList.SelectedIndex = Math.Clamp(SuggestList.SelectedIndex + delta, 0, count - 1);
+        SuggestList.ScrollIntoView(SuggestList.SelectedItem);
+    }
+
+    /// <summary>
+    /// Closes the list and forgets its token. Any request still in flight is invalidated, so its answer cannot reopen
+    /// the popup.
+    /// </summary>
+    private void CloseSuggestions()
+    {
+        _suggestArmed = false;
+        _suggestKey = null;
+        _suggestRequest++;
+        _suggestions.Clear();
+        SuggestPopup.IsOpen = false;
+    }
+
+    private void OnSuggestPanelSizeChanged(object sender, SizeChangedEventArgs e) => PlaceSuggestions();
+
+    /// <summary>Spans the card's width and sits just above it; the popup is offset from the card's top-left, its host.</summary>
+    private void PlaceSuggestions()
+    {
+        if (!SuggestPopup.IsOpen) return;
+
+        SuggestPanel.Width = Math.Max(InputBox.ActualWidth, 280);
+        var origin = InputBox.TransformToVisual(ComposerHost).TransformPoint(new Point(0, 0));
+        SuggestPopup.HorizontalOffset = origin.X;
+        SuggestPopup.VerticalOffset = origin.Y - SuggestPanel.ActualHeight - 6;
+    }
+
+    #endregion
+
     /// <summary>Sends at any time: while the team works, the message waits for the manager with everything else.</summary>
     private Task SendAsync()
     {
+        CloseSuggestions();
         if (ViewModel.Draft.Trim().Length == 0 && !ViewModel.HasAttachments) return Task.CompletedTask;
         try
         {
@@ -762,8 +1065,6 @@ public sealed partial class MultiAgentTab : UserControl
     {
         if (sender is FrameworkElement { Tag: string id }) ViewModel.RemoveTodo(id);
     }
-
-    private void OnClearTodosClick(object sender, RoutedEventArgs e) => ViewModel.ClearClosedTodos();
 
     private void OnCancelScheduledClick(object sender, RoutedEventArgs e)
     {

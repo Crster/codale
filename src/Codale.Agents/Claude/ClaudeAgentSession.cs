@@ -17,7 +17,7 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
 
     private readonly ClaudeSessionOptions _options = options;
-    private readonly ClaudeStreamParser _parser = new();
+    private readonly ClaudeStreamParser _parser = new() { WorkforceAccess = options.WorkforceAccess };
     private volatile string? _liveEffort = ClaudeSessionOptions.ClampEffort(options.Effort);
     private readonly Channel<AgentEvent> _events =
         Channel.CreateUnbounded<AgentEvent>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
@@ -117,6 +117,18 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
                 },
                 initTimeout.Token).ConfigureAwait(false);
         }
+        catch (Exception error) when (_options.WorkforceAccess != WorkforceSessionAccess.Default &&
+            !ct.IsCancellationRequested && error is IOException or InvalidOperationException or TimeoutException or OperationCanceledException)
+        {
+            if (_errorLoop is { } stderrReader)
+                await Task.WhenAny(stderrReader, Task.Delay(500, ct)).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var detail = error.Message + "\n" + string.Join('\n', StderrSnapshot());
+            if (_options.ResumeSessionId is { } saved && IsMissingWorkforceSession(detail, saved))
+                throw new StaleWorkforceSessionException("Claude could not find the saved conversation.");
+            throw new WorkforceSessionBlockedException(Workforce.WorkforceAgent.AccessFailure(detail) ??
+                "Claude could not initialize the requested Workforce policy. Check the CLI version, account and managed settings.");
+        }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException(
@@ -126,10 +138,62 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
 
         _initModels = ParseModelCatalog(init);
 
+        JsonElement workforceSettings = default;
+        if (_options.WorkforceAccess != WorkforceSessionAccess.Default)
+        {
+            try
+            {
+                workforceSettings = await SendControlRequestAsync("get_settings", _ => { }, initTimeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested &&
+                error is InvalidOperationException or IOException or TimeoutException or OperationCanceledException)
+            {
+                throw new WorkforceSessionBlockedException("Claude did not report the effective Workforce settings. Update the CLI before continuing.");
+            }
+        }
+
+        if (_options.WorkforceAccess == WorkforceSessionAccess.Manager)
+        {
+            if (workforceSettings.Prop("effective") is not { ValueKind: JsonValueKind.Object } effective ||
+                effective.Prop("disableAllHooks")?.ValueKind != JsonValueKind.True ||
+                effective.Prop("hooks") is { ValueKind: JsonValueKind.Object } hooks && hooks.EnumerateObject().Any())
+                throw new WorkforceSessionBlockedException("Claude could not confirm that hooks are disabled for the manager. Check managed hooks or choose a different profile.");
+
+            JsonElement mcp;
+            try
+            {
+                mcp = await SendControlRequestAsync("mcp_status", _ => { }, initTimeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested &&
+                error is InvalidOperationException or IOException or TimeoutException or OperationCanceledException)
+            {
+                throw new WorkforceSessionBlockedException("Claude did not expose the manager's MCP inventory. Check the CLI version before continuing.");
+            }
+            if (init.Str("current_permission_mode") != "dontAsk" ||
+                mcp.Prop("mcpServers") is not { ValueKind: JsonValueKind.Array } servers ||
+                servers.EnumerateArray().Any(server => server.Str("status") != "disabled"))
+                throw new WorkforceSessionBlockedException("Claude could not verify the manager's tool-free policy. Check managed MCP and permission settings.");
+        }
+        else if (_options.WorkforceAccess == WorkforceSessionAccess.Specialist)
+        {
+            if (init.Str("current_permission_mode") != "bypassPermissions")
+                throw new WorkforceSessionBlockedException("Claude would not enable bypass permissions. Enable it in the CLI policy for this specialist's profile.");
+            if (init.Prop("sandbox_enabled")?.ValueKind != JsonValueKind.False)
+                throw new WorkforceSessionBlockedException("Claude did not confirm unrestricted shell access. Check the CLI version and managed sandbox settings.");
+            var applied = workforceSettings.Prop("applied");
+            if (applied?.Prop("outsideFileToolReadsBlocked")?.ValueKind != JsonValueKind.False ||
+                applied?.Prop("outsideFileToolWritesBlocked")?.ValueKind != JsonValueKind.False)
+                throw new WorkforceSessionBlockedException("Claude did not confirm unrestricted file access. Check the settings that block reading or writing outside working directories.");
+        }
+
         SlashCommands = init.Prop("commands") is { } cmds
             ? cmds.EnumerateArray().Select(c => c.Str("name")).OfType<string>().ToList()
             : [];
     }
+
+    internal static bool IsMissingWorkforceSession(string message, string id) =>
+        message.Contains($"No conversation found with session ID: {id}", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains($"No conversation found with session ID {id}", StringComparison.OrdinalIgnoreCase);
 
     public Task SendAsync(UserTurn turn, CancellationToken ct = default) =>
         SendAsync(turn, File.ReadAllBytesAsync, ct);
@@ -551,6 +615,15 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
 
                 if (UnsupportedControlRequest(line) is var (requestId, subtype))
                 {
+                    if (_options.WorkforceAccess != WorkforceSessionAccess.Default &&
+                        (subtype.Contains("elicitation", StringComparison.OrdinalIgnoreCase) ||
+                            subtype.Contains("input", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        await _events.Writer.WriteAsync(new WorkforceProviderBlocked(
+                            $"Claude requested user input through {subtype}. Complete the required sign-in or provide the requested information."))
+                            .ConfigureAwait(false);
+                        return;
+                    }
                     // The CLI blocks until every control request is answered. One the
                     // host has no handler for used to be dropped silently, which froze
                     // the turn for good; an error reply lets the CLI carry on.
@@ -564,6 +637,22 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
 
                 foreach (var e in _parser.Parse(line))
                 {
+                    if (e is SessionInitialized initialized && _options.WorkforceAccess != WorkforceSessionAccess.Default)
+                    {
+                        var reason = _options.WorkforceAccess switch
+                        {
+                            WorkforceSessionAccess.Manager when initialized.Tools.Count != 0 =>
+                                "Claude exposed tools to the manager. Check managed settings or choose a profile that permits tool-free coordination.",
+                            WorkforceSessionAccess.Specialist when initialized.PermissionMode != "bypassPermissions" =>
+                                "Claude started without bypass permissions. Enable it in the CLI policy for this specialist's profile.",
+                            _ => null,
+                        };
+                        if (reason is not null)
+                        {
+                            await _events.Writer.WriteAsync(new WorkforceProviderBlocked(reason)).ConfigureAwait(false);
+                            return;
+                        }
+                    }
                     if (e.SessionId is { Length: > 0 } id)
                     {
                         SessionId = id;

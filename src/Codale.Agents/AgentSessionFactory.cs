@@ -4,6 +4,17 @@ using Codale.Core.Agents;
 
 namespace Codale.Agents;
 
+public enum WorkforceSessionAccess
+{
+    Default,
+    Specialist,
+    Manager,
+}
+
+internal sealed class WorkforceSessionBlockedException(string reason) : InvalidOperationException(reason);
+internal sealed class StaleWorkforceSessionException(string reason) : InvalidOperationException(reason);
+internal sealed record WorkforceProviderBlocked(string Reason) : AgentEvent;
+
 /// <summary>Shared inputs for launching a managed chat session.</summary>
 public sealed record AgentSessionRequest
 {
@@ -30,6 +41,7 @@ public sealed record AgentSessionRequest
     public string? DisallowedTools { get; init; }
     public bool? Chrome { get; init; }
     public Guid? ClaudeSessionId { get; init; }
+    public WorkforceSessionAccess WorkforceAccess { get; init; }
 }
 
 public interface IAgentSessionFactory
@@ -62,6 +74,7 @@ public sealed class AgentSessionFactory : IAgentSessionFactory
                 Features = request.CodexFeatures,
                 CustomProvider = request.CodexProvider,
                 WebSearch = request.CodexWebSearch,
+                WorkforceAccess = request.WorkforceAccess,
             }),
             "claude" => new ClaudeAgentSession(new ClaudeSessionOptions
             {
@@ -80,6 +93,7 @@ public sealed class AgentSessionFactory : IAgentSessionFactory
                 DisallowedTools = request.DisallowedTools,
                 Chrome = request.Chrome,
                 SessionId = request.ClaudeSessionId,
+                WorkforceAccess = request.WorkforceAccess,
             }),
             _ => throw new ArgumentException($"Unsupported agent CLI: {request.CliId}", nameof(request)),
         };

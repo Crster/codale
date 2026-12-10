@@ -29,6 +29,17 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
 
     /// <summary>Start mode, in Codale's cross-CLI vocabulary; mapped to codex approval/sandbox per turn. Null starts in the CLI default.</summary>
     public string? PermissionMode { get; init; } = Codale.Core.Agents.AgentPermissionMode.Default;
+    public WorkforceSessionAccess WorkforceAccess { get; init; }
+
+    // Match Codex's own tool-free structured threads, including features enabled through a profile.
+    internal static IReadOnlyList<string> ManagerDisabledFeatures { get; } =
+    [
+        "apps", "browser_use", "browser_use_external", "code_mode", "code_mode_only", "computer_use",
+        "context_management", "current_time_reminder", "deferred_executor", "enable_fanout",
+        "goals", "hooks", "image_generation", "in_app_browser", "memories", "multi_agent", "multi_agent_v2",
+        "plugins", "request_permissions_tool", "shell_snapshot", "shell_tool", "standalone_web_search",
+        "token_budget", "tool_suggest", "view_image",
+    ];
 
     /// <summary>The modes the rest of the app may hand us; anything else becomes the default.</summary>
     public static string ClampPermissionMode(string mode) => Codale.Core.Agents.AgentPermissionMode.Normalize(mode);
@@ -142,7 +153,11 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
         // Set the default as well as per-turn policies so new and resumed threads
         // cannot silently fall back to Codex's configured sandbox.
         args.Add("-c");
-        args.Add("sandbox_mode='danger-full-access'");
+        args.Add(WorkforceAccess == WorkforceSessionAccess.Manager
+            ? "sandbox_mode='read-only'" : "sandbox_mode='danger-full-access'");
+
+        if (WorkforceAccess != WorkforceSessionAccess.Default)
+            args.AddRange(["-c", "approval_policy='never'"]);
 
         foreach (var (key, value) in McpOverrides(McpServers))
         {
@@ -161,6 +176,17 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
             args.Add("-c");
             args.Add($"features.{name}={(on ? "true" : "false")}");
         }
+
+        if (WorkforceAccess == WorkforceSessionAccess.Manager)
+        {
+            foreach (var name in ManagerDisabledFeatures)
+                args.AddRange(["-c", $"features.{name}=false"]);
+            args.AddRange(["-c", "web_search='disabled'", "-c", "cloud.skills.enabled=false",
+                "-c", "skills.include_instructions=false", "-c", "tools.experimental_request_user_input.enabled=false",
+                "-c", "tools.update_plan.enabled=false"]);
+        }
+        else if (WorkforceAccess == WorkforceSessionAccess.Specialist)
+            args.AddRange(["-c", "features.shell_tool=true"]);
 
         args.Add("app-server");
         return args;

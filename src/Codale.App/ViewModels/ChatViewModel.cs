@@ -5043,64 +5043,9 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private IEnumerable<string> MatchWorkspaceFiles(string query)
-    {
-        if (_workspaceFiles is not { Count: > 0 } files)
-        {
-            yield break;
-        }
-
-        // One pass instead of three: each path's file name is taken once, each candidate
-        // is bucketed into the strongest tier, and the first 12 wins short-circuit the
-        // rest of the index.
-        var prefix = new List<string>();
-        var nameContains = new List<string>();
-        var pathContains = new List<string>();
-
-        foreach (var file in files)
-        {
-            var name = Path.GetFileName(file);
-            if (name.StartsWith(query, StringComparison.OrdinalIgnoreCase))
-            {
-                // Twelve rows are all the popup shows; a full prefix tier makes the
-                // rest of the index irrelevant.
-                if (prefix.Count < 12)
-                {
-                    prefix.Add(file);
-                }
-
-                continue;
-            }
-
-            if (name.Contains(query, StringComparison.OrdinalIgnoreCase))
-            {
-                nameContains.Add(file);
-            }
-            else if (file.Contains(query, StringComparison.OrdinalIgnoreCase))
-            {
-                pathContains.Add(file);
-            }
-        }
-
-        foreach (var file in prefix)
-        {
-            yield return file;
-        }
-
-        foreach (var file in nameContains.Take(12 - Math.Min(prefix.Count, 12)))
-        {
-            yield return file;
-        }
-
-        var shown = prefix.Count + Math.Min(nameContains.Count, Math.Max(0, 12 - prefix.Count));
-        if (shown < 12)
-        {
-            foreach (var file in pathContains.Take(12 - shown))
-            {
-                yield return file;
-            }
-        }
-    }
+    // The ranking lives in WorkspaceFileIndex.Match, shared with the Multi Agent composer.
+    private IEnumerable<string> MatchWorkspaceFiles(string query) =>
+        WorkspaceFileIndex.Match(_workspaceFiles ?? Array.Empty<string>(), query);
 
     private async Task EnsureWorkspaceFilesAsync()
     {

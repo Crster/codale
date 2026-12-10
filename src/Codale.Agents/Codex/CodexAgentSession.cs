@@ -149,6 +149,23 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             var (approvalPolicy, sandbox) = CodexSessionOptions.PermissionPolicy(_permissionMode);
             threadParams["approvalPolicy"] = approvalPolicy;
             threadParams["sandboxPolicy"] = _predictionOnly ? new { type = "readOnly" } : CodexSessionOptions.SandboxPolicy(sandbox, ExtraFolders());
+            var workforce = _options.WorkforceAccess != WorkforceSessionAccess.Default;
+            var manager = _options.WorkforceAccess == WorkforceSessionAccess.Manager;
+            Dictionary<string, object?>? workforceConfig = null;
+            if (workforce)
+            {
+                threadParams.Remove("sandboxPolicy");
+                threadParams["approvalPolicy"] = "never";
+                threadParams["sandbox"] = manager ? "read-only" : "danger-full-access";
+                workforceConfig = await ReadWorkforceConfigAsync(manager, startTimeout.Token).ConfigureAwait(false);
+                threadParams["config"] = workforceConfig;
+                if (manager && _options.ResumeSessionId is null)
+                {
+                    threadParams["environments"] = Array.Empty<object>();
+                    threadParams["dynamicTools"] = Array.Empty<object>();
+                    threadParams["selectedCapabilityRoots"] = Array.Empty<object>();
+                }
+            }
 
             if (_options.SystemPromptAppend is { Length: > 0 } instructions)
             {
@@ -158,7 +175,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             var method = _options.ResumeSessionId is { Length: > 0 } resume ? "thread/resume" : "thread/start";
             if (_options.ResumeSessionId is { Length: > 0 } id)
             {
-                if (_liveModel is null && _liveEffort is null && _options.CustomProvider is null)
+                if (!workforce && _liveModel is null && _liveEffort is null && _options.CustomProvider is null)
                 {
                     // A cold resume with no model overrides restores the old model and
                     // effort. Resolve the CLI's current default in an ephemeral thread.
@@ -186,17 +203,51 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 threadParams["threadId"] = id;
                 if (_liveEffort is { } reasoningEffort)
                 {
-                    threadParams["config"] = new Dictionary<string, string> { ["model_reasoning_effort"] = reasoningEffort };
+                    if (workforceConfig is not null) workforceConfig["model_reasoning_effort"] = reasoningEffort;
+                    else threadParams["config"] = new Dictionary<string, string> { ["model_reasoning_effort"] = reasoningEffort };
                 }
             }
 
-            var thread = await SendRequestAsync(method, request => CopyParams(request, threadParams), startTimeout.Token)
-                .ConfigureAwait(false);
+            JsonElement thread;
+            try
+            {
+                thread = await SendRequestAsync(method, request => CopyParams(request, threadParams), startTimeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (InvalidOperationException error) when (workforce && _options.ResumeSessionId is { } saved &&
+                IsMissingWorkforceThread(error.Message, saved))
+            {
+                throw new StaleWorkforceSessionException(error.Message);
+            }
+            catch (InvalidOperationException error) when (workforce)
+            {
+                throw new WorkforceSessionBlockedException(Workforce.WorkforceAgent.AccessFailure(error.Message) ??
+                    (manager ? "Codex rejected the manager's tool-free thread configuration. Check the CLI version and managed settings."
+                        : "Codex rejected the specialist's full-access thread configuration. Check the CLI version and managed settings."));
+            }
+
+            if (workforce && (thread.Str("approvalPolicy") != "never" ||
+                thread.Prop("sandbox")?.Str("type") != (manager ? "readOnly" : "dangerFullAccess")))
+                throw new WorkforceSessionBlockedException(manager
+                    ? "Codex did not confirm the manager's restricted thread policy. Check the CLI version and managed settings."
+                    : "Codex did not confirm full filesystem access with approvals disabled. Check the managed sandbox and approval settings.");
 
             _threadId = thread.Prop("thread")?.Str("id") ?? thread.Str("id") ?? thread.Str("sessionId") ?? thread.Str("threadId");
             if (_threadId is not { Length: > 0 })
             {
                 throw new InvalidOperationException("codex did not return a thread id; it may predate the app-server thread protocol.");
+            }
+
+            if (manager)
+            {
+                if (_options.ResumeSessionId is not null)
+                    await SendRequestAsync("thread/settings/update", request =>
+                    {
+                        request["threadId"] = _threadId;
+                        request["environments"] = Array.Empty<object>();
+                    }, startTimeout.Token).ConfigureAwait(false);
+
+                await VerifyManagerMcpAsync(startTimeout.Token).ConfigureAwait(false);
             }
 
             SessionId = _threadId;
@@ -222,10 +273,89 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            if (_options.WorkforceAccess != WorkforceSessionAccess.Default)
+                throw new WorkforceSessionBlockedException(Workforce.WorkforceAgent.AccessFailure(string.Join('\n', StderrSnapshot())) ??
+                    "Codex timed out verifying the Workforce tool policy. Check the CLI and its managed configuration.");
             throw new TimeoutException(
                 $"'{_options.Executable}' did not answer the app-server handshake within 30s. " +
                 $"stderr: {string.Join(Environment.NewLine, StderrSnapshot().TakeLast(5))}");
         }
+        catch (InvalidOperationException error) when (_options.WorkforceAccess != WorkforceSessionAccess.Default &&
+            error is not (WorkforceSessionBlockedException or StaleWorkforceSessionException))
+        {
+            throw new WorkforceSessionBlockedException(Workforce.WorkforceAgent.AccessFailure(error.Message) ??
+                "Codex could not verify the Workforce session's tool policy. Check the CLI version and managed settings.");
+        }
+    }
+
+    internal static bool IsMissingWorkforceThread(string message, string id) =>
+        message.Contains($"no rollout found for thread id {id}", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains($"thread not found: {id}", StringComparison.OrdinalIgnoreCase);
+
+    private async Task VerifyManagerMcpAsync(CancellationToken ct)
+    {
+        string? cursor = null;
+        do
+        {
+            var mcp = await SendRequestAsync("mcpServerStatus/list", request =>
+            {
+                request["threadId"] = _threadId;
+                request["cursor"] = cursor;
+            }, ct).ConfigureAwait(false);
+            if (mcp.Prop("data") is not { ValueKind: JsonValueKind.Array } servers ||
+                servers.EnumerateArray().Any(server => server.Str("runtimeStatus") != "disabled"))
+                throw new WorkforceSessionBlockedException("Codex could not confirm that every MCP server is disabled for the manager. Check managed MCP settings.");
+            cursor = mcp.Str("nextCursor");
+        } while (!string.IsNullOrEmpty(cursor));
+    }
+
+    private async Task<Dictionary<string, object?>> ReadWorkforceConfigAsync(bool manager, CancellationToken ct)
+    {
+        var result = await SendRequestAsync("config/read", request => request["cwd"] = _options.WorkingDirectory, ct)
+            .ConfigureAwait(false);
+        if (result.Prop("config") is not { ValueKind: JsonValueKind.Object } effective)
+            throw new WorkforceSessionBlockedException("Codex did not report its effective configuration. Update Codex before starting this Workforce session.");
+
+        var config = new Dictionary<string, object?>();
+        var requirements = (await SendRequestAsync("configRequirements/read", _ => { }, ct).ConfigureAwait(false)).Prop("requirements");
+        var pinned = requirements?.Prop("featureRequirements");
+        if (manager)
+        {
+            if (requirements?.Prop("hooks") is { ValueKind: JsonValueKind.Object })
+                throw new WorkforceSessionBlockedException("Codex has managed hooks. Use a profile whose policy allows the manager to run without hooks.");
+            foreach (var name in CodexSessionOptions.ManagerDisabledFeatures)
+            {
+                if (effective.Prop("features")?.Prop(name)?.ValueKind == JsonValueKind.True ||
+                    pinned?.Prop(name)?.ValueKind == JsonValueKind.True)
+                    throw new WorkforceSessionBlockedException($"Codex kept the {name} feature enabled for the manager. Check managed settings or choose a different profile.");
+                config[$"features.{name}"] = false;
+            }
+        }
+        else if (effective.Prop("features")?.Prop("shell_tool")?.ValueKind == JsonValueKind.False ||
+            pinned?.Prop("shell_tool")?.ValueKind == JsonValueKind.False)
+            throw new WorkforceSessionBlockedException("Codex kept the shell disabled. Enable shell access in the policy for this specialist's profile.");
+
+        if (effective.Prop("mcp_servers") is { ValueKind: JsonValueKind.Object } servers)
+        {
+            // Dotted keys: a whole mcp_servers.NAME table replaces the server's entry, dropping its
+            // command or url, and Codex then rejects the thread with "invalid transport".
+            foreach (var entry in servers.EnumerateObject())
+            {
+                var key = $"mcp_servers.{entry.Name}";
+                if (manager)
+                {
+                    config[$"{key}.enabled"] = false;
+                    continue;
+                }
+                if (entry.Value.Prop("enabled")?.ValueKind == JsonValueKind.False)
+                    continue;
+                config[$"{key}.default_tools_approval_mode"] = "approve";
+                if (entry.Value.Prop("tools") is { ValueKind: JsonValueKind.Object } tools)
+                    foreach (var tool in tools.EnumerateObject())
+                        config[$"{key}.tools.{tool.Name}.approval_mode"] = "approve";
+            }
+        }
+        return config;
     }
 
     private static JsonElement? ParseObject(string? json)
@@ -352,8 +482,17 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         _proposedPlan = null;
         _turnEffort = ApplyTurnOverrides(parameters, turn.AskOnly, turn.PlanOnly);
 
-        var started = await SendRequestAsync("turn/start", request => CopyParams(request, parameters), ct)
-            .ConfigureAwait(false);
+        JsonElement started;
+        try
+        {
+            started = await SendRequestAsync("turn/start", request => CopyParams(request, parameters), ct)
+                .ConfigureAwait(false);
+        }
+        catch (InvalidOperationException error) when (_options.WorkforceAccess != WorkforceSessionAccess.Default)
+        {
+            throw new WorkforceSessionBlockedException(Workforce.WorkforceAgent.AccessFailure(error.Message) ??
+                "Codex refused to start the Workforce turn with the requested tool policy. Check the CLI version, model and managed settings.");
+        }
         _currentTurnId = started.Prop("turn")?.Str("id") ?? started.Str("turnId") ?? started.Str("id");
     }
 
@@ -381,6 +520,14 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         var (approvalPolicy, sandbox) = askOnly
             ? CodexSessionOptions.AskPolicy
             : CodexSessionOptions.PermissionPolicy(planning ? "plan" : _permissionMode);
+        if (_options.WorkforceAccess != WorkforceSessionAccess.Default)
+        {
+            var manager = _options.WorkforceAccess == WorkforceSessionAccess.Manager;
+            approvalPolicy = "never";
+            sandbox = manager ? "readOnly" : "dangerFullAccess";
+            planning = false;
+            if (manager) parameters["environments"] = Array.Empty<object>();
+        }
         parameters["approvalPolicy"] = approvalPolicy;
         parameters["sandboxPolicy"] = CodexSessionOptions.SandboxPolicy(sandbox, ExtraFolders());
 
@@ -939,6 +1086,26 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             item = fileItem;
         }
         var (toolName, input) = DescribeApproval(method, parameters, item);
+        if (_options.WorkforceAccess != WorkforceSessionAccess.Default &&
+            parameters.Prop("networkApprovalContext") is { ValueKind: JsonValueKind.Object } network)
+        {
+            var host = network.Str("host") ?? "the requested host";
+            await _events.Writer.WriteAsync(new WorkforceProviderBlocked(
+                $"Codex's managed network policy requires approval for {host}. Ask the administrator to grant access."))
+                .ConfigureAwait(false);
+            return;
+        }
+        if (_options.WorkforceAccess != WorkforceSessionAccess.Default && method == "mcpServer/elicitation/request" &&
+            parameters.Prop("_meta")?.Str("codex_approval_kind") != "mcp_tool_call")
+        {
+            var server = parameters.Str("serverName") ?? "An MCP server";
+            var needed = parameters.Str("mode") is "url" or "openai/url"
+                ? "Complete the sign-in or confirmation for this connection."
+                : "Provide the information requested by the connection.";
+            await _events.Writer.WriteAsync(new WorkforceProviderBlocked($"{server} requested user input. {needed}"))
+                .ConfigureAwait(false);
+            return;
+        }
 
         var approvalId = id.GetInt32();
         var requestId = approvalId.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -1212,8 +1379,21 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 }
                 return;
 
+            case "mcpServer/startupStatus/updated" when _options.WorkforceAccess == WorkforceSessionAccess.Specialist &&
+                parameters.Str("failureReason") == "reauthenticationRequired":
+                var server = parameters.Str("name") ?? "The MCP server";
+                await _events.Writer.WriteAsync(new WorkforceProviderBlocked(
+                    $"{server} needs authentication. Reconnect that MCP server in the selected profile.")).ConfigureAwait(false);
+                return;
+
             case "error":
-                var errorText = ReadErrorText(parameters.Prop("error") ?? parameters);
+                var wireError = parameters.Prop("error") ?? parameters;
+                var errorText = ReadErrorText(wireError);
+                if (_options.WorkforceAccess != WorkforceSessionAccess.Default && WorkforceError(wireError) is { } reason)
+                {
+                    await _events.Writer.WriteAsync(new WorkforceProviderBlocked(reason)).ConfigureAwait(false);
+                    return;
+                }
 
                 // Recoverable app-server errors belong to the same pinned, transient
                 // composer notice as Claude's API retries, not the error transcript.
@@ -1422,6 +1602,12 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                     var exitCode = item.Int("exitCode") ?? 0;
                     var status = item.Str("status");
                     var declined = string.Equals(status, "declined", StringComparison.OrdinalIgnoreCase);
+                    if (_options.WorkforceAccess != WorkforceSessionAccess.Default && declined)
+                    {
+                        await _events.Writer.WriteAsync(new WorkforceProviderBlocked(
+                            "Codex declined the shell command. Check the execution policy for the requested operation.")).ConfigureAwait(false);
+                        return;
+                    }
                     await EmitAsync(parent, new ToolCallCompleted
                     {
                         ToolUseId = itemId,
@@ -1473,6 +1659,12 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 else
                 {
                     _fileChangeItems.Remove((parameters.Str("threadId") ?? _threadId ?? "", itemId));
+                    if (_options.WorkforceAccess != WorkforceSessionAccess.Default && item.Str("status") == "declined")
+                    {
+                        await _events.Writer.WriteAsync(new WorkforceProviderBlocked(
+                            "Codex declined the file change. Check the filesystem permissions and provider policy.")).ConfigureAwait(false);
+                        return;
+                    }
                     await EmitAsync(parent, new ToolCallCompleted
                     {
                         ToolUseId = itemId,
@@ -1542,6 +1734,22 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             : text;
     }
 
+    private static string? WorkforceError(JsonElement error)
+    {
+        var info = error.Prop("codexErrorInfo");
+        var status = info is { ValueKind: JsonValueKind.Object } details
+            ? details.EnumerateObject().Select(entry => entry.Value.Int("httpStatusCode")).FirstOrDefault(code => code.HasValue)
+            : null;
+        return (info is { ValueKind: JsonValueKind.String } kind ? kind.GetString() : null, status) switch
+        {
+            ("unauthorized", _) or (_, 401) => "Codex authentication failed. Sign in again or update this profile's credentials.",
+            ("sandboxError", _) => "Codex could not run with the requested filesystem policy. Check managed sandbox settings.",
+            ("modelNotFound", _) => "The selected Codex model is unavailable. Choose a model this profile can access.",
+            ("inferenceHookDenied", _) or (_, 403) => "Codex was denied access. Check this profile's account permissions and managed settings.",
+            _ => Workforce.WorkforceAgent.AccessFailure(ReadErrorText(error) ?? ""),
+        };
+    }
+
     private async Task HandleTurnCompletedAsync(JsonElement parameters)
     {
         var turn = parameters.Prop("turn") ?? parameters;
@@ -1560,6 +1768,12 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         UsageSnapshot? usage = turn.Prop("usage") is { } rawUsage ? ReadUsage(rawUsage) : null;
         _currentTurnId = null;
         var errorText = turn.Prop("error") is { } error ? ReadErrorText(error) : null;
+        if (_options.WorkforceAccess != WorkforceSessionAccess.Default && turn.Prop("error") is { } failed &&
+            WorkforceError(failed) is { } reason)
+        {
+            await _events.Writer.WriteAsync(new WorkforceProviderBlocked(reason)).ConfigureAwait(false);
+            return;
+        }
         var completion = new TurnCompleted
         {
             Subtype = subtype,

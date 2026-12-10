@@ -132,7 +132,7 @@ public sealed partial class WorkspacePage : Page
             if (ViewModel.MultiAgent is { } team)
             {
                 team.PropertyChanged -= OnMultiAgentPropertyChanged;
-                team.ManagerReplied -= OnManagerReplied;
+                team.AttentionRequested -= OnTeamAttention;
             }
         }
         foreach (var entry in _terminalTabs) entry.Tab.CloseHost();
@@ -1324,7 +1324,7 @@ public sealed partial class WorkspacePage : Page
             _multiAgentTab.SettingsRequested += (_, _) => _window?.OpenAgentSettings();
             var icon = _multiAgentIcon = new FontIcon { FontSize = 12, Glyph = ((char)0xE716).ToString(), VerticalAlignment = VerticalAlignment.Center };
             team.PropertyChanged += OnMultiAgentPropertyChanged;
-            team.ManagerReplied += OnManagerReplied;
+            team.AttentionRequested += OnTeamAttention;
             _multiAgentTabItem = new TabViewItem
             {
                 IsClosable = true,
@@ -1352,20 +1352,15 @@ public sealed partial class WorkspacePage : Page
         }
     }
 
-    private void OnManagerReplied(object? sender, EventArgs e)
-    {
-        if (sender is MultiAgentViewModel team && ReferenceEquals(team, ViewModel?.MultiAgent))
-        {
-            NotifyAttention("Manager replied", "Your team's manager has a message for you");
-        }
-    }
+    /// <summary>The team finished, or cannot go on without the human: the only times the Multi Agent tab asks for attention.</summary>
+    private void OnTeamAttention(string title, string detail) => NotifyAttention(title, detail);
 
     private void CloseMultiAgentTab()
     {
         if (ViewModel.MultiAgent is { } team)
         {
             team.PropertyChanged -= OnMultiAgentPropertyChanged;
-            team.ManagerReplied -= OnManagerReplied;
+            team.AttentionRequested -= OnTeamAttention;
         }
 
         _multiAgentTab?.Close();
