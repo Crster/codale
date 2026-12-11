@@ -555,9 +555,9 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public void The_heavy_roles_keep_their_exploration_and_file_limit_and_each_gets_its_own_way_of_working()
+    public void The_heavy_roles_keep_their_file_limit_and_each_gets_its_own_way_of_working()
     {
-        // The host-side behaviour is unchanged: both are explored for, and both are held to the two-file limit.
+        // Both may be explored for when the manager asks, and both are held to the two-file limit.
         Assert.True(WorkforceRole.Find("senior")!.PrefersGuides);
         Assert.True(WorkforceRole.Find("designer")!.PrefersGuides);
         Assert.False(WorkforceRole.Find("junior")!.PrefersGuides);
@@ -566,7 +566,8 @@ public sealed class WorkforceOrchestratorTests
         var senior = Instructions("senior");
         var designer = Instructions("designer");
         // The senior implements; the designer advises. Neither gets the other's text, and the old shared guide is gone.
-        Assert.Contains("Act, do not plan: once the cause and the approach are clear, ask clearance for the edit", senior);
+        Assert.Contains("Act, do not plan: once the cause and the approach are clear, make the edit in this same task", senior);
+        Assert.Contains("Verify it yourself: build, run the existing tests that cover the change", senior);
         Assert.Contains("Keep it short: at most two files.", senior);
         Assert.DoesNotContain("Look, do not read.", senior);
         Assert.Contains("Look, do not read.", designer);
@@ -594,30 +595,32 @@ public sealed class WorkforceOrchestratorTests
         // Senior: critical work that is short, implemented by itself.
         var senior = Instructions("senior");
         Assert.Contains("you implement the critical work that is short to complete", senior);
-        Assert.Contains("Then make the edit yourself, with clearance", senior);
+        Assert.Contains("Then make the edit yourself: the simplest change", senior);
         Assert.DoesNotContain("You do not implement", senior);
         Assert.DoesNotContain("Produce concrete plans", senior);
 
-        // Juniors: the longer work, and the manager's eyes on the workspace.
+        // Juniors: most of the work, and the manager's eyes on the workspace.
         foreach (var id in new[] { "junior", "junior2" })
         {
             var junior = Instructions(id);
-            Assert.Contains("you implement the team's longer work, and you explore the workspace for the Manager", junior);
+            Assert.Contains("you implement most of the team's work, and you explore the workspace for the Manager", junior);
+            Assert.Contains("Work fast, like a developer working alone", junior);
             Assert.Contains("the Manager cannot look at the workspace itself, and plans the work from your report", junior);
         }
 
-        // Developers do not test, and are no longer told they may.
+        // Developers verify their own work, once: a build and the tests that cover the change. New tests only when asked.
         foreach (var id in new[] { "senior", "junior", "junior2" })
         {
             var developer = Instructions(id);
-            Assert.Contains("You do not test.", developer);
-            Assert.Contains("You may build, to check that your change compiles", developer);
+            Assert.Contains("You verify your own work, once and quickly.", developer);
+            Assert.Contains("Run the existing tests that cover what you changed: the targeted ones, not a slow whole suite.", developer);
+            Assert.Contains("The Tester writes the new tests after you: write test code only when the brief asks for it, and do not start the app.", developer);
+            Assert.Contains("under Testing", developer);
             Assert.Contains("Do:\n", developer);
-            Assert.Contains("- Build to check that your change compiles, and fix the errors it caused.", developer);
+            Assert.Contains("- Build, and run the existing tests that cover your change; fix what it broke.", developer);
+            Assert.Contains("- Don't ask for permission to do what the brief asks: you are cleared for it.", developer);
             Assert.Contains("leave it and list it under Open for DevOps", developer);
-            Assert.DoesNotContain("build and run tests when that is the quickest way", developer);
-            Assert.DoesNotContain("You also write the tests", developer);
-            Assert.DoesNotContain("Run a targeted build or test", developer);
+            Assert.DoesNotContain("You do not test.", developer);
         }
 
         // Designer: advice from the running app, never from or into the project's files.
@@ -632,11 +635,12 @@ public sealed class WorkforceOrchestratorTests
         Assert.DoesNotContain("straight where it belongs in the project", designer);
         Assert.DoesNotContain("make it yourself with clearance", designer);
 
-        // Tester: writes and runs the tests, reports commands and outcomes, and hands defects and security on.
+        // Tester: writes the tests and validates, once and sized to the change; it reports commands and outcomes, and hands defects and security on.
         var tester = Instructions("tester");
-        Assert.Contains("you write the test cases and verify the developers' implementation by running them", tester);
-        Assert.Contains("The Manager calls you only once the developers' work on a task is done", tester);
+        Assert.Contains("you write the tests a change needs and validate it by running them", tester);
+        Assert.Contains("The Manager calls you once the developers' work on a task is done", tester);
         Assert.Contains("write the test code the change needs", tester);
+        Assert.Contains("One pass: write, run, report.", tester);
         Assert.Contains("Report every command you ran with its outcome", tester);
         Assert.Contains("You do not fix the implementation, not even a trivial defect", tester);
         Assert.Contains("Security is DevOps's to validate and fix", tester);
@@ -648,13 +652,17 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains("every dangerous, risky, security-sensitive or operational task", devops);
         Assert.Contains("review a change for security problems when the Manager sends it", devops);
 
-        // The shared rules send nobody outside its role, and keep clearance and the human's authority as they were.
+        // The shared rules: cleared for what the brief describes, clearance only beyond it, and the human's authority as it was.
         foreach (var role in WorkforceRole.Specialists)
         {
             var instructions = WorkforceProtocol.SpecialistInstructions(role, "shop");
             Assert.DoesNotContain("may build or run tests", instructions);
             Assert.DoesNotContain("look in the code first", instructions);
-            Assert.Contains("Developers build but do not write or run tests, so the Tester checks every change to the code once it is done", instructions);
+            Assert.Contains("You are cleared for the work your brief describes", instructions);
+            Assert.Contains("Ask for clearance only when the work turns out to go clearly beyond the brief", instructions);
+            Assert.Contains("The Tester writes the tests after you, from this line", instructions);
+            Assert.Contains("a question costs the team a whole round", instructions);
+            Assert.Contains("Be quick: the team is judged on how fast a correct result reaches the human", instructions);
             Assert.Contains("report the intended action and wait for the Manager's clearance", instructions);
             Assert.Contains("write authority=\"human\" in the clearance", instructions);
             Assert.Contains("Never work around a refusal", instructions);
@@ -665,39 +673,61 @@ public sealed class WorkforceOrchestratorTests
     public void The_manager_routes_each_kind_of_work_to_the_role_that_owns_it()
     {
         var manager = WorkforceProtocol.ManagerInstructions("shop");
-        // It plans from reports and memory, with no access of its own.
+        // It works like one engineer who delegates every step, with no access of its own.
         Assert.Contains("you have no tools, so you do not read files", manager);
-        Assert.Contains("Planning is yours.", manager);
-        Assert.Contains("a junior explores it first (early=\"true\"), and you plan from its findings", manager);
-        // Implementation: critical and short to the senior, longer work to the juniors.
-        Assert.Contains("- senior: critical implementation that is short to complete", manager);
-        Assert.Contains("- junior and junior2: the longer implementation work", manager);
-        Assert.Contains("Critical short implementation goes to the senior", manager);
-        Assert.Contains("Longer implementation goes straight to the juniors", manager);
-        // Verification: every implementation, by the tester.
-        Assert.Contains("the developers do not test, so every implementation goes to the tester", manager);
-        Assert.Contains("Never ask a developer to write or run tests", manager);
-        Assert.Contains("The tester comes last: call it only after the developers' work on the task is finished", manager);
-        Assert.Contains("The developers build to check that their change compiles", manager);
-        Assert.DoesNotContain("Send the tester when the question is about behaviour", manager);
-        // The design loop: critique, approve, implement, optionally again, and the test once at the end.
-        Assert.Contains("The design loop: critique, you approve, a developer implements", manager);
-        Assert.Contains("The second critique is optional", manager);
-        Assert.Contains("until the designer's report ends with \"Verdict: satisfied\" and the human's request is fulfilled", manager);
-        Assert.Contains("About ten rounds are the most", manager);
+        Assert.Contains("You work the way one good engineer works alone", manager);
+        // The flow, in order: explore, plan, implement and verify, test and validate, done, devops.
+        var steps = new[]
+        {
+            "1. Explore. Before you plan, send specialists to look", "2. Plan. When the findings are in, you plan", "3. Implement and verify.",
+            "4. Test and validate. The tester comes after the developers", "5. Done.", "6. DevOps work. Last,",
+        };
+        var at = steps.Select(step => manager.IndexOf(step, StringComparison.Ordinal)).ToArray();
+        Assert.DoesNotContain(-1, at);
+        Assert.Equal(at.Order(), at);
+        Assert.Contains("a junior for the code", manager);
+        Assert.Contains("the designer for the look or feel of the running app, devops for anything operational", manager);
+        Assert.Contains("Planning is yours: no specialist plans for you", manager);
+        Assert.Contains("never chained behind it: nothing is committed or shipped on a check that failed", manager);
+        Assert.Contains("Skip a step only when it has nothing to do", manager);
+        // Parallel: every step fans out to whoever can work at the same time.
+        Assert.Contains("Fan it out: a request that touches several areas gets one exploration per area", manager);
+        Assert.Contains("Hand out the whole plan at once, split across junior, junior2 and the senior", manager);
+        Assert.Contains("In every reply, hand out everything that can start now, all at once.", manager);
+        Assert.Contains("let the tester write the tests at the same time as the developers build", manager);
+        Assert.Contains("Only a task that truly needs another task's result waits with after.", manager);
+        Assert.Contains("write the tests while the developers are still building", Instructions("tester"));
+        Assert.Contains("One pass per step.", manager);
+        Assert.Contains("Never go round and round on one todo", manager);
+        // Implementation: most work to the juniors, the short and costly change to the senior.
+        Assert.Contains("- junior and junior2: implementation of any size", manager);
+        Assert.Contains("- senior: a change that is costly to get wrong", manager);
+        Assert.Contains("Never use it for long work, for planning, or to confirm a junior's answer", manager);
+        // Changes are cleared with the brief: nobody stops to ask before an edit.
+        Assert.Contains("a task is cleared to make the change its brief describes", manager);
+        // Verification by the developers in their own task, then the tester's tests, once.
+        Assert.Contains("The developers verify their own work in the task that makes it", manager);
+        Assert.Contains("The tester then writes the tests the change needs and validates it. One tester task per todo", manager);
+        Assert.Contains("the developer fixes it and runs the tester's failing test itself", manager);
+        Assert.DoesNotContain("Never ask a developer to write or run tests", manager);
+        // Design: only when asked, one critique as a rule and two at the most.
+        Assert.Contains("Design, only when the human asks about the look or feel", manager);
+        Assert.Contains("One critique is the normal case.", manager);
+        Assert.Contains("Two critiques are the most", manager);
+        Assert.DoesNotContain("About ten rounds are the most", manager);
         Assert.Contains("End every review with one line: \"Verdict: satisfied\"", Instructions("designer"));
-        Assert.Contains("only when the design work is finished, the tester tests it once", manager);
-        Assert.DoesNotContain("only where it pays", manager);
-        // Design: a brief with preferences, findings and the way in; suggestions back; a developer builds.
         Assert.Contains("Its brief always carries three things: the human's preferences", manager);
         Assert.Contains("When the app must be started first, delegate that separately to devops", manager);
         Assert.Contains("Never ask the designer to edit, and refuse a clearance request from it", manager);
+        // An exploration for the senior or the designer runs only when asked for.
+        Assert.Contains("write explore=\"true\" on the designer's task", manager);
+        Assert.DoesNotContain("starts with an automatic exploration", manager);
         // Risk: devops, never a developer.
         Assert.Contains("- devops: every dangerous, risky, security-sensitive or operational task", manager);
         Assert.Contains("A security concern in anyone's report goes to devops to validate and fix, never back to a developer", manager);
-        // Clearance and the human's authority are as before.
+        // The human's authority is as before.
         Assert.Contains("is not yours to clear. Your approval of it is refused, whatever you write.", manager);
-        Assert.Contains("A request from it for more than two files is refused automatically", manager);
+        Assert.Contains("A request from the senior for more than two files is refused automatically", manager);
         // The summaries the manager reads say the same.
         Assert.Contains("- senior: Senior Developer. Implements critical work that is short to complete", manager);
         Assert.Contains("Does not read or write project files", manager);
@@ -1098,15 +1128,15 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public async Task A_junior_explores_before_the_senior_and_the_designer_and_its_findings_open_their_brief()
+    public async Task A_junior_explores_before_the_senior_and_the_designer_when_asked_and_its_findings_open_their_brief()
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]\nPlan it") =>
-                "<delegate to=\"senior\" effort=\"medium\">Plan the cache in src/Cache.cs.</delegate>" +
-                "<delegate to=\"designer\" effort=\"low\">Restyle the card in Card.xaml.</delegate>",
+                "<delegate to=\"senior\" effort=\"medium\" explore=\"true\">Plan the cache in src/Cache.cs.</delegate>" +
+                "<delegate to=\"designer\" effort=\"low\" explore=\"true\">Restyle the card in Card.xaml.</delegate>",
             "manager" when prompt.Contains("[Message from the human]\nReview it") =>
-                "<delegate to=\"senior\" explored=\"true\">Review this diff: ...</delegate>",
+                "<delegate to=\"senior\">Review this diff: ...</delegate>",
             "manager" => "Done.",
             "junior" or "junior2" when prompt.Contains("[Exploration for the Senior Developer]") => "Found: src/Cache.cs:12 class Cache { }",
             "junior" or "junior2" when prompt.Contains("[Exploration for the Designer]") => "Found: Card.xaml:4 <Border Padding=\"8\"/>",
@@ -1127,7 +1157,7 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains(": the context this task needs, gathered for you. Start from it]\nFound: src/Cache.cs:12", senior);
         var designer = Assert.Single(factory.Prompts("designer"));
         Assert.Contains("Found: Card.xaml:4", designer);
-        Assert.Contains("Context first.", factory.Sessions.First(s => s.Role == "senior").Request.SystemPromptAppend);
+        Assert.Contains("When a junior explored for you first", factory.Sessions.First(s => s.Role == "senior").Request.SystemPromptAppend);
 
         // The manager reads only the heavy roles' reports, never the explorations.
         var manager = factory.Prompts("manager");
@@ -1138,7 +1168,7 @@ public sealed class WorkforceOrchestratorTests
         Assert.Equal("medium", factory.Sessions.First(s => s.Role == "senior").SpawnEffort);
         Assert.Equal("low", factory.Sessions.First(s => s.Role == "designer").SpawnEffort);
 
-        // A brief that already carries the context skips the exploration.
+        // Nothing explores unasked: an exploration costs a whole agent turn.
         var before = factory.Prompts("junior").Count + factory.Prompts("junior2").Count;
         await team.SendAsync("Review it");
         Assert.Equal(before, factory.Prompts("junior").Count + factory.Prompts("junior2").Count);
@@ -1151,7 +1181,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"senior\" effort=\"low\" id=\"q\">Where is the upload size limit set?</delegate>" +
+                "<delegate to=\"senior\" effort=\"low\" id=\"q\" explore=\"true\">Where is the upload size limit set?</delegate>" +
                 "<delegate to=\"junior2\" after=\"q\">Raise the limit the report names.</delegate>",
             "manager" => "Done.",
             "junior" or "junior2" when prompt.Contains("[Exploration for the Senior Developer]") =>
@@ -1196,9 +1226,8 @@ public sealed class WorkforceOrchestratorTests
         Assert.Equal("low", factory.Sessions.First(s => s.Role == "senior").SpawnEffort);
 
         var manager = WorkforceProtocol.ManagerInstructions("shop");
-        Assert.Contains("Give the senior and the designer narrow tasks, not open assignments", manager);
-        Assert.Contains("Medium when you leave it out.", manager);
-        Assert.DoesNotContain("High when you leave it out.", manager);
+        Assert.Contains("Name the exact change, the files in scope, what is already decided and what must not break", manager);
+        Assert.Contains("low for the juniors and the tester, medium for the senior, the designer and devops", manager);
         Assert.Contains("Answer only what the brief asks, and briefly", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("senior")!, "shop"));
         Assert.Contains("A hand-off's decisions are final", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("junior")!, "shop"));
     }
@@ -1235,7 +1264,7 @@ public sealed class WorkforceOrchestratorTests
         Assert.DoesNotContain("the exact code", WorkforceProtocol.ManagerInstructions("shop"));
         // The juniors build the UI; the designer advises on it and writes nothing.
         var manager = WorkforceProtocol.ManagerInstructions("shop");
-        Assert.Contains("UI work is built by the juniors", manager);
+        Assert.Contains("UI including new screens on the existing styles", manager);
         Assert.Contains("The team never leaves files in the project that the human did not ask for", manager);
         Assert.DoesNotContain("Bring in the senior for hard thinking", manager);
         Assert.DoesNotContain("the designer writes the guide", manager);
@@ -1286,7 +1315,7 @@ public sealed class WorkforceOrchestratorTests
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
-            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"designer\">Restyle the card.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"designer\" explore=\"true\">Restyle the card.</delegate>",
             "manager" => "Done.",
             "junior" or "junior2" => "Code:\nCard.xaml:4 <Border/>\nWorkspace:\n- Cards are styled in Themes/Cards.xaml\n- Run with dotnet run --project src/App\nGaps:\nnone",
             _ => "Result: guide written.",
@@ -1334,7 +1363,7 @@ public sealed class WorkforceOrchestratorTests
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
-            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"senior\">Plan it.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"senior\" explore=\"true\">Plan it.</delegate>",
             "manager" => "Done.",
             "junior" or "junior2" => null,
             _ => "Result: " + role + " finished.",
@@ -1353,10 +1382,12 @@ public sealed class WorkforceOrchestratorTests
     {
         Assert.Equal("medium", WorkforceRole.Manager.Effort);
         var manager = WorkforceProtocol.ManagerInstructions("shop");
-        Assert.Contains("Set effort=\"low|medium|high\" on every task, for every specialist", manager);
-        Assert.Contains("- senior: low for a one-place critical fix whose cause is known", manager);
+        Assert.Contains("Set effort=\"low|medium|high\" on every task", manager);
+        Assert.Contains("Pick the lowest that fits the task in front of them, not the role.", manager);
         Assert.Equal("medium", WorkforceProtocol.Parse("<delegate to=\"junior\" effort=\"medium\">Build.</delegate>").Delegations.Single().Effort);
         Assert.True(WorkforceProtocol.Parse("<delegate to=\"designer\" explored=\"yes\">Look.</delegate>").Delegations.Single().Explored);
+        Assert.True(WorkforceProtocol.Parse("<delegate to=\"designer\" explore=\"yes\">Look.</delegate>").Delegations.Single().Explore);
+        Assert.False(WorkforceProtocol.Parse("<delegate to=\"designer\" explored=\"yes\">Look.</delegate>").Delegations.Single().Explore);
     }
 
     [Fact]
@@ -1879,6 +1910,54 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains("Result: storage on Postgres.", factory.Prompts("manager")[^1]);
         Assert.DoesNotContain("<ask>", factory.Prompts("manager")[^1]);
         Assert.Single(events.OfType<WorkforceWaitingForHuman>());
+    }
+
+    [Fact]
+    public async Task A_manager_that_keeps_handing_out_work_is_paused_once_and_goes_on_when_the_human_writes()
+    {
+        // A manager that never answers: every report makes it hand the same work out again.
+        var factory = new ScriptedFactory((role, _) => role == "manager" ? "Sent.<delegate to=\"junior\">Try again.</delegate>" : "Result: done.");
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Fix it");
+
+        // The human's own request, then the rounds it may add by itself; the next ones are not started.
+        Assert.Equal(1 + WorkforceOrchestrator.MaxRounds, factory.Prompts("junior").Count);
+        // The human is told once, however often the manager tries again, and in words that say what to do.
+        var notice = Assert.Single(events.OfType<WorkforceNotice>());
+        Assert.Contains("Codale paused the team", notice.Text);
+        Assert.Contains("Send any message, such as \"continue\"", notice.Text);
+        // The manager is told its tasks were dropped, so it does not believe they are running.
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("[Codale] Paused:") && p.Contains("were NOT started (junior: Try again.)"));
+
+        // A message from the human lifts the pause and starts the count again.
+        await team.SendAsync("continue");
+        Assert.Equal(2 * (1 + WorkforceOrchestrator.MaxRounds), factory.Prompts("junior").Count);
+        Assert.Equal(2, events.OfType<WorkforceNotice>().Count());
+    }
+
+    [Fact]
+    public async Task Clearing_and_answering_do_not_count_as_rounds_of_handing_out_work()
+    {
+        // Far more report-only turns than the limit, but none of them hands out work: nothing is paused.
+        var turns = 0;
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") => "<delegate to=\"junior\">Edit A.</delegate>",
+            "manager" when prompt.Contains("[Question: task") => "<answer task=\"1\" to=\"junior\">Yes.</answer>",
+            "manager" => "Done.",
+            _ => ++turns <= WorkforceOrchestrator.MaxRounds + 5 ? "<ask>Really?</ask>" : "Result: done.",
+        });
+        var events = new ConcurrentQueue<WorkforceEvent>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        team.Event += events.Enqueue;
+
+        await team.SendAsync("Edit A");
+
+        Assert.Empty(events.OfType<WorkforceNotice>());
+        Assert.Contains(factory.Prompts("manager"), p => p.Contains("Result: done."));
     }
 
     [Fact]

@@ -82,8 +82,9 @@ public sealed record WorkforceWaitingForHuman(string Text) : WorkforceEvent;
 /// Runs the team. The human may write at any time: messages wait in the manager's inbox with the team's
 /// reports, blockers, clearance requests and due reminders, and the manager takes everything waiting in one turn. Tasks it
 /// delegates run in the background, so the manager is free for the next message while they work. Each agent takes its own
-/// tasks one after another, in the order given; agents otherwise run side by side. Before a specialist changes something it
-/// asks the manager for clearance, and its task waits (keeping its conversation) until the answer; a clearance whose files
+/// tasks one after another, in the order given; agents otherwise run side by side. A specialist is cleared for the change
+/// its brief describes; when its work grows beyond that, or needs the human's authority, it asks the manager for clearance,
+/// and its task waits (keeping its conversation) until the answer; a clearance whose files
 /// overlap work in progress is queued until they are free. A blocked task stops at once, and the human hears of it at once.
 /// A task may wait for other tasks (after): it starts when they have reported, with their reports in its brief. A specialist that
 /// lacks something asks the manager, and its task waits for the answer the same way it waits for a clearance.
@@ -93,10 +94,11 @@ public sealed record WorkforceWaitingForHuman(string Text) : WorkforceEvent;
 public sealed class WorkforceOrchestrator : IAsyncDisposable
 {
     /// <summary>
-    /// The manager may delegate this many times in a row on reports alone; then it is going in circles and the
-    /// human is asked. A message from the human (or a reminder) starts the count again.
+    /// The manager may hand out work this many times in a row on the team's reports alone; then it is going in circles: the team
+    /// is paused and the human is asked, once. Turns that only clear, answer or read do not count. A message from the human (or a
+    /// reminder) starts the count again and lifts the pause.
     /// </summary>
-    private const int MaxRounds = 16;
+    public const int MaxRounds = 30;
 
     /// <summary>How often the schedule is checked for due tasks.</summary>
     private static readonly TimeSpan ClockTick = TimeSpan.FromSeconds(15);
@@ -160,6 +162,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     private int _nextTask;
     private int _nextSchedule;
     private int _roundsOnReports;
+
+    /// <summary>The round limit was reached and the human was told: until they write, new tasks are not started and the notice is not repeated.</summary>
+    private bool _loopPaused;
     private bool _disposed;
 
     private abstract record InboxItem;
@@ -480,15 +485,13 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         var questions = items.OfType<QuestionItem>().Select(q => q.Question).ToArray();
         notes = [.. notes, .. items.OfType<NoteItem>().Select(n => n.Text)];
 
-        int rounds;
         IReadOnlyList<WorkforceTaskStatus> status;
         IReadOnlyList<WorkforceScheduledTask> scheduled;
         IReadOnlyList<WorkforceTodo> todos;
         lock (_gate)
         {
-            _roundsOnReports = human.Length > 0 || reminders.Length > 0 ? 0 : _roundsOnReports + 1;
+            if (human.Length > 0 || reminders.Length > 0) (_roundsOnReports, _loopPaused) = (0, false);
             if (human.Length > 0) _nudged = false;
-            rounds = _roundsOnReports;
             status = [.. _tasks.Values];
             scheduled = [.. _scheduled.Values];
             todos = [.. _todos];
@@ -536,10 +539,33 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             if (!ct.IsCancellationRequested) ApplyControls(reply, status);
             if (reply.Delegations.Count > 0)
             {
-                if (rounds > MaxRounds)
-                    Raise(new WorkforceNotice($"The manager delegated {MaxRounds} times in a row without answering you, so its last tasks were not started. Tell it how to proceed."));
+                // Only a reply that hands out work on the team's reports alone counts as a round: the human did not ask for it.
+                bool start, first;
+                lock (_gate)
+                {
+                    start = !_loopPaused && (human.Length > 0 || reminders.Length > 0 || ++_roundsOnReports <= MaxRounds);
+                    first = !start && !_loopPaused;
+                    _loopPaused = !start;
+                }
+
+                if (start) Dispatch(reply.Delegations, null, ct);
                 else
-                    Dispatch(reply.Delegations, null, ct);
+                {
+                    var dropped = string.Join("; ", reply.Delegations.Select(d => $"{d.AgentId}: {TodoTitle(d.Task)}"));
+                    var note = $"Paused: you handed out work {MaxRounds} times in a row without the human, so the tasks of your last reply were NOT started ({dropped}). " +
+                        "Do not delegate again until the human writes. Tell the human in simple words what is done and what is still open, and ask whether you should go on.";
+                    if (first)
+                    {
+                        // Said to the human once; the manager gets a turn to say in its own words what is open.
+                        Raise(new WorkforceNotice($"Codale paused the team: the manager handed out work {MaxRounds} times in a row without checking with you. " +
+                            "Its newest tasks were not started, and nothing is lost. Send any message, such as \"continue\", to let it go on, or tell it what to change."));
+                        _ = Post(new NoteItem(note));
+                    }
+                    else
+                    {
+                        lock (_gate) _notes.Add(note);
+                    }
+                }
             }
 
             int running;
@@ -641,9 +667,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 // The manager sets every specialist's effort per task; the role's own is the fallback when it names none.
                 var job = new Job(id, role, delegation.Task, batch, scheduleId, delegation.Effort, delegation.Early, todo);
                 foreach (var earlier in after) job.After.Add(earlier.Id);
-                // The heavy roles start from context, not from a search: a junior gathers the code first, and the task starts with its
-                // findings in the brief. Not when the task builds on other reports, or the manager says the brief already carries them.
-                if (role.PrefersGuides && after.Count == 0 && delegation.After.Count == 0 && !delegation.Explored)
+                // When the manager asks for it, a junior gathers the code first and the heavy role's task starts with its findings in
+                // the brief. Not when the task builds on other reports. It costs a whole agent turn, so it is never added unasked.
+                if (role.PrefersGuides && delegation.Explore && after.Count == 0 && delegation.After.Count == 0)
                     job.After.Add(AddExplorationLocked(role, delegation.Task, batch, scheduleId, todo, added));
                 job.Cleared = delegation.Cleared;
                 if (delegation.Label is { } own) labels[own] = id;
