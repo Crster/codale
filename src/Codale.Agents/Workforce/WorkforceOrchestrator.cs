@@ -1239,8 +1239,8 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 job.Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (role.PrefersGuides && !draft.NeedsHuman && draft.Files.Count > WorkforceRole.HeavyMaxFiles)
                 {
-                    // A heavy role hands off; it may make only a small edit itself. Refused at once, without a manager turn:
-                    // the agent finishes its hand-off, and the manager gives the work to a junior from its report.
+                    // A heavy role changes at most a short edit itself. Refused at once, without a manager turn:
+                    // the agent reports what the work needs, and the manager gives it to a junior from that report.
                     job.Decision.TrySetResult(new(false, WorkforceProtocol.HeavyEditRefusal(draft.Files.Count)));
                 }
                 else
