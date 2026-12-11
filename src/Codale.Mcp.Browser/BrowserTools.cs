@@ -54,7 +54,7 @@ internal static class BrowserTools
 
         return
         [
-            Tool("browser_navigate", "Open a URL in your own tab of Codale Browser (a window the user can watch; other agents have their own tabs) and wait for it to load. The first step for checking a local dev server or a deployed page. Returns the HTTP status, final URL and page title; follow with browser_snapshot to read the page.",
+            Tool("browser_navigate", "Open a URL in your workspace's tab of Codale Browser (a window the user can watch; the workspace's agents share the one tab) and wait for it to load. The first step for checking a local dev server or a deployed page. Returns the HTTP status, final URL and page title; follow with browser_snapshot to read the page.",
                 Schema([("url", "string", "Absolute http(s) URL, e.g. http://localhost:3000/settings")], "url"),
                 (a, _) => b.WithPageAsync(async p =>
                 {
@@ -182,7 +182,7 @@ internal static class BrowserTools
                     return Result("Typed.");
                 })),
 
-            Tool("browser_tabs", "Work with your own tabs in Codale Browser: list them, open a new one (optionally at a URL), switch which one your browser tools act on, or close one. Links that would open a new window are followed in your current tab automatically, and the click reports where it landed.",
+            Tool("browser_tabs", "Work with your tabs in Codale Browser: list them, open a new one (optionally at a URL), switch which one your browser tools act on, or close one. A project workspace has a single shared tab, so open and switch are unavailable there. Links that would open a new window are followed in your current tab automatically, and the click reports where it landed.",
                 Schema([("action", "string", "list | open | switch | close"), ("tab", "number", "Tab number from list (switch, close; close defaults to the current tab)."), ("url", "string", "For open: the address to load in the new tab.")], "action"),
                 (a, _) => Text(b.TabsAsync(a.RequiredKeyword("action"), a.Int("tab"), a.String("url")))),
 

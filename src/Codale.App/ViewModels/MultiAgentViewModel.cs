@@ -1098,7 +1098,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     /// <summary>
     /// The configured Codale servers available to every specialist.
-    /// Each agent gets its own browser tab, kept when its CLI restarts.
+    /// Specialists share the workspace's one browser tab; the session key only names them to Codale Browser.
     /// </summary>
     private IReadOnlyList<McpServerSpec> ToolServersFor(WorkforceRole role)
     {
@@ -1754,7 +1754,18 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 // A specialist's task stopped (provider or access problem, or the human must answer). The manager's own block
                 // arrives as WorkforceNotice and is shown there, so it is not repeated here.
                 var blockedAgent = Agent(blocked.AgentId);
-                Say(manager, WorkforceFeedKind.Notice, $"{blockedAgent.Role.Name} is blocked on task {blocked.TaskId}", blocked.Reason, NoticeId, NoticeGlyph);
+                if (blocked.Kind == "provider")
+                {
+                    // The agent's CLI or account stopped it: only the human can put that right, so it is a warning.
+                    Say(manager, WorkforceFeedKind.Notice, $"{blockedAgent.Role.Name} is blocked on task {blocked.TaskId}", blocked.Reason, NoticeId, NoticeGlyph);
+                }
+                else
+                {
+                    // A blocker the specialist wrote goes to the manager, who often clears it alone (another brief, another
+                    // specialist) and says so when it does need the human. Shown as the specialist's word to the manager, not as a warning.
+                    Say(manager, WorkforceFeedKind.Report, $"{blockedAgent.Role.Name} is blocked (task {blocked.TaskId})", blocked.Reason, blockedAgent.Role.Id, ReportGlyph, folded: true);
+                    Signal?.Invoke(blocked.AgentId, WorkforceRole.ManagerId);
+                }
                 break;
             case WorkforceClearanceRequested clearance when clearance.NeedsHuman:
                 // Only a change that needs the human's authority is shown to them; the manager handles the rest.

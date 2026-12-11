@@ -37,10 +37,10 @@ public sealed record ViewportPreset(string Name, int Width, int Height, double S
 }
 
 /// <summary>
-/// The agent's handle on Codale Browser, the app's WebView2 window. It asks the window for a tab of
-/// this session's own (marked in the session's colour) and attaches to that tab's DevTools target,
-/// starting the window first when it is not open, so the user always sees what the agent does and
-/// parallel agents never share a page. Logins live in the project's profile. Device and media emulation belong
+/// The agent's handle on Codale Browser, the app's WebView2 window. It asks the window for its
+/// workspace's tab - one per project, shared by every chat and specialist there - or, standalone, a
+/// tab of this session's own, and attaches to that tab's DevTools target, starting the window first
+/// when it is not open, so the user always sees what the agent does. Logins live in the project's profile. Device and media emulation belong
 /// to this connection: they are dropped when it closes and never outlive the agent's session.
 /// Element handles are refs stamped onto the DOM by <see cref="SnapshotScript"/>.
 /// </summary>
@@ -118,8 +118,8 @@ public sealed class BrowserSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Which agent session this server works for. The app sets CODALE_BROWSER_SESSION per chat, so
-    /// a chat keeps one tab even when its CLI restarts this server; without it the process is the session.
+    /// Which agent session this server works for. The app sets CODALE_BROWSER_SESSION per chat. In a
+    /// project every session gets the workspace's one tab; standalone, the key names the session's own tab.
     /// </summary>
     public string SessionKey { get; init; } = Environment.GetEnvironmentVariable("CODALE_BROWSER_SESSION") is { Length: > 0 } key
         ? key : $"process-{Environment.ProcessId}";
@@ -709,6 +709,9 @@ public sealed class BrowserSession : IAsyncDisposable
                 var page = await EnsurePageAsync();
                 return $"Now working in tab {n}: {await page.UrlAsync()}";
             }
+
+            if (_project is not null && (action == "open" || (action == "switch" && number > 1)))
+                throw new McpToolException("This workspace has one Codale Browser tab, shared by its agents. Use browser_navigate to change its page.");
 
             switch (action)
             {
