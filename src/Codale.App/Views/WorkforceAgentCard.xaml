@@ -188,7 +188,8 @@
                     LineHeight="16"
                     LineStackingStrategy="BlockLineHeight"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{x:Bind Text}"
+                    Tag="{x:Bind Text}"
+                    Loaded="OnStepLoaded"
                     TextWrapping="Wrap" />
             </Grid>
         </DataTemplate>
@@ -286,7 +287,7 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0">
                     <StackPanel Spacing="3">
-                        <Grid ColumnSpacing="7">
+                        <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -297,13 +298,21 @@
                                 VerticalAlignment="Center"
                                 Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
                             <!--  The current activity, updated as the agent works.  -->
-                            <TextBlock
-                                x:Name="StatusLine"
-                                Grid.Column="1"
-                                VerticalAlignment="Center"
-                                FontSize="12"
-                                TextWrapping="Wrap"
-                                ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}" />
+                            <Grid Grid.Column="1" ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="StatusPrefix" VerticalAlignment="Center" FontSize="12" Visibility="Collapsed" Text="Running" />
+                                <Border x:Name="StatusHover" Grid.Column="1" Background="Transparent" ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}">
+                                    <TextBlock
+                                        x:Name="StatusLine"
+                                        VerticalAlignment="Center"
+                                        FontSize="12"
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="NoWrap" />
+                                </Border>
+                            </Grid>
                         </Grid>
                     </StackPanel>
                 </Border>

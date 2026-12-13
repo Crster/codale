@@ -1,10 +1,12 @@
 using Codale.Agents.Workforce;
 using Codale.App.ViewModels;
+using Codale.Core.Shell;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Documents;
 
 namespace Codale.App.Views;
 
@@ -107,10 +109,63 @@ public sealed partial class WorkforceAgentCard : UserControl
         }
     }
 
-    /// <summary>Show the current activity on both card sizes; the tooltip retains any clipped text.</summary>
+    /// <summary>Show a one-line activity preview with only the executable for commands.</summary>
     private void UpdateStatusLine()
     {
-        StatusLine.Text = Agent?.StatusText ?? "";
+        var status = Agent?.StatusText ?? "";
+        if (status.StartsWith("Running ", StringComparison.Ordinal) && status.Length > "Running ".Length)
+        {
+            StatusPrefix.Visibility = Visibility.Visible;
+            var command = status["Running ".Length..];
+            var summary = ShellCommandSummary.Shorten(command);
+            var parsed = ReadableShellCommand.Parse(summary);
+            StatusLine.Text = parsed.Lines.SelectMany(line => line.Parts)
+                .FirstOrDefault(part => part.Kind == CommandPartKind.Program).Text ?? summary;
+        }
+        else
+        {
+            StatusPrefix.Visibility = Visibility.Collapsed;
+            StatusLine.Text = status;
+        }
+    }
+
+    private void OnStepLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBlock text || text.Tag is not string activity) return;
+        const string prefix = "Running ";
+        if (!activity.StartsWith(prefix, StringComparison.Ordinal) || activity.Length == prefix.Length)
+        {
+            text.Text = activity;
+            return;
+        }
+
+        var command = activity[prefix.Length..];
+        var colored = new TextBlock();
+        CommandText.SetCommand(colored, command);
+        text.Inlines.Clear();
+        text.Inlines.Add(new Run { Text = prefix });
+        var offset = 0;
+        foreach (var inline in colored.Inlines)
+        {
+            if (inline is not Run { Foreground: not null, Text.Length: > 0 } run) continue;
+            var index = command.IndexOf(run.Text, offset, StringComparison.Ordinal);
+            if (index < 0) continue;
+            AddOriginal(text, command[offset..index]);
+            AddOriginal(text, run.Text, run);
+            offset = index + run.Text.Length;
+        }
+        AddOriginal(text, command[offset..]);
+    }
+
+    private static void AddOriginal(TextBlock text, string value, Run? style = null)
+    {
+        var lines = value.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) text.Inlines.Add(new LineBreak());
+            if (lines[i].Length > 0)
+                text.Inlines.Add(new Run { Text = lines[i], Foreground = style?.Foreground, FontWeight = style?.FontWeight ?? Microsoft.UI.Text.FontWeights.Normal, FontStyle = style?.FontStyle ?? Windows.UI.Text.FontStyle.Normal });
+        }
     }
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Arrange(e.NewSize.Width);
@@ -170,7 +225,13 @@ public sealed partial class WorkforceAgentCard : UserControl
 
     public Visibility Not(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
 
-    private void OnShowActivityChanged(object sender, RoutedEventArgs e) => Agent?.SetShowActivity(ShowActivity.IsChecked == true);
+    private void OnShowActivityChanged(object sender, RoutedEventArgs e)
+    {
+        var shown = ShowActivity.IsChecked == true;
+        ShowActivity.Content = shown ? "Hide activity" : "Show activity";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ShowActivity, ShowActivity.Content?.ToString());
+        Agent?.SetShowActivity(shown);
+    }
 
     private async void OnShowEarlierClick(object sender, RoutedEventArgs e)
     {

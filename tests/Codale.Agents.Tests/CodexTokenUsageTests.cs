@@ -63,6 +63,78 @@ public sealed class CodexTokenUsageTests
     }
 
     [Fact]
+    public async Task Workforce_turn_completion_uses_deduplicated_cumulative_snapshots()
+    {
+        var session = WorkforceSession();
+        session.AdoptThread("main");
+
+        await session.HandleNotificationAsync("turn/started", Json("""{"turnId":"t1"}"""));
+        await Snapshot(session, "t1", 100, 20, 0);
+        await Snapshot(session, "t1", 100, 20, 0); // repeated cumulative sample
+        await Snapshot(session, "t1", 160, 35, 4);
+        await session.HandleNotificationAsync("turn/completed", Json("""{"turnId":"t1","status":"completed"}"""));
+
+        var completed = Assert.Single(Drain(session).OfType<TurnCompleted>());
+        Assert.Equal(156, completed.Usage!.Value.InputTokens); // 160 total input includes 4 cached
+        Assert.Equal(160, completed.Usage.Value.ContextTokens);
+        Assert.Equal(35, completed.Usage.Value.OutputTokens);
+        Assert.Equal(4, completed.Usage.Value.CacheReadInputTokens);
+    }
+
+    [Fact]
+    public async Task Explicit_turn_usage_takes_precedence_over_snapshots()
+    {
+        var session = WorkforceSession();
+        session.AdoptThread("main");
+        await session.HandleNotificationAsync("turn/started", Json("""{"turnId":"t1"}"""));
+        await Snapshot(session, "t1", 100, 20, 0);
+
+        await session.HandleNotificationAsync("turn/completed", Json("""
+            {"turnId":"t1","status":"completed","usage":{"inputTokens":7,"outputTokens":2}}
+            """));
+
+        var usage = Assert.Single(Drain(session).OfType<TurnCompleted>()).Usage!.Value;
+        Assert.Equal(7, usage.InputTokens);
+        Assert.Equal(2, usage.OutputTokens);
+    }
+
+    [Fact]
+    public async Task Workforce_usage_is_reset_between_turns_and_missing_usage_is_zero()
+    {
+        var session = WorkforceSession();
+        session.AdoptThread("main");
+        await session.HandleNotificationAsync("turn/started", Json("""{"turnId":"t1"}"""));
+        await Snapshot(session, "t1", 100, 20, 0);
+        await session.HandleNotificationAsync("turn/completed", Json("""{"turnId":"t1","status":"completed"}"""));
+        await session.HandleNotificationAsync("turn/started", Json("""{"turnId":"t2"}"""));
+        await session.HandleNotificationAsync("turn/completed", Json("""{"turnId":"t2","status":"completed"}"""));
+
+        var turns = Drain(session).OfType<TurnCompleted>().ToArray();
+        Assert.Equal(100, turns[0].Usage!.Value.InputTokens);
+        var secondUsage = Assert.IsType<UsageSnapshot>(turns[1].Usage);
+        Assert.Equal(0, secondUsage.InputTokens);
+        Assert.Equal(0, secondUsage.OutputTokens);
+    }
+
+    private static CodexAgentSession WorkforceSession() => new(new CodexSessionOptions
+    {
+        WorkingDirectory = ".",
+        WorkforceAccess = WorkforceSessionAccess.Specialist,
+    });
+
+    private static Task Snapshot(CodexAgentSession session, string turnId, int input, int output, int cached) =>
+        session.HandleNotificationAsync("thread/tokenUsage/updated", Json(JsonSerializer.Serialize(new
+        {
+            threadId = "main",
+            turnId,
+            tokenUsage = new
+            {
+                total = new { totalTokens = input + output, inputTokens = input, cachedInputTokens = cached, outputTokens = output },
+                last = new { totalTokens = input + output, inputTokens = input, cachedInputTokens = cached, outputTokens = output },
+            },
+        })));
+
+    [Fact]
     public async Task Context_compaction_item_reports_compacting_then_the_boundary()
     {
         var session = new CodexAgentSession(new CodexSessionOptions { WorkingDirectory = "." });

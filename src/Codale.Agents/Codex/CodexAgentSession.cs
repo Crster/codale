@@ -49,6 +49,8 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
 
     private string? _threadId;
     private string? _currentTurnId;
+    private UsageSnapshot? _workforceSessionUsage;
+    private UsageSnapshot? _workforceTurnUsage;
     private bool _turnHadUserInputRequest;
     private volatile string? _predictionSourceTurnId;
     private readonly CancellationTokenSource _predictionLifetime = new();
@@ -1318,6 +1320,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 return;
 
             case "turn/started":
+                _workforceTurnUsage = null;
                 _predictionSourceTurnId = null;
                 _predictionTurn?.Cancel();
                 _currentTurnId = parameters.Prop("turn")?.Str("id") ?? parameters.Str("turnId") ?? _currentTurnId;
@@ -1345,6 +1348,27 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 // .total sums every call of the thread, the running count BYOK shows.
                 if (parameters.Prop("tokenUsage") is { } tokenUsage)
                 {
+                    if (_options.WorkforceAccess != WorkforceSessionAccess.Default &&
+                        tokenUsage.Prop("total") is { } totalUsage && ReadUsage(totalUsage) is { } cumulative)
+                    {
+                        var previous = _workforceSessionUsage;
+                        var increment = previous is { } prior
+                            ? new UsageSnapshot
+                            {
+                                InputTokens = Math.Max(0, cumulative.InputTokens - prior.InputTokens),
+                                CacheReadInputTokens = Math.Max(0, cumulative.CacheReadInputTokens - prior.CacheReadInputTokens),
+                                OutputTokens = Math.Max(0, cumulative.OutputTokens - prior.OutputTokens),
+                            }
+                            : tokenUsage.Prop("last") is { } first ? ReadUsage(first) ?? default : default;
+                        var accumulated = _workforceTurnUsage ?? default;
+                        _workforceTurnUsage = new UsageSnapshot
+                        {
+                            InputTokens = accumulated.InputTokens + increment.InputTokens,
+                            CacheReadInputTokens = accumulated.CacheReadInputTokens + increment.CacheReadInputTokens,
+                            OutputTokens = accumulated.OutputTokens + increment.OutputTokens,
+                        };
+                        _workforceSessionUsage = cumulative;
+                    }
                     if (tokenUsage.Prop("last") is { } last && ReadUsage(last) is { } known)
                     {
                         int? window = tokenUsage.Prop("modelContextWindow") is { ValueKind: JsonValueKind.Number } size
@@ -1773,6 +1797,8 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         };
 
         UsageSnapshot? usage = turn.Prop("usage") is { } rawUsage ? ReadUsage(rawUsage) : null;
+        if (_options.WorkforceAccess != WorkforceSessionAccess.Default)
+            usage ??= _workforceTurnUsage ?? default(UsageSnapshot);
         _currentTurnId = null;
         var errorText = turn.Prop("error") is { } error ? ReadErrorText(error) : null;
         if (_options.WorkforceAccess != WorkforceSessionAccess.Default && turn.Prop("error") is { } failed &&
