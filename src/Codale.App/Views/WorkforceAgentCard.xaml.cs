@@ -50,6 +50,13 @@ public sealed partial class WorkforceAgentCard : UserControl
     /// <summary>The card was clicked: the tab grows it, or shrinks it if it is the grown one.</summary>
     public event EventHandler<WorkforceAgentItem>? Toggled;
 
+    public event EventHandler<WorkforceAgentItem>? MemoryRequested;
+
+    private void OnMemoryClick(object sender, RoutedEventArgs e)
+    {
+        MemoryRequested?.Invoke(this, Agent);
+    }
+
     /// <summary>The human chose to sign an MCP server in again from a blocked task's notice.</summary>
     public event EventHandler<WorkforceSignIn>? SignInRequested;
 
@@ -97,28 +104,10 @@ public sealed partial class WorkforceAgentCard : UserControl
         }
     }
 
-    /// <summary>A status at most this long, with no path or quoted argument in it, is already a short label.</summary>
-    private const int ShortStatusLength = 24;
-
-    /// <summary>
-    /// The status line. A small card shows the status as it comes (trimmed to one line). A grown card that is working
-    /// shows only a short label: "Thinking" or "Starting Codex" stay as they are, a long detail such as
-    /// <c>Running "C:\…\pwsh.exe" …</c> becomes its first word, "Running". The full detail is the step in the
-    /// conversation below, and the tooltip.
-    /// </summary>
+    /// <summary>Show the current activity on both card sizes; the tooltip retains any clipped text.</summary>
     private void UpdateStatusLine()
     {
-        var status = Agent?.StatusText ?? "";
-        StatusLine.Text = IsExpanded && Agent is { State: WorkforceAgentState.Working } ? ShortLabel(status) : status;
-    }
-
-    private static string ShortLabel(string status)
-    {
-        status = status.Trim();
-        if (status.Length <= ShortStatusLength && status.IndexOfAny(['"', '\\', '/']) < 0) return status;
-        var space = status.IndexOf(' ');
-        var word = (space > 0 ? status[..space] : status).TrimEnd('.', '…', ':');
-        return word.Length is > 0 and <= ShortStatusLength ? word : "Working";
+        StatusLine.Text = Agent?.StatusText ?? "";
     }
 
     /// <summary>
@@ -207,6 +196,8 @@ public sealed partial class WorkforceAgentCard : UserControl
     /// <summary>A small card is one big button. A grown one toggles from its header only, so its conversation can be read and selected.</summary>
     private void OnTapped(object sender, TappedRoutedEventArgs e)
     {
+        for (var element = e.OriginalSource as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+            if (ReferenceEquals(element, Memory)) return;
         if (IsExpanded)
         {
             for (var element = e.OriginalSource as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))

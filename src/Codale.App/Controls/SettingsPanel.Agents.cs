@@ -2,6 +2,7 @@ using Codale.Agents.Workforce;
 using Codale.App.Services;
 using Codale.App.ViewModels;
 using Codale.Core.Agents;
+using System.Text.Json;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -12,7 +13,7 @@ namespace Codale.App.Controls;
 
 /// <summary>
 /// Settings, Agents: the Multi Agent team's setup. One card per agent with the CLI and account it runs
-/// on, its model, and the memory it has built up. Effort is not a setting: the manager picks it for each task. Changes are saved at once to the application
+/// on and its model. Effort is not a setting: the manager picks it for each task. Changes are saved at once to the application
 /// database (the team is global, not per project) and open Multi Agent tabs follow them.
 /// </summary>
 public sealed partial class SettingsPanel
@@ -26,7 +27,7 @@ public sealed partial class SettingsPanel
     private CliEndpointViewModel? _agentProfiles;
     private CliEndpointSettings? _agentEndpoints;
 
-    /// <summary>Every agent's setup as shown, the manager first. Saved whole on each change.</summary>
+    /// <summary>The saved settings shown for each role, used to detect edits from another window.</summary>
     private List<WorkforceAgentConfig> _agentConfigs = [];
 
     /// <summary>Set while the pickers are filled, so setting their selection is not taken for a choice.</summary>
@@ -42,22 +43,26 @@ public sealed partial class SettingsPanel
         _agentProfiles ??= new CliEndpointViewModel(_settings);
         _agentEndpoints ??= new CliEndpointSettings(_settings);
         var build = ++_agentsBuild;
+        AgentsPanel.Children.Clear();
+        AgentsSettingsError.IsOpen = false;
 
         IReadOnlyList<WorkforceAgentConfig> saved;
-        try { saved = _workforce.LoadConfig(); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { saved = []; }
+        try { saved = _workforce.LoadOrInitializeConfig(_settings.DefaultChatCli); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or JsonException)
+        {
+            ShowAgentSettingsError("Could not load the team's saved settings. Reopen Agents to try again.");
+            return;
+        }
 
-        var (choices, aliases) = _agentProfiles.BuildChoices();
-        _agentConfigs = [];
-        AgentsPanel.Children.Clear();
+        var (choices, aliases) = _agentProfiles.BuildChoices(includeDefaultAccount: true);
+        _agentConfigs = [.. saved];
         _fillingAgents = true;
         try
         {
             foreach (var role in WorkforceRole.All)
             {
-                var config = WorkforceResolvedConfig.For(role, saved, _settings.DefaultChatCli, choices, aliases);
-                _agentConfigs.Add(new(role.Id, config.CliId, config.Profile, config.Model));
-                AgentsPanel.Children.Add(AgentCard(role, choices, build));
+                var selected = WorkforceProfile.ChoiceFor(AgentConfig(role.Id), choices, aliases);
+                AgentsPanel.Children.Add(AgentCard(role, choices, selected, build));
             }
         }
         finally
@@ -68,16 +73,32 @@ public sealed partial class SettingsPanel
 
     private WorkforceAgentConfig AgentConfig(string id) => _agentConfigs.First(c => c.AgentId == id);
 
-    private void SaveAgent(WorkforceAgentConfig config)
+    private bool SaveAgent(WorkforceAgentConfig config)
     {
-        _agentConfigs[_agentConfigs.FindIndex(c => c.AgentId == config.AgentId)] = config;
-        try { _workforce.SaveConfig(_agentConfigs); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
+        var index = _agentConfigs.FindIndex(c => c.AgentId == config.AgentId);
+        var previous = _agentConfigs[index];
+        if (config == previous) return true;
+        try { _workforce.UpdateAgentConfig(previous, config); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or JsonException)
+        {
+            RefreshAgents();
+            ShowAgentSettingsError("Could not save this change. Check the current selection and try again.");
+            return false;
+        }
+
+        _agentConfigs[index] = config;
+        AgentsSettingsError.IsOpen = false;
+        return true;
     }
 
-    private Border AgentCard(WorkforceRole role, IReadOnlyList<ProviderChoice> choices, int build)
+    private void ShowAgentSettingsError(string message)
     {
-        var config = AgentConfig(role.Id);
+        AgentsSettingsError.Message = message;
+        AgentsSettingsError.IsOpen = true;
+    }
+
+    private Border AgentCard(WorkforceRole role, IReadOnlyList<ProviderChoice> choices, ProviderChoice selected, int build)
+    {
         var rows = new StackPanel();
 
         var title = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
@@ -92,33 +113,39 @@ public sealed partial class SettingsPanel
         rows.Children.Add(header);
 
         // Accounts that still need a sign-in cannot run an agent, so they are not offered (the one in use stays listed).
-        var profiles = choices.Where(choice => !choice.RequiresSignIn ||
-            choice.CliId == config.CliId && string.Equals(choice.Name, config.Profile, StringComparison.OrdinalIgnoreCase)).ToList();
+        var profiles = choices.Where(choice => !choice.RequiresSignIn || choice == selected).ToList();
+        if (!profiles.Contains(selected)) profiles.Add(selected);
         var profileBox = new ComboBox { Width = 280, ItemsSource = profiles, DisplayMemberPath = nameof(ProviderChoice.Label) };
-        profileBox.SelectedItem = profiles.FirstOrDefault(choice => choice.CliId == config.CliId && string.Equals(choice.Name, config.Profile, StringComparison.OrdinalIgnoreCase));
+        profileBox.SelectedItem = selected;
         var modelBox = new ComboBox { Width = 280, DisplayMemberPath = nameof(AgentOption.Name), PlaceholderText = "Loading models…" };
+        var modelLoad = 0;
 
         void FillModels(IReadOnlyList<AgentModelInfo> models)
         {
             var current = AgentConfig(role.Id);
             var options = new List<AgentOption> { CliDefault };
-            options.AddRange(models.Select(info => new AgentOption(info.Id, info.DisplayName is { Length: > 0 } name ? name : info.Id)));
+            options.AddRange(models.Select(info => new AgentOption(info.Id, info.Id)));
             // A saved model the account no longer lists is kept as chosen.
             if (current.Model is { } model && options.All(option => option.Id != model)) options.Add(new(model, model));
             var filling = _fillingAgents;
             _fillingAgents = true;
-            modelBox.ItemsSource = options;
-            modelBox.SelectedItem = options.First(option => option.Id == current.Model);
-            _fillingAgents = filling;
+            try
+            {
+                modelBox.ItemsSource = options;
+                modelBox.SelectedItem = options.First(option => option.Id == current.Model);
+            }
+            finally { _fillingAgents = filling; }
         }
 
         async Task LoadModelsAsync()
         {
+            var load = ++modelLoad;
             var current = AgentConfig(role.Id);
             IReadOnlyList<AgentModelInfo> models = [];
             try
             {
                 var provider = _settings.FindByok(current.Profile);
+                if (!WorkforceProfile.CanUse(current, provider)) return;
                 models = provider is { IsAccount: false }
                     // A custom endpoint: every model it lists, the configured flash and pro first.
                     ? await _agentEndpoints!.AllModelsAsync(current.Profile)
@@ -130,8 +157,7 @@ public sealed partial class SettingsPanel
                 // A CLI that would not start or an account that is signed out: only the default is offered.
             }
 
-            // The page was rebuilt, or the agent moved to another account, while the list loaded.
-            if (build != _agentsBuild || AgentConfig(role.Id) is var now && (now.CliId != current.CliId || now.Profile != current.Profile)) return;
+            if (build != _agentsBuild || load != modelLoad) return;
             FillModels(models);
         }
 
@@ -140,17 +166,16 @@ public sealed partial class SettingsPanel
 
         profileBox.SelectionChanged += (_, _) =>
         {
-            if (_fillingAgents || profileBox.SelectedItem is not ProviderChoice choice) return;
+            if (_fillingAgents || build != _agentsBuild || profileBox.SelectedItem is not ProviderChoice choice) return;
             var current = AgentConfig(role.Id);
             if (current.CliId == choice.CliId && string.Equals(current.Profile, choice.Name, StringComparison.OrdinalIgnoreCase)) return;
-            // Another CLI or account has its own models.
-            SaveAgent(new(role.Id, choice.CliId, choice.Name, null));
+            if (!SaveAgent(current with { CliId = choice.CliId, Profile = choice.Name })) return;
             FillModels([]);
             _ = LoadModelsAsync();
         };
         modelBox.SelectionChanged += (_, _) =>
         {
-            if (_fillingAgents || modelBox.SelectedItem is not AgentOption option) return;
+            if (_fillingAgents || build != _agentsBuild || modelBox.SelectedItem is not AgentOption option) return;
             SaveAgent(AgentConfig(role.Id) with { Model = option.Id });
         };
 
@@ -160,48 +185,6 @@ public sealed partial class SettingsPanel
         rows.Children.Add(AgentRow("Model", role.IsManager
             ? "The manager plans and checks the work: a stronger model helps here."
             : "The model this agent thinks with.", modelBox));
-        rows.Children.Add(new Rectangle { Style = AgentStyle("Divider") });
-
-        var memoryText = new TextBlock { Style = AgentStyle("RowDesc"), Text = role.IsManager
-            ? "The manager keeps the team's knowledge of each workspace (where things live, conventions, commands, your preferences) in that workspace's own memory, and passes it on in its briefs. Listed here: its older notes that apply to every project."
-            : (role.MemoryId != role.Id || role.Id == "junior" ? "The two juniors share one memory. " : "") + "General lessons the agent saved while working (techniques, tool pitfalls); it recalls them on later jobs in any project. What the team learns about a workspace is kept by the manager." };
-        var view = new Button { Content = "View" };
-        var clear = new Button { Content = "Clear" };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        buttons.Children.Add(view);
-        buttons.Children.Add(clear);
-        var memoryTitle = new TextBlock { Style = AgentStyle("RowTitle"), Text = "Memory" };
-        rows.Children.Add(AgentRow(memoryTitle, memoryText, buttons));
-
-        async Task CountAsync()
-        {
-            var count = 0;
-            try { count = await Task.Run(() => _workforce.Count(role.MemoryId)); }
-            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
-            memoryTitle.Text = count == 0 ? "Memory" : $"Memory · {count} {(count == 1 ? "lesson" : "lessons")}";
-            view.IsEnabled = clear.IsEnabled = count > 0;
-        }
-
-        view.Click += async (_, _) => await ShowAgentMemoryAsync(role);
-        clear.Click += async (_, _) =>
-        {
-            var dialog = AppDialog.Apply(new ContentDialog
-            {
-                XamlRoot = XamlRoot,
-                Title = $"Clear the {role.Name}'s memory?",
-                Content = "This agent's global lessons are deleted. What it knows about each project stays with that project. This cannot be undone.",
-                PrimaryButtonText = "Clear",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-            }, DialogTone.Danger, AppDialog.Glyphs.Clear);
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            try { await Task.Run(() => _workforce.Clear(role.MemoryId)); }
-            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
-            WorkforceStore.NotifyChanged();
-            await CountAsync();
-        };
-        _ = CountAsync();
-
         return new Border { Style = AgentStyle("Card"), Child = rows };
     }
 
@@ -223,29 +206,4 @@ public sealed partial class SettingsPanel
         return row;
     }
 
-    private async Task ShowAgentMemoryAsync(WorkforceRole role)
-    {
-        IReadOnlyList<WorkforceMemoryNote> notes = [];
-        try { notes = await Task.Run(() => _workforce.List(role.MemoryId)); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { }
-
-        var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-        var list = new StackPanel { Spacing = 14 };
-        foreach (var note in notes)
-        {
-            var entry = new StackPanel { Spacing = 2 };
-            entry.Children.Add(new TextBlock { Text = note.Title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-            entry.Children.Add(new TextBlock { Text = note.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-            entry.Children.Add(new TextBlock { Text = $"{note.Project} · {note.SavedAt.LocalDateTime:d}", FontSize = 11.5, Foreground = secondary });
-            list.Children.Add(entry);
-        }
-
-        await new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = $"What the {role.Name} has learned",
-            Content = new ScrollViewer { Content = list, MaxHeight = 460, Width = 480, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
-            CloseButtonText = "Close",
-        }.ShowAsync();
-    }
 }

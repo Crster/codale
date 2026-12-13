@@ -125,19 +125,52 @@ public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedul
 
     #region Setup
 
-    public IReadOnlyList<WorkforceAgentConfig> LoadConfig()
+    public IReadOnlyList<WorkforceAgentConfig> LoadConfig() => ParseConfig(_database.GetSetting(ConfigKey));
+
+    private static WorkforceAgentConfig[] ParseConfig(string? json)
     {
-        try
+        if (json is null) return [];
+        var config = JsonSerializer.Deserialize<WorkforceAgentConfig[]>(json);
+        if (config is null || config.Any(c => c is null || c.AgentId is null || c.CliId is null || c.Profile is null))
+            throw new JsonException("The saved Multi Agent settings are invalid.");
+
+        // The Database Manager became DevOps: its saved CLI, account and model carry over.
+        var hasDevOps = config.Any(c => c.AgentId == WorkforceRole.DevOpsId);
+        return [.. config.Select(c => c.AgentId == WorkforceRole.LegacyDatabaseId && !hasDevOps
+            ? c with { AgentId = WorkforceRole.DevOpsId } : c)];
+    }
+
+    /// <summary>Uses the chat CLI to initialize new roles once. Existing roles keep their saved setup.</summary>
+    public IReadOnlyList<WorkforceAgentConfig> LoadOrInitializeConfig(string defaultCli)
+    {
+        var saved = LoadConfig();
+        if (WorkforceRole.All.All(role => saved.Any(c => c.AgentId == role.Id))) return saved;
+
+        _database.UpdateSetting(ConfigKey, json =>
         {
-            var config = _database.GetSetting(ConfigKey) is { Length: > 0 } json ? JsonSerializer.Deserialize<WorkforceAgentConfig[]>(json) ?? [] : [];
-            // The Database Manager became DevOps: its saved CLI, account and model carry over.
-            return [.. config.Select(c => c.AgentId == WorkforceRole.LegacyDatabaseId && !config.Any(o => o.AgentId == WorkforceRole.DevOpsId)
-                ? c with { AgentId = WorkforceRole.DevOpsId } : c)];
-        }
-        catch (JsonException)
+            var current = ParseConfig(json);
+            var cli = defaultCli == "codex" ? "codex" : "claude";
+            saved = [.. current, .. WorkforceRole.All.Where(role => !current.Any(c => c.AgentId == role.Id))
+                .Select(role => new WorkforceAgentConfig(role.Id, cli, "", null))];
+            return JsonSerializer.Serialize(saved);
+        });
+        return saved;
+    }
+
+    /// <summary>Updates one role if its settings still match the ones shown in the editor.</summary>
+    public void UpdateAgentConfig(WorkforceAgentConfig previous, WorkforceAgentConfig config)
+    {
+        _database.UpdateSetting(ConfigKey, json =>
         {
-            return [];
-        }
+            var current = ParseConfig(json);
+            var index = Array.FindIndex(current, c => c.AgentId == config.AgentId);
+            if (index < 0 || current[index] != previous)
+                throw new InvalidOperationException("This agent's settings changed in another window.");
+
+            current[index] = config;
+            return JsonSerializer.Serialize(current);
+        });
+        Changed?.Invoke();
     }
 
     public void SaveConfig(IEnumerable<WorkforceAgentConfig> config)

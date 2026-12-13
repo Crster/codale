@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 
@@ -253,7 +254,7 @@ public sealed partial class WorkforceAgentItem : ObservableObject
 
     public Brush BorderBrush => IsWorking ? Accent : IdleBorder;
 
-    public string CliName => CliId == "codex" ? "Codex" : "Claude";
+    public string CliName => WorkforceProfile.CliName(CliId);
 
     /// <summary>The account or endpoint without the CLI name in front ("Claude: me@x.com" reads "me@x.com").</summary>
     public string AccountLabel => ProfileLabel.IndexOf(": ", StringComparison.Ordinal) is >= 0 and var at ? ProfileLabel[(at + 2)..] : ProfileLabel;
@@ -544,23 +545,22 @@ public sealed record WorkforceFeedItem(WorkforceFeedKind Kind, string Title, str
     }
 }
 
-/// <summary>What an agent runs with once the saved setup is matched against the accounts that exist now.</summary>
-public sealed record WorkforceResolvedConfig(string CliId, string Profile, string ProfileLabel, string? Model)
+internal static class WorkforceProfile
 {
-    /// <summary>
-    /// The saved setup for a role, or the default (the chat's CLI and its first account). The row's own name is
-    /// what resolves the account: a saved "" may be an alias for the first signed-in profile.
-    /// </summary>
-    public static WorkforceResolvedConfig For(WorkforceRole role, IReadOnlyList<WorkforceAgentConfig> saved, string defaultCli,
+    public static string CliName(string cli) => cli switch { "codex" => "Codex", "claude" => "Claude", _ => cli };
+
+    public static ProviderChoice ChoiceFor(WorkforceAgentConfig config,
         IReadOnlyList<ProviderChoice> choices, IReadOnlyDictionary<(string, string), ProviderChoice> aliases)
     {
-        var config = saved.FirstOrDefault(c => c.AgentId == role.Id);
-        var cli = config?.CliId is "claude" or "codex" ? config.CliId : defaultCli is "codex" ? "codex" : "claude";
-        var profile = config?.Profile ?? "";
-        var choice = choices.FirstOrDefault(c => c.CliId == cli && string.Equals(c.Name, profile, StringComparison.OrdinalIgnoreCase))
-            ?? (aliases.TryGetValue((cli, profile.ToLowerInvariant()), out var alias) ? alias : null);
-        return new(cli, choice?.Name ?? "", choice?.Label ?? (cli == "codex" ? "Codex" : "Claude") + ": Default account", config?.Model);
+        var choice = choices.FirstOrDefault(c => c.CliId == config.CliId && string.Equals(c.Name, config.Profile, StringComparison.OrdinalIgnoreCase));
+        if (choice is not null) return choice;
+        if (aliases.TryGetValue((config.CliId, config.Profile.ToLowerInvariant()), out var alias))
+            return alias with { Name = config.Profile };
+        return new(config.Profile, $"{CliName(config.CliId)}: Unavailable profile ({config.Profile})", "", config.CliId);
     }
+
+    public static bool CanUse(WorkforceAgentConfig config, ByokProvider? provider) =>
+        config.CliId is "codex" or "claude" && (config.Profile.Length == 0 || provider?.Supports(config.CliId) == true);
 }
 
 /// <summary>Each role's effort, as the tab and Settings say it.</summary>
@@ -572,13 +572,14 @@ public sealed record WorkforceResolvedConfig(string CliId, string Profile, strin
 public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDisposable
 {
     private readonly AppSettingsStore _settings;
-    private readonly CliEndpointSettings _endpoints;
     private readonly CliEndpointViewModel _profiles;
     private readonly McpServerSettings _mcp;
     private readonly WorkforceStore _store;
     private readonly WorkforceOrchestrator _orchestrator;
+    private readonly ConcurrentDictionary<string, (string Cli, string Home)> _agentRoutes = new();
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly string _projectPath;
+    private readonly string _browserSessionPrefix = $"workforce-{Guid.NewGuid():N}";
     private readonly Func<IReadOnlyList<string>> _extraRoots;
     private readonly Func<IBackgroundTaskOwner, Codale.Core.Tasks.ITerminalSource>? _terminals;
     private static readonly Brush HumanBrush = new SolidColorBrush(Color.FromArgb(255, 0x60, 0xA5, 0xFA));
@@ -594,14 +595,13 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     public const string HumanId = "human";
 
-    public MultiAgentViewModel(string projectPath, IAgentSessionFactory agentSessions, AppSettingsStore settings, CliEndpointSettings endpoints,
+    public MultiAgentViewModel(string projectPath, IAgentSessionFactory agentSessions, AppSettingsStore settings,
         CliEndpointViewModel profiles, McpServerSettings mcp, WorkforceStore store, Func<IReadOnlyList<string>> extraRoots,
         Func<IBackgroundTaskOwner, Codale.Core.Tasks.ITerminalSource>? terminals = null)
     {
         _terminals = terminals;
         _projectPath = projectPath;
         _settings = settings;
-        _endpoints = endpoints;
         _profiles = profiles;
         _mcp = mcp;
         _store = store;
@@ -638,27 +638,25 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         _ = RefreshQuotasAsync();
     }
 
-    /// <summary>Reads the team's setup from the store. Returns the agents whose setup differs from before.</summary>
-    private List<WorkforceAgentItem> LoadSetup()
+    /// <summary>Updates the cards with the team's saved settings.</summary>
+    private void LoadSetup()
     {
         IReadOnlyList<WorkforceAgentConfig> saved;
-        try { saved = _store.LoadConfig(); }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException) { saved = []; }
-
-        var (choices, aliases) = _profiles.BuildChoices();
-        var changed = new List<WorkforceAgentItem>();
-        foreach (var item in Agents)
+        try { saved = _store.LoadOrInitializeConfig(_settings.DefaultChatCli); }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            var before = item.ToConfig();
-            var config = WorkforceResolvedConfig.For(item.Role, saved, _settings.DefaultChatCli, choices, aliases);
-            item.CliId = config.CliId;
-            item.Profile = config.Profile;
-            item.ProfileLabel = config.ProfileLabel;
-            item.Model = config.Model;
-            if (item.ToConfig() != before) changed.Add(item);
+            return;
         }
 
-        return changed;
+        var (choices, aliases) = _profiles.BuildChoices(includeDefaultAccount: true);
+        foreach (var item in Agents)
+        {
+            var config = saved.First(c => c.AgentId == item.Role.Id);
+            item.CliId = config.CliId;
+            item.Profile = config.Profile;
+            item.ProfileLabel = WorkforceProfile.ChoiceFor(config, choices, aliases).Label;
+            item.Model = config.Model;
+        }
     }
 
     /// <summary>Settings (in any window) changed the team's setup or cleared a memory.</summary>
@@ -672,8 +670,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     private void TakeUpSetup()
     {
         _setupChanged = false;
-        // An agent whose CLI, account, model or effort changed starts a fresh session on its next task.
-        foreach (var agent in LoadSetup()) _ = _orchestrator.ReleaseAgentAsync(agent.Role.Id);
+        LoadSetup();
         LinkQuotas();
         _ = RefreshMemoryCountsAsync();
         _ = RefreshQuotasAsync();
@@ -797,7 +794,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         foreach (var agent in Agents.ToList())
         {
             var provider = _settings.FindByok(agent.Profile);
-            if (provider is { IsAccount: false }) continue;
+            if (!WorkforceProfile.CanUse(agent.ToConfig(), provider) || provider is { IsAccount: false }) continue;
             if (!wanted.Add(QuotaKey(agent))) continue;
             var home = CodaleAccount.ProfileHome(agent.CliId, provider?.AccountId);
             RateLimitSnapshot? limits = null;
@@ -1098,20 +1095,18 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     /// <summary>
     /// The configured Codale servers available to every specialist.
-    /// Specialists share the workspace's one browser tab; the session key only names them to Codale Browser.
+    /// Each specialist receives a browser session key scoped to this Multi Agent tab.
     /// </summary>
     private IReadOnlyList<McpServerSpec> ToolServersFor(WorkforceRole role)
     {
         if (role.IsManager) return [];
 
-        var tab = "workforce-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(_projectPath.ToLowerInvariant())))[..12] + "-" + role.Id;
         return [.. _mcp.Servers().Select(server => server.Name == McpServerSettings.BrowserName
             ? server with
             {
                 Env = new Dictionary<string, string>(server.Env ?? new Dictionary<string, string>())
                 {
-                    ["CODALE_BROWSER_SESSION"] = tab,
+                    ["CODALE_BROWSER_SESSION"] = $"{_browserSessionPrefix}-{role.Id}",
                     ["CODALE_BROWSER_LABEL"] = role.Name,
                 },
             }
@@ -1125,13 +1120,27 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     private AgentSessionRequest RequestFor(WorkforceRole role)
     {
-        var item = Agent(role.Id);
-        var codex = item.CliId == "codex";
-        var endpoint = codex ? _endpoints.CodexEnvironment(item.Profile) : _endpoints.ClaudeEnvironment(item.Profile);
+        WorkforceAgentConfig config;
+        try
+        {
+            config = _store.LoadOrInitializeConfig(_settings.DefaultChatCli).First(c => c.AgentId == role.Id);
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            throw new WorkforceSessionBlockedException("Could not load the saved agent settings. Open Settings > Agents and try again.");
+        }
+
+        var provider = _settings.FindByok(config.Profile);
+        if (!WorkforceProfile.CanUse(config, provider))
+            throw new WorkforceSessionBlockedException($"{role.Name}'s saved CLI or account is unavailable. Choose its CLI and account in Settings > Agents.");
+
+        var codex = config.CliId == "codex";
+        var endpoint = codex ? CliEndpointSettings.CodexEnvironment(provider) : CliEndpointSettings.ClaudeEnvironment(provider);
         var environment = endpoint is null ? new Dictionary<string, string>() : new Dictionary<string, string>(endpoint);
-        var provider = _settings.FindByok(item.Profile);
-        environment[codex ? CodaleAccount.CodexVariable : CodaleAccount.ClaudeVariable] = CodaleAccount.ProfileHome(item.CliId, provider?.AccountId);
-        var model = item.Model ?? (provider is { IsAccount: false } ? provider.ModelForTier("pro") : null);
+        var accountHome = CodaleAccount.ProfileHome(config.CliId, provider?.AccountId);
+        environment[codex ? CodaleAccount.CodexVariable : CodaleAccount.ClaudeVariable] = accountHome;
+        _agentRoutes[role.Id] = (config.CliId, accountHome);
+        var model = config.Model ?? (provider is { IsAccount: false } ? provider.ModelForTier("pro") : null);
         var roots = _extraRoots();
         var tools = ToolServersFor(role);
         var directive = _mcp.Directive([.. tools.Where(server => server.Name != McpServerSettings.ComputerName)]);
@@ -1148,7 +1157,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
         return new AgentSessionRequest
         {
-            CliId = item.CliId,
+            CliId = config.CliId,
             WorkingDirectory = _projectPath,
             Model = model,
             Effort = role.Effort,
@@ -1163,8 +1172,8 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             CodexFeatures = codex && !role.IsManager ? _mcp.CodexFeatures() : null,
             Chrome = !codex && !role.IsManager ? _mcp.ClaudeChrome() : null,
             DisallowedTools = !codex && !role.IsManager ? _mcp.ClaudeDisallowedTools() : null,
-            CodexProvider = codex ? _endpoints.CodexProvider(item.Profile) : null,
-            ContextWindow = codex ? _endpoints.ContextWindowFor(item.Profile, model) : null,
+            CodexProvider = codex ? CliEndpointSettings.CodexProvider(provider) : null,
+            ContextWindow = codex ? CliEndpointSettings.ContextWindowFor(provider, model) : null,
         };
     }
 
@@ -1325,6 +1334,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         AddUsage(null, default, 0, 1);
         if (!IsBusy)
         {
+            LoadSetup();
             // A new job: last job's done and failed marks are cleared.
             foreach (var agent in Agents.Where(a => !a.Role.IsManager && a.State != WorkforceAgentState.Idle))
             {
@@ -1481,7 +1491,11 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
 
         if (_setupChanged) TakeUpSetup();
-        else _ = RefreshQuotasAsync();
+        else
+        {
+            LoadSetup();
+            _ = RefreshQuotasAsync();
+        }
         // The CLI conversations now have their ids: save them with what was said.
         SaveSoon();
         RestLater();
@@ -1654,13 +1668,11 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                 agent.State = changed.State;
                 agent.StatusText = changed.Detail;
                 // "Thinking" between every tool call would bury the steps worth reading.
-                if (changed.State == WorkforceAgentState.Working && changed.Detail is { Length: > 0 } and not "Thinking")
+                if (changed.State == WorkforceAgentState.Working && changed.Detail is { Length: > 0 } and not ("Thinking" or "Writing response"))
                     Say(agent, WorkforceFeedKind.Step, DateTime.Now.ToString("HH:mm:ss"), changed.Detail, agent.Role.Id, "");
                 if (changed.Task is { } task)
                 {
-                    // The card wraps the task; 255 characters is what it makes room for.
-                    var line = task.ReplaceLineEndings(" ").Trim();
-                    agent.TaskText = line.Length > 255 ? line[..254] + "…" : line;
+                    agent.TaskText = task.Trim();
                 }
                 ActivityChanged?.Invoke(this, EventArgs.Empty);
                 break;
@@ -1743,8 +1755,8 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             case WorkforceBlockedTask { McpServer: { } server } signInBlock:
                 // An MCP server's sign-in expired. Only the human can sign it in again, so they get the way to do it right here.
                 var signInAgent = Agent(signInBlock.AgentId);
-                var route = McpSignIn.For(server, signInAgent.CliId,
-                    CodaleAccount.ProfileHome(signInAgent.CliId, _settings.FindByok(signInAgent.Profile)?.AccountId));
+                if (!_agentRoutes.TryGetValue(signInBlock.AgentId, out var signInRoute)) break;
+                var route = McpSignIn.For(server, signInRoute.Cli, signInRoute.Home);
                 Say(manager, WorkforceFeedKind.Notice, $"{signInAgent.Role.Name} needs you to sign in to {route.Display} (task {signInBlock.TaskId})",
                     $"{signInBlock.Reason}\n\n{route.Steps}", NoticeId, NoticeGlyph, signIn: new(route, signInBlock.AgentId, signInBlock.TaskId));
                 Signal?.Invoke(signInBlock.AgentId, HumanId);
@@ -1949,6 +1961,16 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     }
 
     #endregion
+
+    public Task<IReadOnlyList<WorkforceMemoryNote>> LoadAgentMemoryAsync(WorkforceRole role) => Task.Run<IReadOnlyList<WorkforceMemoryNote>>(
+        () => [.. _store.List(role.MemoryId), .. _store.List(role.MemoryId, _projectPath)]);
+
+    public async Task ClearAgentMemoryAsync(WorkforceRole role)
+    {
+        await Task.Run(() => { _store.Clear(role.MemoryId); _store.Clear(role.MemoryId, _projectPath); });
+        WorkforceStore.NotifyChanged();
+        await RefreshMemoryCountsAsync();
+    }
 
     private async Task RefreshMemoryCountsAsync()
     {

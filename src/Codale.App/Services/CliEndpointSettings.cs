@@ -79,9 +79,11 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
     /// cannot serve Claude without the removed local bridge, so that throws.
     /// </summary>
     /// <exception cref="InvalidOperationException">The provider is OpenAI-only.</exception>
-    public IReadOnlyDictionary<string, string>? ClaudeEnvironment(string providerName)
+    public IReadOnlyDictionary<string, string>? ClaudeEnvironment(string providerName) =>
+        ClaudeEnvironment(settings.FindByok(providerName));
+
+    internal static IReadOnlyDictionary<string, string>? ClaudeEnvironment(ByokProvider? active)
     {
-        var active = settings.FindByok(providerName);
         if (active is null || active.IsAccount)
         {
             return null;
@@ -125,9 +127,11 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
     /// What Codex's spawn environment gains, or null when the provider is Default or has
     /// no OpenAI-compatible base URL.
     /// </summary>
-    public IReadOnlyDictionary<string, string>? CodexEnvironment(string providerName)
+    public IReadOnlyDictionary<string, string>? CodexEnvironment(string providerName) =>
+        CodexEnvironment(settings.FindByok(providerName));
+
+    internal static IReadOnlyDictionary<string, string>? CodexEnvironment(ByokProvider? active)
     {
-        var active = settings.FindByok(providerName);
         if (active is null || active.IsAccount) return null;
         if (Clean(active.BaseUrl) is not { Length: > 0 } baseUrl)
             throw new InvalidOperationException($"Profile {active.Name} needs an OpenAI compatible base URL in Codex CLI settings.");
@@ -150,9 +154,11 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
     /// Custom model provider settings for Codex CLI, or null when the provider has no
     /// OpenAI-compatible base URL.
     /// </summary>
-    public Codale.Agents.Codex.CodexCustomProvider? CodexProvider(string providerName)
+    public Codale.Agents.Codex.CodexCustomProvider? CodexProvider(string providerName) =>
+        CodexProvider(settings.FindByok(providerName));
+
+    internal static Codale.Agents.Codex.CodexCustomProvider? CodexProvider(ByokProvider? active)
     {
-        var active = settings.FindByok(providerName);
         return active is null || Clean(active.BaseUrl) is not { Length: > 0 } baseUrl
             ? null
             : new Codale.Agents.Codex.CodexCustomProvider(
@@ -163,9 +169,11 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
     }
 
     /// <summary>A custom endpoint's context size. Signed-in accounts use the CLI's model settings.</summary>
-    public int? ContextWindowFor(string providerName, string? model)
+    public int? ContextWindowFor(string providerName, string? model) =>
+        ContextWindowFor(settings.FindByok(providerName), model);
+
+    internal static int? ContextWindowFor(ByokProvider? active, string? model)
     {
-        var active = settings.FindByok(providerName);
         return active is null || active.IsAccount
             ? null
             : Clean(model) is { Length: > 0 } id &&

@@ -38,8 +38,7 @@ public sealed record ViewportPreset(string Name, int Width, int Height, double S
 
 /// <summary>
 /// The agent's handle on Codale Browser, the app's WebView2 window. It asks the window for its
-/// workspace's tab - one per project, shared by every chat and specialist there - or, standalone, a
-/// tab of this session's own, and attaches to that tab's DevTools target, starting the window first
+/// tab of this session's own and attaches to that tab's DevTools target, starting the window first
 /// when it is not open, so the user always sees what the agent does. Logins live in the project's profile. Device and media emulation belong
 /// to this connection: they are dropped when it closes and never outlive the agent's session.
 /// Element handles are refs stamped onto the DOM by <see cref="SnapshotScript"/>.
@@ -118,8 +117,7 @@ public sealed class BrowserSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Which agent session this server works for. The app sets CODALE_BROWSER_SESSION per chat. In a
-    /// project every session gets the workspace's one tab; standalone, the key names the session's own tab.
+    /// The app sets CODALE_BROWSER_SESSION per chat or specialist so the server can find its own tabs.
     /// </summary>
     public string SessionKey { get; init; } = Environment.GetEnvironmentVariable("CODALE_BROWSER_SESSION") is { Length: > 0 } key
         ? key : $"process-{Environment.ProcessId}";
@@ -175,6 +173,9 @@ public sealed class BrowserSession : IAsyncDisposable
             {
                 if (_project is not null && (!answer.Value.TryGetProperty("project", out var project) || project.GetString() != _project))
                     throw new McpToolException("Close and reopen Codale Browser to enable project sign-ins.");
+
+                if (!answer.Value.TryGetProperty("session", out var session) || session.GetString() != TabKey)
+                    throw new McpToolException("Close and reopen Codale Browser so it can open a tab for your session.");
 
                 if (answer.Value.TryGetProperty("color", out var color) && color.GetString() is { Length: 7 } hex && hex[0] == '#') _cursorColor = hex;
 
@@ -242,10 +243,12 @@ public sealed class BrowserSession : IAsyncDisposable
             started = true;
         }
 
-        // A project session must attach to its own tab. Standalone clients also support a plain Chromium.
+        // Only a client explicitly using an alternate port can attach to a plain Chromium target.
         var targetId = await RequestTabAsync(started || _project is not null ? StartupTimeout : TimeSpan.FromSeconds(3));
         if (targetId is null && _project is not null)
             throw new McpToolException("Codale Browser did not open a tab for this project. Open it from Codale and try again.");
+        if (targetId is null && DebuggingPort == AttachPort)
+            throw new McpToolException("Codale Browser did not open a tab for this session. Open it and try again.");
 
         var deadline = DateTime.UtcNow + (started ? StartupTimeout : TimeSpan.FromSeconds(5));
         Uri? address;
@@ -709,9 +712,6 @@ public sealed class BrowserSession : IAsyncDisposable
                 var page = await EnsurePageAsync();
                 return $"Now working in tab {n}: {await page.UrlAsync()}";
             }
-
-            if (_project is not null && (action == "open" || (action == "switch" && number > 1)))
-                throw new McpToolException("This workspace has one Codale Browser tab, shared by its agents. Use browser_navigate to change its page.");
 
             switch (action)
             {

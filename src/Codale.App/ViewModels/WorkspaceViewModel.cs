@@ -267,7 +267,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     public MultiAgentViewModel? MultiAgent { get; private set; }
 
     /// <summary>The team for the Multi Agent tab: its memory and settings live in the global application database.</summary>
-    public MultiAgentViewModel OpenMultiAgent() => MultiAgent ??= new MultiAgentViewModel(ProjectPath, _agentSessions, Smart.Settings, _endpoints,
+    public MultiAgentViewModel OpenMultiAgent() => MultiAgent ??= new MultiAgentViewModel(ProjectPath, _agentSessions, Smart.Settings,
         CliEndpoint, _mcp, new WorkforceStore(_database), () => ExtraFolders.Folders, owner => new TerminalSource(this, owner));
 
     /// <summary>The Multi Agent tab closed: its job stops and every agent's CLI ends.</summary>

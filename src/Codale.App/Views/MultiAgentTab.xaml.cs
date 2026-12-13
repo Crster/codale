@@ -44,6 +44,9 @@ public sealed partial class MultiAgentTab : UserControl
     private readonly CanvasStrokeStyle _current = new() { CustomDashStyle = [1.5f, 7f], DashCap = CanvasCapStyle.Round, LineJoin = CanvasLineJoin.Round };
     private DispatcherQueueTimer? _timer;
     private bool _closed;
+    private WorkforceAgentItem? _memoryAgent;
+    private int _memoryRequest;
+    private bool _confirmMemoryClear;
 
     /// <summary>A message on its way along a wire; <paramref name="Reverse"/> runs it back towards the manager or the human.</summary>
     private sealed record Spark(string Wire, bool Reverse, double StartedAt, Color Color);
@@ -61,6 +64,7 @@ public sealed partial class MultiAgentTab : UserControl
         SuggestList.ItemsSource = _suggestions;
         foreach (var card in Cards)
         {
+            card.MemoryRequested += (_, agent) => _ = ShowAgentMemoryAsync(agent);
             card.NaturalHeightChanged += (_, _) => FitRows();
             card.SignInRequested += (_, signIn) => _ = SignInAsync(signIn);
             card.RetryRequested += (_, signIn) => ViewModel.RetryAfterSignIn(signIn);
@@ -72,6 +76,93 @@ public sealed partial class MultiAgentTab : UserControl
             FitComposer();
         };
         ActualThemeChanged += (_, _) => { if (!_closed) Wires.Invalidate(); };
+    }
+
+    private async Task ShowAgentMemoryAsync(WorkforceAgentItem agent)
+    {
+        if (_closed || !IsLoaded || _memoryAgent is not null) return;
+
+        _memoryAgent = agent;
+        MemoryTitle.Text = $"What the {agent.Role.Name} has learned";
+        MemoryShared.Visibility = agent.Role.MemoryId != agent.Role.Id || agent.Role.Id == "junior"
+            ? Visibility.Visible : Visibility.Collapsed;
+        MemoryOverlay.Visibility = Visibility.Visible;
+        MemoryCloseButton.Focus(FocusState.Programmatic);
+        await LoadAgentMemoryAsync(agent);
+    }
+
+    public static string MemoryDate(DateTimeOffset savedAt) => savedAt.LocalDateTime.ToString("d");
+
+    private async Task LoadAgentMemoryAsync(WorkforceAgentItem agent)
+    {
+        var request = ++_memoryRequest;
+        MemoryStatus.Text = "Loading saved lessons…";
+        MemoryClearButton.IsEnabled = false;
+        try
+        {
+            var notes = await ViewModel.LoadAgentMemoryAsync(agent.Role);
+            if (request != _memoryRequest) return;
+            MemoryNotes.ItemsSource = notes;
+            MemoryStatus.Text = notes.Count == 0 ? "No saved lessons." : "";
+            MemoryClearButton.IsEnabled = notes.Count > 0;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            if (request == _memoryRequest) MemoryStatus.Text = $"Could not load memory. {e.Message}";
+        }
+    }
+
+    private async void OnMemoryClearClick(object sender, RoutedEventArgs e)
+    {
+        if (_memoryAgent is not { } agent || !MemoryClearButton.IsEnabled) return;
+        if (!_confirmMemoryClear)
+        {
+            _confirmMemoryClear = true;
+            MemoryStatus.Text = "This permanently deletes this agent's global lessons and lessons for this workspace.";
+            MemoryClearButton.Content = "Confirm clear";
+            MemoryCloseButton.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        var request = ++_memoryRequest;
+        _confirmMemoryClear = false;
+        MemoryClearButton.Content = "Clear memory";
+        MemoryClearButton.IsEnabled = false;
+        MemoryStatus.Text = "Clearing saved lessons…";
+        try
+        {
+            await ViewModel.ClearAgentMemoryAsync(agent.Role);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (request != _memoryRequest) return;
+            MemoryClearButton.IsEnabled = true;
+            MemoryStatus.Text = $"Could not clear memory. {ex.Message}";
+            return;
+        }
+
+        if (request == _memoryRequest) await LoadAgentMemoryAsync(agent);
+    }
+
+    private void OnMemoryCloseClick(object sender, RoutedEventArgs e) => CloseAgentMemory(restoreFocus: true);
+
+    private void OnMemoryKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Escape) return;
+        e.Handled = true;
+        CloseAgentMemory(restoreFocus: true);
+    }
+
+    private void CloseAgentMemory(bool restoreFocus = false)
+    {
+        if (_memoryAgent is null) return;
+        _memoryRequest++;
+        _memoryAgent = null;
+        _confirmMemoryClear = false;
+        MemoryClearButton.Content = "Clear memory";
+        MemoryNotes.ItemsSource = null;
+        MemoryOverlay.Visibility = Visibility.Collapsed;
+        if (restoreFocus) FocusInput();
     }
 
     /// <summary>The gear was clicked: the window opens Settings on Agents, where each agent's CLI, account, model and effort are set.</summary>
@@ -150,13 +241,18 @@ public sealed partial class MultiAgentTab : UserControl
         if (sender is Flyout { Target.DataContext: WorkforceQuota quota }) quota.RefreshCountdowns();
     }
 
-    public void FocusInput() => Input.Focus(FocusState.Programmatic);
+    public void FocusInput()
+    {
+        if (_memoryAgent is null) Input.Focus(FocusState.Programmatic);
+        else MemoryCloseButton.Focus(FocusState.Programmatic);
+    }
 
     /// <summary>The tab closed for good: the canvas gives its device resources back.</summary>
     public void Close()
     {
         if (_closed) return;
         _closed = true;
+        CloseAgentMemory();
         _timer?.Stop();
         _growTimer?.Stop();
         ViewModel.Signal -= OnSignal;
@@ -171,6 +267,7 @@ public sealed partial class MultiAgentTab : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        CloseAgentMemory();
         _timer?.Stop();
         _growTimer?.Stop();
     }

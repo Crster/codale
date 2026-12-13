@@ -65,6 +65,53 @@ public sealed class WorkforceStoreTests
     });
 
     [Fact]
+    public void Agent_settings_preserve_saved_choices_and_initialize_missing_roles_once() => InTemp(root =>
+    {
+        var manager = new WorkforceAgentConfig("manager", "codex", "work", "gpt-5");
+        using (var database = new ApplicationDatabase(root))
+        {
+            var store = Store(database, root);
+            store.SaveConfig([manager]);
+            Assert.Equal(WorkforceRole.All.Count, store.LoadOrInitializeConfig("claude").Count);
+        }
+
+        using var reopened = new ApplicationDatabase(root);
+        var saved = Store(reopened, root).LoadOrInitializeConfig("codex");
+        Assert.Equal(manager, Assert.Single(saved, c => c.AgentId == manager.AgentId));
+        Assert.All(saved.Where(c => c.AgentId != manager.AgentId), c => Assert.Equal("claude", c.CliId));
+    });
+
+    [Fact]
+    public void Saving_one_agent_preserves_other_edits_and_rejects_a_stale_edit_of_the_same_agent() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        var first = Store(database, root);
+        var second = Store(database, root);
+        var saved = first.LoadOrInitializeConfig("codex");
+        var manager = Assert.Single(saved, c => c.AgentId == "manager");
+        var junior = Assert.Single(saved, c => c.AgentId == "junior");
+        var newManager = manager with { Model = "chosen-model" };
+        var newJunior = junior with { CliId = "claude", Profile = "work" };
+
+        first.UpdateAgentConfig(manager, newManager);
+        second.UpdateAgentConfig(junior, newJunior);
+        Assert.Throws<InvalidOperationException>(() => second.UpdateAgentConfig(manager, manager with { Profile = "old-window" }));
+        Assert.Contains(newManager, first.LoadConfig());
+        Assert.Contains(newJunior, first.LoadConfig());
+    });
+
+    [Fact]
+    public void Invalid_saved_settings_are_preserved_for_recovery() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        database.SetSetting("workforce.agents", "{");
+        var store = Store(database, root);
+
+        Assert.Throws<System.Text.Json.JsonException>(() => store.LoadOrInitializeConfig("codex"));
+        Assert.Equal("{", database.GetSetting("workforce.agents"));
+    });
+
+    [Fact]
     public void Recall_prefers_related_notes_over_recent_ones() => InTemp(root =>
     {
         using var database = new ApplicationDatabase(root);

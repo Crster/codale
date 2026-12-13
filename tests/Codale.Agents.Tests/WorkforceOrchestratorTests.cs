@@ -99,6 +99,56 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task A_live_agent_uses_the_current_model_and_starts_fresh_when_its_route_changes()
+    {
+        var factory = new ScriptedFactory((_, _) => "Done.");
+        var request = Request(WorkforceRole.Manager) with { Model = "first" };
+        await using var agent = new WorkforceAgent(WorkforceRole.Manager, factory, _ => request, WorkforceRole.Manager.Instructions);
+
+        Assert.False((await agent.RunAsync("First", CancellationToken.None)).Failed);
+        var first = Assert.Single(factory.Sessions);
+
+        request = request with { Model = "second" };
+        Assert.False((await agent.RunAsync("New model", CancellationToken.None)).Failed);
+        var second = factory.Sessions.Last();
+        Assert.True(first.Disposed);
+        Assert.Equal("second", second.Request.Model);
+        Assert.Equal(first.SessionId, second.Request.ResumeSessionId);
+
+        request = request with { Environment = new Dictionary<string, string> { [CodaleAccount.ClaudeVariable] = @"C:\new-account" } };
+        Assert.False((await agent.RunAsync("New account", CancellationToken.None)).Failed);
+        var third = factory.Sessions.Last();
+        Assert.True(second.Disposed);
+        Assert.Equal(request.Environment, third.Request.Environment);
+        Assert.Null(third.Request.ResumeSessionId);
+
+        request = request with { CliId = "codex" };
+        Assert.False((await agent.RunAsync("New CLI", CancellationToken.None)).Failed);
+        Assert.True(third.Disposed);
+        Assert.Equal("codex", factory.Sessions.Last().Request.CliId);
+        Assert.Null(factory.Sessions.Last().Request.ResumeSessionId);
+    }
+
+    [Fact]
+    public async Task An_unavailable_saved_account_blocks_an_agent_with_a_live_session()
+    {
+        var factory = new ScriptedFactory((_, _) => "Done.");
+        var available = true;
+        await using var agent = new WorkforceAgent(WorkforceRole.Manager, factory,
+            role => available ? Request(role) : throw new WorkforceSessionBlockedException("Saved profile unavailable."), WorkforceRole.Manager.Instructions);
+
+        Assert.False((await agent.RunAsync("First", CancellationToken.None)).Failed);
+        available = false;
+        var blocked = await agent.RunAsync("Second", CancellationToken.None);
+
+        Assert.True(blocked.Failed);
+        Assert.Equal("Saved profile unavailable.", blocked.Error);
+        var session = Assert.Single(factory.Sessions);
+        Assert.True(session.Disposed);
+        Assert.Equal("First", Assert.Single(session.Prompts));
+    }
+
+    [Fact]
     public async Task Dispatch_during_idle_reset_waits_for_reset_and_starts_a_fresh_specialist_session()
     {
         var resetGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

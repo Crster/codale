@@ -93,6 +93,13 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
             var sent = false;
             try
             {
+                var request = requestFor(Role);
+                // Hash the route because the environment can contain an endpoint's API key.
+                var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                    request.CliId + "|" + string.Join(';', (request.Environment ?? new Dictionary<string, string>()).OrderBy(p => p.Key).Select(p => p.Key + "=" + p.Value)))));
+                if (_session is not null && (key != _sessionKey || request.Model != _sessionModel))
+                    await ReleaseAsync();
+
                 if (_session is { } live && _sessionEffort != effort)
                 {
                     // Switched live when the CLI can; otherwise the session restarts and resumes the same conversation.
@@ -102,11 +109,6 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
                 if (_session is null)
                 {
-                    var request = requestFor(Role);
-                    // A different CLI or account cannot continue the earlier conversation.
-                    // Hashed, since the environment can hold an endpoint's API key and this key is saved with the session.
-                    var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
-                        request.CliId + "|" + string.Join(';', (request.Environment ?? new Dictionary<string, string>()).OrderBy(p => p.Key).Select(p => p.Key + "=" + p.Value)))));
                     if (key != _sessionKey) _resumeId = null;
                     _sessionKey = key;
                     resumed = _resumeId is not null;
@@ -216,6 +218,14 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         var calls = new Dictionary<string, UsageSnapshot>();
         string? error = null;
         var usageReported = false;
+        var liveActivity = "";
+
+        void ShowActivity(string detail)
+        {
+            if (liveActivity == detail) return;
+            liveActivity = detail;
+            Activity?.Invoke(detail);
+        }
 
         // The MCP tools called so far, so a failed call can name the server whose sign-in it needed.
         var mcpCalls = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -249,17 +259,23 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
             if (item is SessionEnded) ReportUsage(null);
             switch (item)
             {
+                case AssistantThinkingDelta { ParentToolUseId: null }:
+                    ShowActivity("Thinking");
+                    break;
+                case AssistantTextDelta { ParentToolUseId: null }:
+                    ShowActivity("Writing response");
+                    break;
                 case AssistantMessageCompleted { ParentToolUseId: null, Text.Length: > 0 } message:
                     messages.Add(message.Text);
                     Message?.Invoke(message.Text);
-                    Activity?.Invoke("Thinking");
+                    ShowActivity("Thinking");
                     break;
                 case ToolCallStarted tool when !Role.IsManager && IsMcpSignInTool(tool.ToolName):
                     var signIn = McpServerOf(tool.ToolName)!;
                     return StopForBlock(McpSignInReason(signIn), signIn);
                 case ToolCallStarted { ParentToolUseId: null } tool when !Role.IsManager:
                     if (McpServerOf(tool.ToolName) is { } called) mcpCalls[tool.ToolUseId] = called;
-                    Activity?.Invoke(Describe(tool.ToolName, tool.Input));
+                    ShowActivity(Describe(tool.ToolName, tool.Input));
                     break;
                 case ApprovalRequested approval:
                     if (Role.IsManager || approval.ToolName is "AskUserQuestion" or "ExitPlanMode" or "EnterPlanMode" or "Agent" or "Task")
@@ -358,27 +374,21 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
             return null;
         }
 
-        static string Short(string text)
-        {
-            text = text.ReplaceLineEndings(" ").Trim();
-            return text.Length > 70 ? text[..70] + "…" : text;
-        }
-
-        static string FileName(string path) => Path.GetFileName(path.TrimEnd('/', '\\')) is { Length: > 0 } name ? name : path;
+        static string Full(string text) => text.Trim();
 
         if (tool.StartsWith("mcp__", StringComparison.Ordinal))
             return "Using " + tool.Split("__", StringSplitOptions.RemoveEmptyEntries).Last().Replace('_', ' ');
         return tool switch
         {
-            "Read" or "NotebookRead" => "Reading " + FileName(Field("file_path", "path") ?? "a file"),
-            "Edit" or "MultiEdit" or "NotebookEdit" => "Editing " + FileName(Field("file_path", "path") ?? "a file"),
-            "Write" => "Writing " + FileName(Field("file_path", "path") ?? "a file"),
-            "Glob" or "Grep" or "LS" => "Searching " + Short(Field("pattern", "path", "query") ?? "the project"),
-            "WebSearch" => "Searching the web: " + Short(Field("query") ?? ""),
-            "WebFetch" => "Reading " + Short(Field("url") ?? "a web page"),
-            "Bash" or "PowerShell" => "Running " + Short(Field("command") ?? "a command"),
-            _ => Field("command") is { } command ? "Running " + Short(command)
-                : Field("file_path", "path") is { } path ? tool + " " + FileName(path) : tool,
+            "Read" or "NotebookRead" => "Reading " + Full(Field("file_path", "path") ?? "a file"),
+            "Edit" or "MultiEdit" or "NotebookEdit" => "Editing " + Full(Field("file_path", "path") ?? "a file"),
+            "Write" => "Writing " + Full(Field("file_path", "path") ?? "a file"),
+            "Glob" or "Grep" or "LS" => "Searching " + Full(Field("pattern", "path", "query") ?? "the project"),
+            "WebSearch" => "Searching the web: " + Full(Field("query") ?? ""),
+            "WebFetch" => "Reading " + Full(Field("url") ?? "a web page"),
+            "Bash" or "PowerShell" => "Running " + Full(Field("command") ?? "a command"),
+            _ => Field("command") is { } command ? "Running " + Full(command)
+                : Field("file_path", "path") is { } path ? tool + " " + Full(path) : tool,
         };
     }
 

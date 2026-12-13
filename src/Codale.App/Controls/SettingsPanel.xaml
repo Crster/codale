@@ -350,7 +350,8 @@
                     <!-- 3. EDITOR & SYNTAX                        -->
                     <!-- ========================================== -->
                     <StackPanel x:Name="SectionAgents" Spacing="16" Visibility="Collapsed">
-                        <TextBlock Style="{StaticResource Hint}" Text="The Multi Agent team is one workforce shared by every project. Each agent can run on its own CLI, account, model and effort; a change applies from the agent's next task." TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource Hint}" Text="These settings apply across projects. Each agent uses its saved CLI, account, and model on its next task." TextWrapping="Wrap" />
+                        <InfoBar x:Name="AgentsSettingsError" Severity="Error" />
                         <StackPanel x:Name="AgentsPanel" Spacing="16" />
                     </StackPanel>
 

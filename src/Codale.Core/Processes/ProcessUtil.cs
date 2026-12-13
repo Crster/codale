@@ -1,5 +1,7 @@
 using System.Diagnostics;
 
+using Codale.Core.Tasks;
+
 namespace Codale.Core.Processes;
 
 /// <summary>Process helpers shared by every project that spawns children.</summary>
@@ -13,6 +15,14 @@ public static class ProcessUtil
     /// </summary>
     public static Task<Process?> StartAsync(ProcessStartInfo startInfo) =>
         Task.Run(() => Process.Start(startInfo));
+
+    /// <summary>Starts the child and assigns its Windows job on the same worker, before the protocol handshake.</summary>
+    internal static Task<(Process? Process, ProcessJob? Job)> StartInJobAsync(ProcessStartInfo startInfo) =>
+        Task.Run(() =>
+        {
+            var process = Process.Start(startInfo);
+            return (process, process is null ? null : ProcessJob.TryCreate(process));
+        });
 
     /// <summary>
     /// Kills <paramref name="process"/> and its descendants. Never throws: the process

@@ -36,4 +36,6 @@ internal static class BrowserPaths
     public static string UserDataFolder => Environment.GetEnvironmentVariable("CODALE_WEBVIEW_PROFILE") is { Length: > 0 } profile
         ? profile
         : Path.Combine(DataRoot, "webview-browser-profile");
+
+    public static string PrivateUserDataFolder => Path.Combine(DataRoot, "webview-browser-private");
 }

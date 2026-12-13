@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Codale.Agents.Claude;
 using Codale.Core.Agents;
 using Codale.Core.Processes;
+using Codale.Core.Tasks;
 
 namespace Codale.Agents.Codex;
 
@@ -35,6 +36,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
     private readonly Dictionary<(string ThreadId, string ItemId), JsonElement> _fileChangeItems = [];
 
     private Process? _process;
+    private ProcessJob? _processJob;
     private Task? _readLoop;
     private Task? _errorLoop;
     private int _requestCounter;
@@ -109,8 +111,11 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             }
         }
 
-        _process = await ProcessUtil.StartAsync(startInfo).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
+        if (_options.WorkforceAccess == WorkforceSessionAccess.Default)
+            _process = await ProcessUtil.StartAsync(startInfo).ConfigureAwait(false);
+        else
+            (_process, _processJob) = await ProcessUtil.StartInJobAsync(startInfo).ConfigureAwait(false);
+        if (_process is null) throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
 
         _readLoop = Task.Run(() => ReadLoopAsync(_process), CancellationToken.None);
         _errorLoop = Task.Run(() => ReadStderrAsync(_process), CancellationToken.None);
@@ -175,7 +180,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
             var method = _options.ResumeSessionId is { Length: > 0 } resume ? "thread/resume" : "thread/start";
             if (_options.ResumeSessionId is { Length: > 0 } id)
             {
-                if (!workforce && _liveModel is null && _liveEffort is null && _options.CustomProvider is null)
+                if (_liveModel is null && (workforce || _liveEffort is null) && _options.CustomProvider is null)
                 {
                     // A cold resume with no model overrides restores the old model and
                     // effort. Resolve the CLI's current default in an ephemeral thread.
@@ -1993,11 +1998,13 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
     {
         _predictionSourceTurnId = null;
         await _predictionLifetime.CancelAsync().ConfigureAwait(false);
+        var job = _processJob;
+        _processJob = null;
+        job?.Dispose();
         await _predictionRequest.ConfigureAwait(false);
         if (_process is { } process)
         {
-            // Kill the tree: the agent spawns its own shells and MCP servers.
-            ProcessUtil.TryKillTree(process);
+            if (job is null) ProcessUtil.TryKillTree(process);
 
             await Task.WhenAll(_readLoop ?? Task.CompletedTask, _errorLoop ?? Task.CompletedTask)
                 .WaitAsync(TimeSpan.FromSeconds(5))

@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, Color> _agentColors = [];
     private readonly ControlPipe _pipe;
     private Task<CoreWebView2Environment>? _environment;
+    private Task<CoreWebView2Environment>? _privateEnvironment;
     private BrowserTab? _active;
     private bool _addressEdited;
     private bool _settingAddress;
@@ -135,8 +136,11 @@ public sealed partial class MainWindow : Window
         string? url = null, bool focusAddress = false, bool isPrivate = false, string? privateProfileName = null,
         Action<CoreWebView2>? attachPopup = null)
     {
-        var tab = new BrowserTab(project, agentKey, agentLabel, agentKey is null ? null : ColorFor(agentKey),
-            privateProfileName ?? (isPrivate ? $"private-{Guid.NewGuid():N}" : null));
+        privateProfileName ??= isPrivate ? $"private-{Guid.NewGuid():N}" : null;
+        if (privateProfileName is not null && (project is not null || agentKey is not null))
+            throw new InvalidOperationException("Private tabs cannot belong to a project or agent session.");
+
+        var tab = new BrowserTab(project, agentKey, agentLabel, agentKey is null ? null : ColorFor(agentKey), privateProfileName);
         _tabs.Add(tab);
         Tabs.TabItems.Add(tab.Item);
         Stage.Children.Add(tab.View);
@@ -145,7 +149,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            var environment = await EnvironmentAsync();
+            var environment = await EnvironmentAsync(tab.IsPrivate);
             if (tab.IsClosed) throw new OperationCanceledException("The tab was closed.");
 
             CoreWebView2ControllerOptions? options = null;
@@ -170,7 +174,7 @@ public sealed partial class MainWindow : Window
                 core.WindowCloseRequested += (_, _) => DispatcherQueue.TryEnqueue(() => CloseTab(tab));
                 attachPopup(core);
             }
-            if (!tab.IsPrivate)
+            if (tab.IsAgent)
             {
                 using var info = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Target.getTargetInfo", "{}"));
                 tab.TargetId = info.RootElement.GetProperty("targetInfo").GetProperty("targetId").GetString();
@@ -197,18 +201,21 @@ public sealed partial class MainWindow : Window
         return tab;
     }
 
-    /// <summary>One WebView2 environment and DevTools endpoint for all profiles.</summary>
-    private async Task<CoreWebView2Environment> EnvironmentAsync()
+    private async Task<CoreWebView2Environment> EnvironmentAsync(bool isPrivate)
     {
-        var pending = _environment ??= CoreWebView2Environment.CreateWithOptionsAsync(null, BrowserPaths.UserDataFolder,
-            new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = $"--remote-debugging-port={DebuggingPort}" }).AsTask();
+        // A separate user data folder keeps private tabs out of the WebView2 process with remote debugging enabled.
+        var pending = isPrivate
+            ? _privateEnvironment ??= CoreWebView2Environment.CreateWithOptionsAsync(null, BrowserPaths.PrivateUserDataFolder, null).AsTask()
+            : _environment ??= CoreWebView2Environment.CreateWithOptionsAsync(null, BrowserPaths.UserDataFolder,
+                new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = $"--remote-debugging-port={DebuggingPort}" }).AsTask();
         try
         {
             return await pending;
         }
         catch
         {
-            if (ReferenceEquals(_environment, pending)) _environment = null;
+            if (isPrivate && ReferenceEquals(_privateEnvironment, pending)) _privateEnvironment = null;
+            if (!isPrivate && ReferenceEquals(_environment, pending)) _environment = null;
             throw;
         }
     }
@@ -243,10 +250,11 @@ public sealed partial class MainWindow : Window
         switch (e.ProcessFailedKind)
         {
             case CoreWebView2ProcessFailedKind.BrowserProcessExited:
-                _environment = null;
-                foreach (var dead in _tabs.ToList()) RemoveTab(dead);
-                _active = null;
-                RunSafe(() => OpenUserTabAsync(null, focusAddress: false));
+                if (tab.IsPrivate) _privateEnvironment = null;
+                else _environment = null;
+                foreach (var dead in _tabs.Where(t => t.IsPrivate == tab.IsPrivate).ToList())
+                    CloseTab(dead, reopen: false);
+                if (_tabs.Count == 0) RunSafe(() => OpenUserTabAsync(null, focusAddress: false));
                 break;
 
             case CoreWebView2ProcessFailedKind.RenderProcessExited:
@@ -333,7 +341,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            await OpenUserTabAsync(null, focusAddress: true, _active?.Project, isPrivate: true);
+            await OpenUserTabAsync(null, focusAddress: true, isPrivate: true);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException) && Root.XamlRoot is { } root)
         {
@@ -363,16 +371,16 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            var session = request.GetProperty("session").GetString() ?? throw new InvalidOperationException("Missing session.");
-            // A workspace has one tab that all of its agents share; a standalone client keeps a tab per session.
-            var tab = project is not null ? WorkspaceTab(project) : _tabs.FirstOrDefault(t => t.Project is null && t.AgentKey == session);
+            var session = request.GetProperty("session").GetString();
+            if (string.IsNullOrWhiteSpace(session)) throw new InvalidOperationException("Missing session.");
+            var tab = _tabs.FirstOrDefault(t => t.Project?.Key == project?.Key && t.AgentKey == session);
             switch (op)
             {
                 case "open":
                     var label = request.TryGetProperty("label", out var labelValue) ? labelValue.GetString() : null;
                     if (tab is null)
                     {
-                        var userIsBusy = _active is { IsAgent: false } current && current.Url != "about:blank";
+                        var userIsBusy = _active is { IsAgent: false } current && (current.IsPrivate || current.Url != "about:blank");
                         var blank = SpareTab(project);
                         tab = await CreateTabAsync(project, session, label ?? "Agent", activate: !userIsBusy);
                         if (blank is not null && blank.Url == "about:blank") CloseTab(blank);
@@ -380,6 +388,7 @@ public sealed partial class MainWindow : Window
                     else
                     {
                         await tab.Ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                        if (tab.IsClosed) throw new InvalidOperationException("The browser tab is no longer open.");
                         if (label is not null)
                         {
                             tab.AgentLabel = label;
@@ -389,17 +398,16 @@ public sealed partial class MainWindow : Window
 
                     done.TrySetResult(tab.TargetId is null
                         ? new { error = "The tab is still starting; try again." }
-                        : new { targetId = tab.TargetId, port = DebuggingPort, project = tab.Project?.Key, color = HexOf(tab.AgentColor) });
+                        : new { targetId = tab.TargetId, port = DebuggingPort, project = tab.Project?.Key, session = tab.AgentKey, color = HexOf(tab.AgentColor) });
                     break;
 
                 case "list":
-                    // The workspace's one tab, or a standalone session's own: its first (key = session) and any it opened ("session#n").
-                    var own = project is not null ? _tabs.Where(t => ReferenceEquals(t, tab)).ToList()
-                        : _tabs.Where(t => t.Project is null && t.AgentKey is { } key &&
-                            (key == session || key.StartsWith(session + "#", StringComparison.Ordinal))).ToList();
+                    var extraTabPrefix = session + "#";
+                    var own = _tabs.Where(t => t.Project?.Key == project?.Key && t.AgentKey is { } key &&
+                        (key == session || key.StartsWith(extraTabPrefix, StringComparison.Ordinal)));
                     done.TrySetResult(new
                     {
-                        tabs = own.Select(t => new { key = project is not null ? session : t.AgentKey, url = t.Url, title = t.Title, targetId = t.TargetId, active = ReferenceEquals(t, _active) }).ToArray(),
+                        tabs = own.Select(t => new { key = t.AgentKey, url = t.Url, title = t.Title, targetId = t.TargetId, active = ReferenceEquals(t, _active) }).ToArray(),
                     });
                     break;
 
@@ -469,7 +477,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowProjectAsync(BrowserProject project)
     {
-        var tab = WorkspaceTab(project);
+        var tab = _active?.Project?.Key == project.Key ? _active : _tabs.FirstOrDefault(t => t.Project?.Key == project.Key);
         if (tab is not null)
         {
             if (!ReferenceEquals(tab, _active)) SelectTab(tab);
@@ -481,13 +489,6 @@ public sealed partial class MainWindow : Window
         await OpenUserTabAsync(null, focusAddress: true, project);
         if (blank is not null && blank.Url == "about:blank") CloseTab(blank);
     }
-
-    /// <summary>
-    /// The one tab a workspace's agents drive, whichever chat or specialist asks: the first regular tab
-    /// assigned to the project, whether an agent or the user's "Open browser" created it.
-    /// </summary>
-    private BrowserTab? WorkspaceTab(BrowserProject project) =>
-        _tabs.FirstOrDefault(t => t.Project?.Key == project.Key && !t.IsPrivate);
 
     private BrowserTab? SpareTab(BrowserProject? project) =>
         _tabs.Count == 1 && _active is { IsAgent: false, IsPrivate: false, Url: "about:blank" } blank &&

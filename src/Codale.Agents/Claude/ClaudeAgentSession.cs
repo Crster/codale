@@ -5,6 +5,7 @@ using System.Threading.Channels;
 
 using Codale.Core.Agents;
 using Codale.Core.Processes;
+using Codale.Core.Tasks;
 
 namespace Codale.Agents.Claude;
 
@@ -29,6 +30,7 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
     private readonly Dictionary<string, TaskCompletionSource<JsonElement>> _pendingControl = [];
 
     private Process? _process;
+    private ProcessJob? _processJob;
     private Task? _readLoop;
     private Task? _errorLoop;
     private int _controlRequestCounter;
@@ -93,8 +95,11 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
             }
         }
 
-        _process = await ProcessUtil.StartAsync(startInfo).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
+        if (_options.WorkforceAccess == WorkforceSessionAccess.Default)
+            _process = await ProcessUtil.StartAsync(startInfo).ConfigureAwait(false);
+        else
+            (_process, _processJob) = await ProcessUtil.StartInJobAsync(startInfo).ConfigureAwait(false);
+        if (_process is null) throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
 
         _readLoop = Task.Run(() => ReadLoopAsync(_process), CancellationToken.None);
         _errorLoop = Task.Run(() => ReadStderrAsync(_process), CancellationToken.None);
@@ -827,8 +832,12 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh",
     {
         if (_process is { } process)
         {
-            // Kill the tree: the agent spawns its own shells and MCP servers.
-            ProcessUtil.TryKillTree(process);
+            if (_processJob is { } job)
+            {
+                job.Dispose();
+                _processJob = null;
+            }
+            else ProcessUtil.TryKillTree(process);
 
             await Task.WhenAll(_readLoop ?? Task.CompletedTask, _errorLoop ?? Task.CompletedTask)
                 .WaitAsync(TimeSpan.FromSeconds(5))

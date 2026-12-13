@@ -15,8 +15,7 @@ public sealed partial class ChatViewModel
 
     /// <summary>
     /// Wires this chat into the browser server: the pipe that releases emulation at turn end, and the
-    /// session key and label that name the chat to Codale Browser. Every chat in a workspace drives
-    /// the workspace's one tab; the key is this chat's pipe name - unique and stable for the chat's life.
+    /// session key and label that identify the chat's tab in Codale Browser.
     /// </summary>
     private IReadOnlyList<McpServerSpec> WithBrowserControl(IReadOnlyList<McpServerSpec> servers) =>
         [.. servers.Select(server => server.Name == McpServerSettings.BrowserName

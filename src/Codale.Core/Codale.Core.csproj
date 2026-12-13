@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup><InternalsVisibleTo Include="Codale.Smart" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Codale.Agents" /></ItemGroup>
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

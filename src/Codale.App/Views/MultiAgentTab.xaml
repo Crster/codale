@@ -12,6 +12,7 @@
     xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
     xmlns:views="using:Codale.App.Views"
     xmlns:vm="using:Codale.App.ViewModels"
+    xmlns:workforce="using:Codale.Agents.Workforce"
     Loaded="OnLoaded"
     Unloaded="OnUnloaded">
 
@@ -78,6 +79,7 @@
         </Style>
     </UserControl.Resources>
 
+    <Grid>
     <Grid x:Name="Board" Padding="20,18,20,16" SizeChanged="OnBoardSizeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -436,7 +438,7 @@
                     <Button
                         Click="OnAgentSettingsClick"
                         Style="{StaticResource ShellIconButton}"
-                        ToolTipService.ToolTip="Agent settings: each agent's CLI, account, model, effort and memory">
+                        ToolTipService.ToolTip="Agent settings: each agent's CLI, account and model">
                         <FontIcon FontSize="13" Glyph="&#xE713;" />
                     </Button>
                 </StackPanel>
@@ -1050,5 +1052,48 @@
                     Visibility="{x:Bind ViewModel.HasAttachmentNotice, Mode=OneWay}" />
             </Grid>
         </Border>
+    </Grid>
+        <Grid x:Name="MemoryOverlay" Background="#66000000" Visibility="Collapsed"
+              TabFocusNavigation="Cycle" KeyDown="OnMemoryKeyDown">
+            <Border Margin="20" MaxWidth="520" MaxHeight="570"
+                    Padding="20" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                <Grid RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="MemoryTitle" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <StackPanel Grid.Row="1" Spacing="6">
+                        <TextBlock x:Name="MemoryShared" Text="The two juniors share one memory."
+                                   TextWrapping="Wrap" Visibility="Collapsed" />
+                        <TextBlock x:Name="MemoryStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                    <ListView x:Name="MemoryNotes" Grid.Row="2" SelectionMode="None">
+                        <ListView.ItemContainerTransitions>
+                            <TransitionCollection />
+                        </ListView.ItemContainerTransitions>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="workforce:WorkforceMemoryNote">
+                                <StackPanel Padding="0,6" Spacing="3">
+                                    <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock Text="{x:Bind Text}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                    <TextBlock FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                                        <Run Text="{x:Bind Scope}" /><Run Text=" · " /><Run Text="{x:Bind Project}" /><Run Text=" · " />
+                                        <Run Text="{x:Bind views:MultiAgentTab.MemoryDate(SavedAt)}" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button x:Name="MemoryClearButton" Content="Clear memory" Click="OnMemoryClearClick" IsEnabled="False" />
+                        <Button x:Name="MemoryCloseButton" Content="Close" Click="OnMemoryCloseClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

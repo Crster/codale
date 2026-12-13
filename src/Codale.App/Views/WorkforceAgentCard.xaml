@@ -69,37 +69,27 @@
             </Grid>
         </DataTemplate>
 
-        <!--  A human's prompt in the manager's conversation (the only place one is said): the same avatar and title as a bubble,
-              with its words on a themed, padded surface. One rendering: the files as PromptText's pills, else the Markdown.  -->
+        <!--  A human's prompt: the right-aligned identity and message share a padded surface.  -->
         <DataTemplate x:Key="HumanPromptTemplate" x:DataType="vm:WorkforceFeedItem">
-            <Grid Margin="0,7" ColumnSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border
-                    Width="26"
-                    Height="26"
-                    VerticalAlignment="Top"
-                    Background="{StaticResource DetailSurfaceBrush}"
-                    CornerRadius="13">
-                    <FontIcon
-                        FontSize="12"
-                        Foreground="{x:Bind Accent}"
-                        Glyph="{x:Bind Glyph}" />
-                </Border>
-                <StackPanel Grid.Column="1" Spacing="3">
-                    <TextBlock
-                        FontSize="12"
-                        FontWeight="SemiBold"
-                        Foreground="{x:Bind Accent}"
-                        Text="{x:Bind Title}" />
-                    <Border
-                        Padding="12,9"
-                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="8">
+            <Border
+                Margin="36,7,0,7"
+                Padding="12,9"
+                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="6">
+                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                        <TextBlock
+                            VerticalAlignment="Center"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="{x:Bind Accent}"
+                            Text="{x:Bind Title}" />
+                        <Border Width="26" Height="26" Background="{StaticResource DetailSurfaceBrush}" CornerRadius="13">
+                            <FontIcon FontSize="12" Foreground="{x:Bind Accent}" Glyph="{x:Bind Glyph}" />
+                        </Border>
+                    </StackPanel>
                         <Grid>
                             <views:PromptText
                                 Attachments="{x:Bind Attachments}"
@@ -111,9 +101,8 @@
                                 Markdown="{x:Bind Text}"
                                 Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToInverseVisibility}}" />
                         </Grid>
-                    </Border>
                 </StackPanel>
-            </Grid>
+            </Border>
         </DataTemplate>
 
         <!--  A hand-off in the manager's conversation: folded, since the manager's own words summarise it.  -->
@@ -183,9 +172,7 @@
                     LineHeight="16"
                     LineStackingStrategy="BlockLineHeight"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    MaxLines="2"
                     Text="{x:Bind Text}"
-                    TextTrimming="CharacterEllipsis"
                     TextWrapping="Wrap" />
             </Grid>
         </DataTemplate>
@@ -273,10 +260,7 @@
                 </StackPanel>
 
                 <!--
-                    What it is doing, in one line: a state dot and its status, trimmed; the tooltip has it whole.
-                    A small card shows the status as it comes ("Running "…pwsh.exe" …") under its name, plus the task
-                    it is on (two lines at most). A grown card shows only a short label ("Running", "Thinking"): the
-                    full command, the brief and every step are in the conversation right under the header.
+                    What it is doing: a state dot and its status, plus the task on a small card.
                 -->
                 <Border
                     x:Name="Activity"
@@ -296,15 +280,13 @@
                                 Height="8"
                                 VerticalAlignment="Center"
                                 Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
-                            <!--  Text set by UpdateActivity: a grown card shows only the activity word ("Running").  -->
+                            <!--  The current activity, updated as the agent works.  -->
                             <TextBlock
                                 x:Name="StatusLine"
                                 Grid.Column="1"
                                 VerticalAlignment="Center"
                                 FontSize="12"
-                                MaxLines="1"
-                                TextTrimming="CharacterEllipsis"
-                                TextWrapping="NoWrap"
+                                TextWrapping="Wrap"
                                 ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}" />
                         </Grid>
                         <TextBlock
@@ -314,9 +296,7 @@
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             IsHitTestVisible="False"
                             IsTextSelectionEnabled="False"
-                            MaxLines="2"
                             Text="{x:Bind Agent.TaskText, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis"
                             TextWrapping="Wrap"
                             Visibility="Collapsed" />
                     </StackPanel>
@@ -351,23 +331,33 @@
                     VerticalAlignment="Center"
                     Orientation="Horizontal"
                     Spacing="10">
-                    <StackPanel
-                        x:Name="Memory"
-                        VerticalAlignment="Center"
-                        Opacity="0.8"
-                        Orientation="Horizontal"
-                        Spacing="4"
-                        AutomationProperties.Name="Saved lessons"
-                        ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
-                        <FontIcon
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Glyph="&#xE82D;" />
-                        <TextBlock
-                            FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
-                    </StackPanel>
+                    <views:HandCursorHost>
+                        <Button
+                            x:Name="Memory"
+                            Click="OnMemoryClick"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Center"
+                            Opacity="0.8"
+                            AutomationProperties.Name="Saved lessons"
+                            ToolTipService.ToolTip="Lessons this agent has saved to its own memory">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Path
+                                Width="14"
+                                Height="14"
+                                VerticalAlignment="Center"
+                                Data="M 3,1.5 L 9,1.5 L 12,4.5 L 12,12.5 L 3,12.5 Z M 9,1.5 L 9,4.5 L 12,4.5 M 5,7 L 10,7 M 5,9.5 L 10,9.5"
+                                Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                StrokeThickness="1.2"
+                                StrokeLineJoin="Round" />
+                            <TextBlock
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="{x:Bind Agent.MemoryCount, Mode=OneWay}" />
+                            </StackPanel>
+                        </Button>
+                        </views:HandCursorHost>
                     <StackPanel
                         x:Name="Quota"
                         VerticalAlignment="Center"
