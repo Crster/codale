@@ -14,15 +14,15 @@ public sealed partial class WorkforceFeedTemplateSelector : DataTemplateSelector
     public DataTemplate? Bubble { get; set; }
     public DataTemplate? Folded { get; set; }
     public DataTemplate? Step { get; set; }
-
-    /// <summary>A human's prompt: said only in the manager's conversation, so it is the one with a themed surface.</summary>
     public DataTemplate? HumanPrompt { get; set; }
+    public DataTemplate? ManagerReply { get; set; }
 
     protected override DataTemplate? SelectTemplateCore(object item) => item switch
     {
         WorkforceFeedItem { Kind: WorkforceFeedKind.Step } => Step,
         WorkforceFeedItem { Kind: WorkforceFeedKind.Human } => HumanPrompt ?? Bubble,
         WorkforceFeedItem { IsFolded: true } => Folded,
+        WorkforceFeedItem { Kind: WorkforceFeedKind.Manager, Attachments.Count: 0, SignIn: null } => ManagerReply ?? Bubble,
         _ => Bubble,
     };
 
@@ -42,6 +42,7 @@ public sealed partial class WorkforceAgentCard : UserControl
         {
             Bubble = (DataTemplate)Resources["BubbleTemplate"],
             HumanPrompt = (DataTemplate)Resources["HumanPromptTemplate"],
+            ManagerReply = (DataTemplate)Resources["ManagerReplyTemplate"],
             Folded = (DataTemplate)Resources["FoldedTemplate"],
             Step = (DataTemplate)Resources["StepTemplate"],
         };
@@ -81,12 +82,15 @@ public sealed partial class WorkforceAgentCard : UserControl
             if (field is not null) field.PropertyChanged -= OnAgentPropertyChanged;
             field = value;
             value.PropertyChanged += OnAgentPropertyChanged;
-            EmptyTitle.Text = value.Role.IsManager ? "Your team is ready" : value.Role.Name + " is on call";
+            TranscriptToolbar.Visibility = value.Role.IsManager ? Visibility.Visible : Visibility.Collapsed;
+            value.SetShowActivity(ShowActivity.IsChecked == true);
+            EmptyTitle.Text = value.Role.IsManager ? "No messages here yet" : value.Role.Name + " is on call";
             EmptyText.Text = value.Role.IsManager
-                ? "Describe what you want below. The manager plans the job, calls the specialists it needs, checks their reports and answers you here."
+                ? "Send a message below to start working with the team."
                 : value.Role.Summary + " It starts when the manager calls it; its briefs, steps and reports show here.";
             Bindings.Update();
-            UpdateTaskLine();
+            UpdateStatusLine();
+            if (IsExpanded) TalkList.ItemsSource = value.Shown;
         }
     }
 
@@ -97,10 +101,9 @@ public sealed partial class WorkforceAgentCard : UserControl
 
     private void OnAgentPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(WorkforceAgentItem.TaskText) or nameof(WorkforceAgentItem.State)
-            or nameof(WorkforceAgentItem.StatusText) or null)
+        if (e.PropertyName is nameof(WorkforceAgentItem.StatusText) or null)
         {
-            UpdateTaskLine();
+            UpdateStatusLine();
         }
     }
 
@@ -110,23 +113,10 @@ public sealed partial class WorkforceAgentCard : UserControl
         StatusLine.Text = Agent?.StatusText ?? "";
     }
 
-    /// <summary>
-    /// The task line shows on a small card only, and only while the agent is working on its task. TaskText keeps
-    /// the last task after it ends, so a done, failed or idle agent shows just its status ("Idle", "Reported to
-    /// the manager", the error): an old task is never shown as current work. A grown card leaves it out: the
-    /// brief is the first entry of the conversation right below, so the header stays one compact row.
-    /// </summary>
-    private void UpdateTaskLine()
-    {
-        TaskLine.Visibility = !IsExpanded && Agent is { State: WorkforceAgentState.Working } agent
-            && !string.IsNullOrWhiteSpace(agent.TaskText) ? Visibility.Visible : Visibility.Collapsed;
-        UpdateStatusLine();
-    }
-
     private void OnSizeChanged(object sender, SizeChangedEventArgs e) => Arrange(e.NewSize.Width);
 
     /// <summary>
-    /// How tall the card has to be to show its header whole, wrapped task line included (plus its border). The header sits
+    /// How tall the card has to be to show its header whole, wrapped status included (plus its border). The header sits
     /// in an Auto row, so this is what it needs even when the slot it was given is shorter.
     /// </summary>
     public double NaturalHeight => Header.DesiredSize.Height + 2;
@@ -171,7 +161,6 @@ public sealed partial class WorkforceAgentCard : UserControl
             // Small, the card is as tall as what it says, not as its slot on the board; grown, it fills the slot.
             VerticalAlignment = value ? VerticalAlignment.Stretch : VerticalAlignment.Center;
             Tokens.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            UpdateTaskLine();
             _wide = null;
             Arrange(ActualWidth);
             if (value) Wash.Opacity = 0;
@@ -180,6 +169,8 @@ public sealed partial class WorkforceAgentCard : UserControl
     }
 
     public Visibility Not(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    private void OnShowActivityChanged(object sender, RoutedEventArgs e) => Agent?.SetShowActivity(ShowActivity.IsChecked == true);
 
     private async void OnShowEarlierClick(object sender, RoutedEventArgs e)
     {

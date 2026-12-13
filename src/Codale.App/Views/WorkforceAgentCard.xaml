@@ -69,40 +69,56 @@
             </Grid>
         </DataTemplate>
 
-        <!--  A human's prompt: the right-aligned identity and message share a padded surface.  -->
-        <DataTemplate x:Key="HumanPromptTemplate" x:DataType="vm:WorkforceFeedItem">
-            <Border
-                Margin="36,7,0,7"
-                Padding="12,9"
-                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="8">
-                <StackPanel Spacing="6">
-                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                        <TextBlock
-                            VerticalAlignment="Center"
-                            FontSize="12"
-                            FontWeight="SemiBold"
-                            Foreground="{x:Bind Accent}"
-                            Text="{x:Bind Title}" />
-                        <Border Width="26" Height="26" Background="{StaticResource DetailSurfaceBrush}" CornerRadius="13">
-                            <FontIcon FontSize="12" Foreground="{x:Bind Accent}" Glyph="{x:Bind Glyph}" />
-                        </Border>
-                    </StackPanel>
-                        <Grid>
-                            <views:PromptText
-                                Attachments="{x:Bind Attachments}"
-                                FontSize="13.5"
-                                Text="{x:Bind Text}"
-                                Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToVisibility}}" />
-                            <views:MarkdownView
-                                BaseFontSize="13.5"
-                                Markdown="{x:Bind Text}"
-                                Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToInverseVisibility}}" />
-                        </Grid>
+        <DataTemplate x:Key="ManagerReplyTemplate" x:DataType="vm:WorkforceFeedItem">
+            <Grid MaxWidth="720" Margin="0,10,12,10" HorizontalAlignment="Left" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid Width="28" Height="28" VerticalAlignment="Top">
+                    <Border Background="{x:Bind Accent}" CornerRadius="8" Opacity="0.18" />
+                    <FontIcon FontSize="14" Foreground="{x:Bind Accent}" Glyph="{x:Bind Glyph}" />
+                </Grid>
+                <StackPanel Grid.Column="1" Spacing="5">
+                    <TextBlock
+                        Padding="0,5,0,0"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Text="{x:Bind Title}" />
+                    <views:MarkdownView BaseFontSize="14" Markdown="{x:Bind Text}" />
                 </StackPanel>
-            </Border>
+            </Grid>
+        </DataTemplate>
+
+        <DataTemplate x:Key="HumanPromptTemplate" x:DataType="vm:WorkforceFeedItem">
+            <Grid MaxWidth="660" Margin="38,10,0,10" HorizontalAlignment="Right">
+                <Border
+                    Background="{x:Bind Accent}"
+                    CornerRadius="14,5,14,14"
+                    IsHitTestVisible="False"
+                    Opacity="0.12" />
+                <Border
+                    BorderBrush="{x:Bind Accent}"
+                    BorderThickness="1"
+                    CornerRadius="14,5,14,14"
+                    IsHitTestVisible="False"
+                    Opacity="0.30" />
+                <StackPanel Padding="14,10,14,12" Spacing="5">
+                    <TextBlock
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Text="{x:Bind Title}" />
+                    <views:PromptText
+                        Attachments="{x:Bind Attachments}"
+                        FontSize="14"
+                        Text="{x:Bind Text}"
+                        Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToVisibility}}" />
+                    <views:MarkdownView
+                        BaseFontSize="14"
+                        Markdown="{x:Bind Text}"
+                        Visibility="{x:Bind Attachments.Count, Converter={StaticResource CountToInverseVisibility}}" />
+                </StackPanel>
+            </Grid>
         </DataTemplate>
 
         <!--  A hand-off in the manager's conversation: folded, since the manager's own words summarise it.  -->
@@ -260,7 +276,7 @@
                 </StackPanel>
 
                 <!--
-                    What it is doing: a state dot and its status, plus the task on a small card.
+                    What it is doing: a state dot and its full current status.
                 -->
                 <Border
                     x:Name="Activity"
@@ -289,16 +305,6 @@
                                 TextWrapping="Wrap"
                                 ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}" />
                         </Grid>
-                        <TextBlock
-                            x:Name="TaskLine"
-                            Margin="15,0,0,0"
-                            FontSize="11.5"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            IsHitTestVisible="False"
-                            IsTextSelectionEnabled="False"
-                            Text="{x:Bind Agent.TaskText, Mode=OneWay}"
-                            TextWrapping="Wrap"
-                            Visibility="Collapsed" />
                     </StackPanel>
                 </Border>
 
@@ -388,9 +394,42 @@
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0"
                 Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid
+                    x:Name="TranscriptToolbar"
+                    Padding="16,8"
+                    ColumnSpacing="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="0,0,0,1"
+                    Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Text="Conversation"
+                        TextTrimming="CharacterEllipsis" />
+                    <ToggleButton
+                        x:Name="ShowActivity"
+                        Grid.Column="1"
+                        Padding="10,5"
+                        Checked="OnShowActivityChanged"
+                        Content="Show activity"
+                        FontSize="12"
+                        ToolTipService.ToolTip="Show steps, task handoffs, and team reports in the conversation"
+                        Unchecked="OnShowActivityChanged" />
+                </Grid>
                 <ListView
                     x:Name="TalkList"
-                    Padding="14,4,14,10"
+                    Grid.Row="1"
+                    Padding="16,6,16,12"
                     IsItemClickEnabled="False"
                     SelectionMode="None">
                     <!--  Older lines live in the workspace's database; they are read back a page at a time.  -->
@@ -423,10 +462,12 @@
                     </ListView.ItemContainerStyle>
                 </ListView>
                 <StackPanel
+                    Grid.Row="1"
                     MaxWidth="380"
-                    Margin="20"
+                    Margin="20,40,20,20"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
+                    IsHitTestVisible="False"
                     Spacing="8"
                     Visibility="{x:Bind Not(Agent.HasConversation), Mode=OneWay}">
                     <FontIcon

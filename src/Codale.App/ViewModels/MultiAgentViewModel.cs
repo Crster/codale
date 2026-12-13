@@ -33,6 +33,7 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// <summary>The most lines held now: the window, plus what was read back while the card was open.</summary>
     private int _cap = RecentWindow;
     private bool _loadingEarlier;
+    private bool _showActivity;
     private static readonly Brush IdleBorder = new SolidColorBrush(Color.FromArgb(0x38, 0x80, 0x80, 0x80));
     private static readonly Brush IdleDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x94, 0xA3, 0xB8));
     private static readonly Brush DoneDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0xD3, 0x99));
@@ -69,13 +70,34 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     public ObservableCollection<WorkforceFeedItem> Conversation { get; } = [];
 
     /// <summary>
-    /// What the card shows: <see cref="Conversation"/> without the entries the view hides. The Manager's view leaves out
-    /// the hand-offs to and from the specialists; they stay in <see cref="Conversation"/> and in the database.
-    /// Kept in step with <see cref="Conversation"/> as it changes.
+    /// The transcript as displayed. The manager can reveal activity alongside the messages in chronological order.
     /// </summary>
     public ObservableCollection<WorkforceFeedItem> Shown { get; } = [];
 
-    private bool IsShown(WorkforceFeedItem item) => !(Role.IsManager && item.Kind is WorkforceFeedKind.Delegation or WorkforceFeedKind.Report);
+    private static bool IsActivity(WorkforceFeedItem item) =>
+        item.Kind is WorkforceFeedKind.Step or WorkforceFeedKind.Delegation or WorkforceFeedKind.Report;
+
+    private bool IsShown(WorkforceFeedItem item) => _showActivity || !Role.IsManager || !IsActivity(item);
+
+    public void SetShowActivity(bool showActivity)
+    {
+        if (!Role.IsManager || _showActivity == showActivity) return;
+        _showActivity = showActivity;
+
+        // Keep message rows in place while revealing or hiding the activity between them.
+        if (showActivity)
+        {
+            for (var i = 0; i < Conversation.Count; i++)
+                if (IsActivity(Conversation[i])) Shown.Insert(i, Conversation[i]);
+        }
+        else
+        {
+            for (var i = Shown.Count - 1; i >= 0; i--)
+                if (IsActivity(Shown[i])) Shown.RemoveAt(i);
+        }
+
+        HasConversation = Shown.Count > 0;
+    }
 
     private int ShownIndex(int conversationIndex)
     {
@@ -97,7 +119,9 @@ public sealed partial class WorkforceAgentItem : ObservableObject
 
                 break;
             case NotifyCollectionChangedAction.Remove:
-                if (IsShown((WorkforceFeedItem)e.OldItems![0]!)) Shown.RemoveAt(ShownIndex(e.OldStartingIndex));
+                var start = ShownIndex(e.OldStartingIndex);
+                foreach (WorkforceFeedItem item in e.OldItems!)
+                    if (IsShown(item)) Shown.RemoveAt(start);
                 break;
             default:
                 Shown.Clear();
@@ -108,6 +132,8 @@ public sealed partial class WorkforceAgentItem : ObservableObject
 
                 break;
         }
+
+        HasConversation = Shown.Count > 0;
     }
 
     [ObservableProperty]
@@ -129,7 +155,6 @@ public sealed partial class WorkforceAgentItem : ObservableObject
         if (IsRepeat(item)) return;
         Conversation.Add(item);
         Trim();
-        HasConversation = true;
     }
 
     private void Trim()
@@ -147,7 +172,6 @@ public sealed partial class WorkforceAgentItem : ObservableObject
         foreach (var item in items) Conversation.Add(item);
         Trim();
         HasEarlier = more || HasEarlier;
-        HasConversation = Conversation.Count > 0;
     }
 
     /// <summary>Reads the page before the oldest line shown from the database and puts it on top.</summary>
@@ -162,7 +186,6 @@ public sealed partial class WorkforceAgentItem : ObservableObject
             HasEarlier = page.Count >= EarlierPage;
             for (var i = page.Count - 1; i >= 0; i--) Conversation.Insert(0, page[i]);
             _cap += page.Count;
-            HasConversation = Conversation.Count > 0;
         }
         finally
         {
@@ -182,7 +205,6 @@ public sealed partial class WorkforceAgentItem : ObservableObject
         Conversation.Clear();
         _cap = RecentWindow;
         HasEarlier = false;
-        HasConversation = false;
     }
 
     [ObservableProperty]
