@@ -615,13 +615,13 @@ public sealed class WorkforceOrchestratorTests
 
         var senior = Instructions("senior");
         var designer = Instructions("designer");
-        // The senior implements; the designer advises. Neither gets the other's text, and the old shared guide is gone.
-        Assert.Contains("Act, do not plan: once the cause and the approach are clear, make the edit in this same task", senior);
+        // The senior's research and implementation instructions are separate from visual design.
+        Assert.Contains("For implementation, make the edit in this same task", senior);
         Assert.Contains("Verify it yourself: build, run the existing tests that cover the change", senior);
         Assert.Contains("Keep it short: at most two files.", senior);
         Assert.DoesNotContain("Look, do not read.", senior);
         Assert.Contains("Look, do not read.", designer);
-        Assert.Contains("Advise, do not build.", designer);
+        Assert.Contains("give the developer a concrete handoff through the Manager", designer);
         Assert.DoesNotContain("Keep it short: at most two files.", designer);
         foreach (var heavy in new[] { senior, designer })
         {
@@ -642,10 +642,13 @@ public sealed class WorkforceOrchestratorTests
     [Fact]
     public void Each_role_is_given_its_boundaries_in_its_assembled_instructions()
     {
-        // Senior: critical work that is short, implemented by itself.
+        // Senior: focused research and technical review, with direct implementation of short critical edits.
         var senior = Instructions("senior");
-        Assert.Contains("you implement the critical work that is short to complete", senior);
-        Assert.Contains("Then make the edit yourself: the simplest change", senior);
+        Assert.Contains("implement critical work that is short to complete", senior);
+        Assert.Contains("For an implementation brief, make the edit yourself", senior);
+        Assert.Contains("keep the checkout read-only and return findings in your report", senior);
+        Assert.Contains("Use web search and browser tools to read relevant websites", senior);
+        Assert.Contains("Match the findings to the project's installed or target versions", senior);
         Assert.DoesNotContain("You do not implement", senior);
         Assert.DoesNotContain("Produce concrete plans", senior);
 
@@ -681,6 +684,9 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains("Observed (each flow you walked", designer);
         Assert.Contains("Screenshots (each one", designer);
         Assert.Contains("Suggestions, ranked by their value to the user", designer);
+        Assert.Contains("explore distinct directions in layout, hierarchy or interaction", designer);
+        Assert.Contains("quote the human's relevant words from the brief", designer);
+        Assert.Contains("Report pass, mismatch or unverified for each criterion", designer);
         Assert.Contains("The Manager chooses which suggestions go ahead and a developer implements them", designer);
         Assert.DoesNotContain("straight where it belongs in the project", designer);
         Assert.DoesNotContain("make it yourself with clearance", designer);
@@ -738,7 +744,7 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains("a junior for the code", manager);
         Assert.Contains("the designer for the look or feel of the running app, devops for anything operational", manager);
         Assert.Contains("Planning is yours: no specialist plans for you", manager);
-        Assert.Contains("never chained behind it: nothing is committed or shipped on a check that failed", manager);
+        Assert.Contains("Never chain release work behind a pending review: nothing is committed or shipped on a check that failed", manager);
         Assert.Contains("Skip a step only when it has nothing to do", manager);
         // Parallel: every step fans out to whoever can work at the same time.
         Assert.Contains("Fan it out: a request that touches several areas gets one exploration per area", manager);
@@ -751,8 +757,9 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains("Never go round and round on one todo", manager);
         // Implementation: most work to the juniors, the short and costly change to the senior.
         Assert.Contains("- junior and junior2: implementation of any size", manager);
-        Assert.Contains("- senior: a change that is costly to get wrong", manager);
-        Assert.Contains("Never use it for long work, for planning, or to confirm a junior's answer", manager);
+        Assert.Contains("directly implements critical changes in at most two files", manager);
+        Assert.Contains("Send local code discovery to a junior and technical decisions, requested reviews or online implementation research to the senior", manager);
+        Assert.Contains("read the recommendation, choose the direction and give the implementing developer the approved decisions", manager);
         // Changes are cleared with the brief: nobody stops to ask before an edit.
         Assert.Contains("a task is cleared to make the change its brief describes", manager);
         // Verification by the developers in their own task, then the tester's tests, once.
@@ -760,11 +767,14 @@ public sealed class WorkforceOrchestratorTests
         Assert.Contains("The tester then writes the tests the change needs and validates it. One tester task per todo", manager);
         Assert.Contains("the developer fixes it and runs the tester's failing test itself", manager);
         Assert.DoesNotContain("Never ask a developer to write or run tests", manager);
-        // Design: only when asked, one critique as a rule and two at the most.
+        // Design: learn preferences, choose a direction and verify the implemented result before closing.
         Assert.Contains("Design, only when the human asks about the look or feel", manager);
-        Assert.Contains("One critique is the normal case.", manager);
-        Assert.Contains("Two critiques are the most", manager);
-        Assert.DoesNotContain("About ten rounds are the most", manager);
+        Assert.Contains("Record lasting design preferences explicitly stated or confirmed by the human in workspace memory", manager);
+        Assert.Contains("Read the designer's direction before assigning design-dependent implementation", manager);
+        Assert.Contains("Review the implemented design in the running app, even for small visual changes", manager);
+        Assert.Contains("Read the visual verdict before closing the todo or handing off release work", manager);
+        Assert.Contains("have the designer recheck the affected criteria", manager);
+        Assert.DoesNotContain("Send the designer to look at the result again only when", manager);
         Assert.Contains("End every review with one line: \"Verdict: satisfied\"", Instructions("designer"));
         Assert.Contains("Its brief always carries three things: the human's preferences", manager);
         Assert.Contains("When the app must be started first, delegate that separately to devops", manager);
@@ -848,6 +858,54 @@ public sealed class WorkforceOrchestratorTests
         var devops = Assert.Single(factory.Prompts("devops"));
         Assert.Contains("endpoint has no auth check", devops);
         Assert.Contains(manager, p => p.Contains("committed abc123") && p.Contains("12 passed"));
+    }
+
+    [Fact]
+    public async Task A_design_preference_reaches_implementation_and_visual_review_then_a_correction_is_rechecked()
+    {
+        const string project = @"C:\work\shop";
+        const string preference = "Keep full paths visible on activity cards.";
+        var memory = new FakeMemory();
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("[Message from the human]") =>
+                $"""
+                <memory title="Design preferences: activity cards">{preference}</memory>
+                <todo id="cards">Improve activity cards</todo>
+                <delegate to="designer" todo="cards">Propose a direction for the activity board. Known preferences: {preference} Open /activity.</delegate>
+                """,
+            "manager" when prompt.Contains("Suggestion A:") =>
+                $"""
+                <delegate to="junior" id="build" todo="cards">Approved direction: Show the full path inline with its label. Known preferences: {preference} At 320px the path wraps without truncation.</delegate>
+                <delegate to="designer" after="build" todo="cards">Review the updated /activity at 320px. Known preferences: {preference} The path must wrap without truncation.</delegate>
+                """,
+            "manager" when prompt.Contains("Verdict: not satisfied") =>
+                """
+                <delegate to="junior" id="fix" todo="cards">At 320px the path still clips. Fix wrapping on the activity card.</delegate>
+                <delegate to="designer" after="fix" todo="cards">Recheck path wrapping at 320px on /activity.</delegate>
+                """,
+            "manager" when prompt.Contains("Verdict: satisfied") => """The full path wraps at 320px. <todo id="cards" status="done"/>""",
+            "manager" => "Still checking.",
+            "designer" when prompt.Contains("Recheck") => "Verified: at 320px the path wraps in full.\nVerdict: satisfied",
+            "designer" when prompt.Contains("Review the updated") => "Verified: at 320px the path still clips.\nVerdict: not satisfied",
+            "designer" => "Suggestion A: Show the full path inline with its label.",
+            "junior" when prompt.Contains("Fix wrapping") => "Correction built.",
+            _ => "Activity card built.",
+        });
+        await using var team = new WorkforceOrchestrator(factory, memory, project, [], Request);
+
+        await team.SendAsync($"Improve the activity board. {preference} This is a standing preference.");
+
+        Assert.Equal(preference, Assert.Single(memory.List("manager", project)).Text);
+        var reviews = factory.Prompts("designer");
+        Assert.Equal(3, reviews.Count);
+        Assert.Contains(preference, reviews[0]);
+        Assert.Contains(preference, factory.Prompts("junior")[0]);
+        Assert.Contains(preference, reviews[1]);
+        Assert.Contains("Activity card built.", reviews[1]);
+        Assert.Contains("Correction built.", reviews[2]);
+        Assert.Contains("Verdict: satisfied", factory.Prompts("manager")[^1]);
+        Assert.Equal(WorkforceTodoState.Done, Assert.Single(team.Todos).State);
     }
 
     /// <summary>The manager's reply to a clearance request: it approves the task the request names, to the agent that asked.</summary>
@@ -1252,28 +1310,32 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public async Task A_junior_after_the_senior_gets_its_report_as_a_final_hand_off_and_the_tester_does_not()
+    public async Task A_junior_after_the_senior_gets_its_research_as_a_hand_off_and_the_tester_gets_it_as_context()
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"senior\" id=\"plan\" explored=\"true\" effort=\"low\">Chunked or multipart for uploads over 100 MB in src/Upload.cs?</delegate>" +
-                "<delegate to=\"junior\" id=\"build\" after=\"plan\">Implement the senior's decision in src/Upload.cs.</delegate>" +
+                "<delegate to=\"senior\" id=\"plan\" explored=\"true\" effort=\"low\">Read-only research: check the SDK v3 docs for upload chunk limits. Report the recommended chunk size and source link.</delegate>" +
+                "<delegate to=\"junior\" id=\"build\" after=\"plan\">Use the documented chunk size in src/Upload.cs. Keep the existing chunked upload contract.</delegate>" +
                 "<delegate to=\"tester\" after=\"plan,build\">Check large uploads.</delegate>",
             "manager" => "Done.",
-            "senior" => "Result: chunked, 8 MB chunks.",
+            "senior" => "Result: chunked, 8 MB chunks.\nFiles: none\nSources: https://example.com/sdk/v3/uploads",
             _ => "Result: " + role + " finished.",
         });
-        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [], Request);
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [],
+            role => Request(role) with { CliId = "codex" });
 
         await team.SendAsync("Support large uploads");
 
         var junior = Assert.Single(factory.Prompts("junior"));
-        Assert.Contains("[Hand-off of task 1 from senior: its decisions are made. Implement them as written", junior);
+        Assert.Contains("[Hand-off of task 1 from senior: follow the decisions approved by your brief", junior);
         Assert.Contains("chunked, 8 MB chunks", junior);
+        Assert.Contains("https://example.com/sdk/v3/uploads", junior);
         var tester = Assert.Single(factory.Prompts("tester"));
         Assert.Contains("[Report of task 1 from senior, which this task builds on]", tester);
-        Assert.Equal("low", factory.Sessions.First(s => s.Role == "senior").SpawnEffort);
+        var senior = Assert.Single(factory.Sessions, s => s.Role == "senior");
+        Assert.Equal("low", senior.SpawnEffort);
+        Assert.Equal("live", senior.Request.CodexWebSearch);
 
         var manager = WorkforceProtocol.ManagerInstructions("shop");
         Assert.Contains("Name the exact change, the files in scope, what is already decided and what must not break", manager);

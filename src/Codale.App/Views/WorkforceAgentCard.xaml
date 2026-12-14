@@ -286,37 +286,24 @@
                     VerticalAlignment="Center"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="0">
-                    <StackPanel Spacing="3">
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Ellipse
-                                Width="8"
-                                Height="8"
-                                VerticalAlignment="Center"
-                                Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
-                            <!--  The current activity, updated as the agent works.  -->
-                            <Grid Grid.Column="1" ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="StatusPrefix" VerticalAlignment="Center" FontSize="12" Visibility="Collapsed" Text="Running" />
-                                <!--  Small: the whole command, coloured and one command per line as the peek shows it.
-                                      Grown: just the program, as the chat's "Running" row does.  -->
-                                <Border x:Name="StatusHover" Grid.Column="1" Background="Transparent" ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}">
-                                    <TextBlock
-                                        x:Name="StatusLine"
-                                        VerticalAlignment="Center"
-                                        FontSize="12"
-                                        TextTrimming="CharacterEllipsis"
-                                        TextWrapping="NoWrap" />
-                                </Border>
-                            </Grid>
-                        </Grid>
-                    </StackPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Ellipse
+                            Width="8"
+                            Height="8"
+                            Margin="0,4,0,0"
+                            VerticalAlignment="Top"
+                            Fill="{x:Bind Agent.StateBrush, Mode=OneWay}" />
+                        <Border
+                            Grid.Column="1"
+                            Background="Transparent"
+                            ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}">
+                            <TextBlock x:Name="StatusLine" FontSize="12" />
+                        </Border>
+                    </Grid>
                 </Border>
 
                 <!--  Today's tokens and turns: grown only, a small card keeps to the minimum.  -->

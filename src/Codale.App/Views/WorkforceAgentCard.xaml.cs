@@ -112,9 +112,8 @@ public sealed partial class WorkforceAgentCard : UserControl
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas");
 
     /// <summary>
-    /// The activity line. A command shows whole on a small card - parsed and coloured the way the task
-    /// peek shows it, one command per line - and as just its program on a grown one, like the chat's
-    /// "Running" row; the conversation below already carries the full text.
+    /// Small cards wrap the full activity status and colour commands the way the task peek does.
+    /// Expanded cards keep a one-line status and show only the program for commands.
     /// </summary>
     private void UpdateStatusLine()
     {
@@ -125,36 +124,22 @@ public sealed partial class WorkforceAgentCard : UserControl
         CommandText.SetCommand(StatusLine, null);
         StatusLine.ClearValue(TextBlock.FontFamilyProperty);
 
-        if (status.StartsWith(prefix, StringComparison.Ordinal) && status.Length > prefix.Length)
+        var isCommand = status.StartsWith(prefix, StringComparison.Ordinal) && status.Length > prefix.Length;
+        var wrap = !IsExpanded;
+        StatusLine.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        StatusLine.TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+
+        if (isCommand && wrap)
         {
-            var command = status[prefix.Length..];
-            StatusPrefix.Visibility = Visibility.Visible;
-            if (IsExpanded)
-            {
-                SetStatusWrapping(wrap: false);
-                StatusLine.Text = ProgramOf(command);
-            }
-            else
-            {
-                SetStatusWrapping(wrap: true);
-                StatusLine.FontFamily = MonoFont;
-                CommandText.SetCommand(StatusLine, command);
-            }
+            var label = new Run { Text = prefix, FontFamily = StatusLine.FontFamily };
+            StatusLine.FontFamily = MonoFont;
+            CommandText.SetCommand(StatusLine, status[prefix.Length..]);
+            StatusLine.Inlines.Insert(0, label);
         }
         else
         {
-            StatusPrefix.Visibility = Visibility.Collapsed;
-            SetStatusWrapping(wrap: false);
-            StatusLine.Text = status;
+            StatusLine.Text = isCommand ? prefix + ProgramOf(status[prefix.Length..]) : status;
         }
-    }
-
-    private void SetStatusWrapping(bool wrap)
-    {
-        StatusLine.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
-        StatusLine.TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis;
-        StatusLine.VerticalAlignment = wrap ? VerticalAlignment.Top : VerticalAlignment.Center;
-        StatusPrefix.VerticalAlignment = wrap ? VerticalAlignment.Top : VerticalAlignment.Center;
     }
 
     /// <summary>The program a command runs, wrapper peeled; the shortened command when none is found.</summary>
