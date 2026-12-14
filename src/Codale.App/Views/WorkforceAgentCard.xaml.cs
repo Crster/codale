@@ -109,24 +109,60 @@ public sealed partial class WorkforceAgentCard : UserControl
         }
     }
 
-    /// <summary>Show a one-line activity preview with only the executable for commands.</summary>
+    private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas");
+
+    /// <summary>
+    /// The activity line. A command shows whole on a small card - parsed and coloured the way the task
+    /// peek shows it, one command per line - and as just its program on a grown one, like the chat's
+    /// "Running" row; the conversation below already carries the full text.
+    /// </summary>
     private void UpdateStatusLine()
     {
         var status = Agent?.StatusText ?? "";
-        if (status.StartsWith("Running ", StringComparison.Ordinal) && status.Length > "Running ".Length)
+        const string prefix = "Running ";
+
+        // Clear first: the attached property only redraws when its value changes.
+        CommandText.SetCommand(StatusLine, null);
+        StatusLine.ClearValue(TextBlock.FontFamilyProperty);
+
+        if (status.StartsWith(prefix, StringComparison.Ordinal) && status.Length > prefix.Length)
         {
+            var command = status[prefix.Length..];
             StatusPrefix.Visibility = Visibility.Visible;
-            var command = status["Running ".Length..];
-            var summary = ShellCommandSummary.Shorten(command);
-            var parsed = ReadableShellCommand.Parse(summary);
-            StatusLine.Text = parsed.Lines.SelectMany(line => line.Parts)
-                .FirstOrDefault(part => part.Kind == CommandPartKind.Program).Text ?? summary;
+            if (IsExpanded)
+            {
+                SetStatusWrapping(wrap: false);
+                StatusLine.Text = ProgramOf(command);
+            }
+            else
+            {
+                SetStatusWrapping(wrap: true);
+                StatusLine.FontFamily = MonoFont;
+                CommandText.SetCommand(StatusLine, command);
+            }
         }
         else
         {
             StatusPrefix.Visibility = Visibility.Collapsed;
+            SetStatusWrapping(wrap: false);
             StatusLine.Text = status;
         }
+    }
+
+    private void SetStatusWrapping(bool wrap)
+    {
+        StatusLine.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        StatusLine.TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+        StatusLine.VerticalAlignment = wrap ? VerticalAlignment.Top : VerticalAlignment.Center;
+        StatusPrefix.VerticalAlignment = wrap ? VerticalAlignment.Top : VerticalAlignment.Center;
+    }
+
+    /// <summary>The program a command runs, wrapper peeled; the shortened command when none is found.</summary>
+    private static string ProgramOf(string command)
+    {
+        var program = ReadableShellCommand.Parse(command).Lines.SelectMany(line => line.Parts)
+            .FirstOrDefault(part => part.Kind == CommandPartKind.Program).Text;
+        return program is { Length: > 0 } ? program : ShellCommandSummary.Shorten(command);
     }
 
     private void OnStepLoaded(object sender, RoutedEventArgs e)
@@ -218,6 +254,7 @@ public sealed partial class WorkforceAgentCard : UserControl
             Tokens.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
             _wide = null;
             Arrange(ActualWidth);
+            UpdateStatusLine();
             if (value) Wash.Opacity = 0;
             GrowHint.Glyph = ((char)(value ? 0xE73F : 0xE740)).ToString();
         }

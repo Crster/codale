@@ -304,6 +304,8 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="StatusPrefix" VerticalAlignment="Center" FontSize="12" Visibility="Collapsed" Text="Running" />
+                                <!--  Small: the whole command, coloured and one command per line as the peek shows it.
+                                      Grown: just the program, as the chat's "Running" row does.  -->
                                 <Border x:Name="StatusHover" Grid.Column="1" Background="Transparent" ToolTipService.ToolTip="{x:Bind Agent.StatusText, Mode=OneWay}">
                                     <TextBlock
                                         x:Name="StatusLine"
