@@ -31,6 +31,6 @@ public sealed class CodexManagerArgumentsTests
         // Codex's sandbox note made the manager report "the workspace is read-only" instead of delegating the change.
         Assert.Contains("include_permissions_instructions=false", Arguments(WorkforceSessionAccess.Manager));
         Assert.DoesNotContain("include_permissions_instructions=false", Arguments(WorkforceSessionAccess.Specialist));
-        Assert.Contains("every specialist has full read and write access", Workforce.WorkforceRole.Manager.Instructions);
+        Assert.Contains("Every specialist has full read and write access", Workforce.WorkforceRole.Manager.Instructions);
     }
 }

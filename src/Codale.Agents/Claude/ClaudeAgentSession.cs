@@ -53,6 +53,31 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
             throw new InvalidOperationException("Session already started.");
         }
 
+        string? systemPromptAppendPath = null;
+        try
+        {
+            if (_options.SystemPromptAppend is { Length: > 0 } append)
+            {
+                // Workforce instructions can exceed Windows' command-line limit.
+                systemPromptAppendPath = Path.GetTempFileName();
+                await File.WriteAllTextAsync(systemPromptAppendPath, append, ct).ConfigureAwait(false);
+            }
+
+            await StartProcessAsync(systemPromptAppendPath, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Claude reads the file at startup, before answering initialize.
+            if (systemPromptAppendPath is not null)
+            {
+                try { File.Delete(systemPromptAppendPath); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    private async Task StartProcessAsync(string? systemPromptAppendPath, CancellationToken ct)
+    {
         // A cmd.exe shim re-parses the command line, so a model name carrying `&` or `%` would run as a command.
         if (CliLocator.IsShim(_options.Executable) && _options.Model is { } model &&
             model.IndexOfAny(['&', '|', '<', '>', '^', '%', '"', '\r', '\n']) >= 0)
@@ -76,7 +101,7 @@ public sealed class ClaudeAgentSession(ClaudeSessionOptions options) : IAgentSes
             StandardErrorEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
         };
 
-        foreach (var arg in _options.BuildArguments())
+        foreach (var arg in _options.BuildArguments(systemPromptAppendPath))
         {
             startInfo.ArgumentList.Add(arg);
         }

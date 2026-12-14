@@ -95,7 +95,7 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh", "max",
     /// <summary>Ask the CLI to predict the next user prompt after each turn (the initialize request's promptSuggestions).</summary>
     public bool PromptSuggestions { get; init; }
 
-    internal IReadOnlyList<string> BuildArguments()
+    internal IReadOnlyList<string> BuildArguments(string? systemPromptAppendPath = null)
     {
         var args = new List<string>
         {
@@ -143,11 +143,8 @@ with(StringComparer.Ordinal),         "low", "medium", "high", "xhigh", "max",
             args.Add(model);
         }
 
-        if (SystemPromptAppend is { Length: > 0 } append)
-        {
-            args.Add("--append-system-prompt");
-            args.Add(append);
-        }
+        if (systemPromptAppendPath is not null)
+            args.AddRange(["--append-system-prompt-file", systemPromptAppendPath]);
 
         if (Effort is { Length: > 0 } effort)
         {
