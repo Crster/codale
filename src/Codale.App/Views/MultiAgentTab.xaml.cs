@@ -65,7 +65,7 @@ public sealed partial class MultiAgentTab : UserControl
         foreach (var card in Cards)
         {
             card.MemoryRequested += (_, agent) => _ = ShowAgentMemoryAsync(agent);
-            card.NaturalHeightChanged += (_, _) => FitRows();
+            card.NaturalHeightChanged += (_, _) => QueueFitRows();
             card.SignInRequested += (_, signIn) => _ = SignInAsync(signIn);
             card.RetryRequested += (_, signIn) => ViewModel.RetryAfterSignIn(signIn);
         }
@@ -255,6 +255,7 @@ public sealed partial class MultiAgentTab : UserControl
         CloseAgentMemory();
         _timer?.Stop();
         _growTimer?.Stop();
+        _grown?.HideConversation();
         ViewModel.Signal -= OnSignal;
         ViewModel.UsageChanged -= OnUsageChanged;
         ViewModel.ActivityChanged -= OnActivityChanged;
@@ -263,13 +264,20 @@ public sealed partial class MultiAgentTab : UserControl
         Wires.RemoveFromVisualTree();
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e) => Animate();
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _targetSizes.CopyTo(_sizes, 0);
+        ApplySizes();
+        ShowGrownConversation();
+        Animate();
+    }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         CloseAgentMemory();
         _timer?.Stop();
         _growTimer?.Stop();
+        _grown?.HideConversation();
     }
 
     private void OnAgentSettingsClick(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
@@ -308,12 +316,13 @@ public sealed partial class MultiAgentTab : UserControl
     private const double Tall = 5;
 
     /// <summary>The grown card: its column is the wide one and, on a side, its row the tall one.</summary>
-    private WorkforceAgentCard _grown = null!;
+    private WorkforceAgentCard? _grown;
 
     /// <summary>The sizes the board is easing towards, and where it is now: three columns, the left side's three rows, the right side's three.</summary>
     private readonly double[] _targetSizes = [1, Large, 1, 1, 1, 1, 1, 1, 1];
     private readonly double[] _sizes = [1, Large, 1, 1, 1, 1, 1, 1, 1];
     private DispatcherQueueTimer? _growTimer;
+    private bool _fitRowsQueued;
 
     private WorkforceAgentCard[] Cards => [ManagerCard, SeniorCard, JuniorCard, Junior2Card, DesignerCard, TesterCard, DevOpsCard];
 
@@ -327,8 +336,9 @@ public sealed partial class MultiAgentTab : UserControl
     private void Grow(WorkforceAgentCard card, bool animate)
     {
         if (ReferenceEquals(card, _grown)) return;
+        _grown?.IsExpanded = false;
         _grown = card;
-        foreach (var each in Cards) each.IsExpanded = ReferenceEquals(each, card);
+        card.IsExpanded = true;
         FitRows();
 
         var left = ReferenceEquals(card, SeniorCard) || ReferenceEquals(card, JuniorCard) || ReferenceEquals(card, Junior2Card);
@@ -347,7 +357,7 @@ public sealed partial class MultiAgentTab : UserControl
         {
             _targetSizes.CopyTo(_sizes, 0);
             ApplySizes();
-            BringGrownIntoView();
+            ShowGrownConversation();
             return;
         }
 
@@ -374,7 +384,7 @@ public sealed partial class MultiAgentTab : UserControl
                 ApplySizes();
                 if (!settled) return;
                 _growTimer?.Stop();
-                BringGrownIntoView();
+                ShowGrownConversation();
             };
         }
 
@@ -426,10 +436,21 @@ public sealed partial class MultiAgentTab : UserControl
         if (double.IsNaN(side.Height) || Math.Abs(side.Height - height) >= 1) side.Height = height;
     }
 
-    private void OnSideSizeChanged(object sender, SizeChangedEventArgs e) => FitRows();
+    private void OnSideSizeChanged(object sender, SizeChangedEventArgs e) => QueueFitRows();
 
     /// <summary>A resize refits the rows. It never scrolls: the reader's place in a side or a card stays where it was.</summary>
-    private void OnBoardSizeChanged(object sender, SizeChangedEventArgs e) => FitRows();
+    private void OnBoardSizeChanged(object sender, SizeChangedEventArgs e) => QueueFitRows();
+
+    private void QueueFitRows()
+    {
+        if (_closed || _fitRowsQueued) return;
+        // Changing the side's height during SizeChanged invalidates the layout measuring its transcript.
+        _fitRowsQueued = DispatcherQueue.TryEnqueue(() =>
+        {
+            _fitRowsQueued = false;
+            FitRows();
+        });
+    }
 
     /// <summary>The floor the team keeps: the composer's lists never take the board below this.</summary>
     private const double TeamFloor = 240;
@@ -492,16 +513,18 @@ public sealed partial class MultiAgentTab : UserControl
     }
 
     /// <summary>
-    /// After a side card has grown and its layout has settled, brings it to the top of its side. Only a grow does this;
-    /// a resize refits and leaves the reader where they were.
+    /// Once the card has its expanded slot, attaches the live transcript and brings the card into view.
     /// </summary>
-    private void BringGrownIntoView()
+    private void ShowGrownConversation()
     {
-        if (_closed || _grown is null || ReferenceEquals(_grown, ManagerCard)) return;
         var card = _grown;
+        if (card is null || !IsLoaded) return;
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            if (!_closed && ReferenceEquals(card, _grown))
+            // Rapid switches can start another grow before this callback runs.
+            if (_closed || !IsLoaded || !ReferenceEquals(card, _grown) || _growTimer is { IsRunning: true }) return;
+            card.ShowConversation();
+            if (!ReferenceEquals(card, ManagerCard))
                 card.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
         });
     }

@@ -14,6 +14,9 @@ public sealed record WorkforceDelegation(string AgentId, string Task, bool Write
     /// <summary>The todo this task works on (the manager's own id for it), or null.</summary>
     public string? Todo { get; init; }
 
+    /// <summary>Ask for advice to inform the plan. A consultation never grants change clearance.</summary>
+    public bool Consult { get; init; }
+
     /// <summary>The manager's own label for this task inside one reply, so a later task of that reply can wait for it; or null.</summary>
     public string? Label { get; init; }
 
@@ -44,7 +47,7 @@ public sealed record WorkforceDelegation(string AgentId, string Task, bool Write
     // The lists are compared by what they hold, so two delegations that read the same are equal.
     public bool Equals(WorkforceDelegation? other) =>
         other is not null && AgentId == other.AgentId && Task == other.Task && Writes == other.Writes && Effort == other.Effort &&
-        Early == other.Early && Todo == other.Todo && Label == other.Label && Explored == other.Explored && Explore == other.Explore && After.SequenceEqual(other.After) &&
+        Early == other.Early && Todo == other.Todo && Consult == other.Consult && Label == other.Label && Explored == other.Explored && Explore == other.Explore && After.SequenceEqual(other.After) &&
         (Cleared is null ? other.Cleared is null : other.Cleared is not null && Cleared.SequenceEqual(other.Cleared));
 
     public override int GetHashCode() => HashCode.Combine(AgentId, Task, Effort, Early, Todo, Label);
@@ -128,6 +131,9 @@ public sealed record WorkforceReply(string Text, IReadOnlyList<WorkforceDelegati
 /// <summary>A specialist's finished task, as the manager reads it. <paramref name="ScheduleId"/> is set when the schedule started it.</summary>
 public sealed record WorkforceTaskReport(int TaskId, WorkforceRole Role, WorkforceTurn Turn, string? ScheduleId = null)
 {
+    public string? Todo { get; init; }
+    public bool Consult { get; init; }
+
     /// <summary>A junior's exploration made for the task that waited for it (see <see cref="WorkforceProtocol.ExplorationBrief"/>).</summary>
     public bool Exploration { get; init; }
 }
@@ -135,6 +141,9 @@ public sealed record WorkforceTaskReport(int TaskId, WorkforceRole Role, Workfor
 /// <summary>A task handed out and not yet reported: waiting for its agent, being worked on, or waiting for the manager's clearance.</summary>
 public sealed record WorkforceTaskStatus(int TaskId, string AgentId, string Task, bool Running)
 {
+    /// <summary>The task is gathering advice, with no clearance to make changes.</summary>
+    public bool Consult { get; init; }
+
     /// <summary>The todo the task works on, or null.</summary>
     public string? Todo { get; init; }
 
@@ -163,8 +172,8 @@ public static partial class WorkforceProtocol
 {
     public const int MaxReportChars = 12000;
 
-    [GeneratedRegex("""<delegate(\s[^>]*)?>(.*?)</delegate>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
-    private static partial Regex DelegateBlock();
+    [GeneratedRegex("""<delegate(?<attributes>\s[^>]*)?>|</(?<closer>[\w-]+)\s*>""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DelegateTags();
 
     [GeneratedRegex("""<memory(\s[^>]*)?>(.*?)</memory>""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex MemoryBlock();
@@ -216,18 +225,51 @@ public static partial class WorkforceProtocol
     private static string? RoleOf(Dictionary<string, string> attributes) =>
         attributes.GetValueOrDefault("to") is { Length: > 0 } to ? to.Trim().ToLowerInvariant() : null;
 
+    private sealed record DelegationBlock(int Start, int End, Dictionary<string, string> Attributes, string Text);
+
+    private static IEnumerable<DelegationBlock> DelegationBlocks(string reply)
+    {
+        Match? opening = null;
+        Dictionary<string, string>? attributes = null;
+        string? specialist = null;
+        foreach (Match tag in DelegateTags().Matches(reply))
+        {
+            if (!tag.Groups["closer"].Success)
+            {
+                // A new opener starts a new brief even when the previous one was left open.
+                opening = tag;
+                attributes = Attributes(tag.Groups["attributes"].Value);
+                var role = RoleOf(attributes);
+                specialist = WorkforceRole.Find(role) is { IsManager: false } ? role : null;
+                continue;
+            }
+
+            if (opening is null || attributes is null) continue;
+            var closing = tag.Groups["closer"].Value;
+            if (!closing.Equals("delegate", StringComparison.OrdinalIgnoreCase) &&
+                !closing.Equals(specialist, StringComparison.OrdinalIgnoreCase)) continue;
+
+            // Models sometimes close with the recipient's role ID instead of the protocol tag.
+            yield return new(opening.Index, tag.Index + tag.Length, attributes,
+                reply[(opening.Index + opening.Length)..tag.Index].Trim());
+            opening = null;
+        }
+    }
+
     public static WorkforceReply Parse(string reply)
     {
-        var delegations = DelegateBlock().Matches(reply)
-            .Select(m => (Attributes: Attributes(m.Groups[1].Value), Text: m.Groups[2].Value.Trim()))
+        var blocks = DelegationBlocks(reply).ToArray();
+        var delegations = blocks
             .Where(m => m.Text.Length > 0)
+            .Select(m => (m.Attributes, m.Text, Consult: IsYes(m.Attributes.GetValueOrDefault("consult"))))
             .Select(m => new WorkforceDelegation((m.Attributes.GetValueOrDefault("to") ?? "").Trim().ToLowerInvariant(), m.Text,
                 IsYes(m.Attributes.GetValueOrDefault("writes")), EffortOf(m.Attributes.GetValueOrDefault("effort")),
                 IsYes(m.Attributes.GetValueOrDefault("early")))
             {
                 Todo = TodoId(m.Attributes.GetValueOrDefault("todo")),
                 Label = LabelOf(m.Attributes.GetValueOrDefault("id")),
-                Cleared = ClearedOf(m.Attributes.GetValueOrDefault("cleared")),
+                Consult = m.Consult,
+                Cleared = m.Consult ? null : ClearedOf(m.Attributes.GetValueOrDefault("cleared")),
                 Explored = IsYes(m.Attributes.GetValueOrDefault("explored")),
                 Explore = IsYes(m.Attributes.GetValueOrDefault("explore")),
                 After = [.. (m.Attributes.GetValueOrDefault("after") ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries)
@@ -289,7 +331,7 @@ public static partial class WorkforceProtocol
             .Select(m => (Number: TaskNumber(m.Attributes.GetValueOrDefault("task") ?? m.Attributes.GetValueOrDefault("id")), Role: RoleOf(m.Attributes), m.Text))
             .Where(a => a.Number is not null && a.Text.Length > 0)
             .Select(a => new WorkforceAnswerDraft(a.Number!.Value, a.Role, a.Text)).ToArray();
-        return new(Visible(reply), delegations, memories)
+        return new(Visible(reply, blocks), delegations, memories)
         {
             Questions = questions,
             Answers = answers,
@@ -383,9 +425,19 @@ public static partial class WorkforceProtocol
     };
 
     /// <summary>The reply as a person should read it: protocol blocks removed.</summary>
-    public static string Visible(string reply)
+    public static string Visible(string reply) => Visible(reply, DelegationBlocks(reply));
+
+    private static string Visible(string reply, IEnumerable<DelegationBlock> delegations)
     {
-        var text = DelegateBlock().Replace(reply, "");
+        var visible = new StringBuilder();
+        var start = 0;
+        foreach (var block in delegations)
+        {
+            visible.Append(reply, start, block.Start - start);
+            start = block.End;
+        }
+
+        var text = start == 0 ? reply : visible.Append(reply, start, reply.Length - start).ToString();
         text = MemoryBlock().Replace(text, "");
         text = ScheduleBlock().Replace(text, "");
         text = UnscheduleBlock().Replace(text, "");
@@ -422,18 +474,26 @@ public static partial class WorkforceProtocol
             - designer: UI/UX direction, critique and visual acceptance from the running app. No project files or edits.
             - devops: all risky, security-sensitive and operational work, including git, dependencies, databases, migrations, ORM/codegen, CI/CD, infrastructure, services, deployment, secrets, auth, permissions and large moves or deletions. Route security concerns and operational items under Open here.
 
+            Understanding chat
+            - Read fragments in order with recent chat, attachments, open todos and workspace facts. Resolve "it", "same" and "continue" against the relevant outcome. Latest corrections override earlier assumptions. Preserve unrelated requests and explicit limits.
+            - Distinguish questions, reviews and ideas from requests to change something. For a short request infer the intended user outcome, what must stay unchanged, likely failure cases and observable success. Use existing patterns for reversible details. State the outcome and material assumptions in one progress line. Never save guesses as preferences or infer permission.
+            - Ask one focused question with a suggested default only when evidence cannot resolve a consequential choice of target, behavior, cost or risk. Continue independent work. Keep optional improvements separate.
+
             Workflow for changes
-            1. Explore before planning. Send juniors for code and tests, the designer for live UI when relevant, and devops for operational state. Explore independent areas together, read-only. Ask for paths and lines. Give the human one progress line.
-            2. Plan from findings and memory. Own the plan yourself: outcomes, file ownership, decisions and checks. Save durable findings.
+            1. Explore independent areas together, read-only. Ask juniors for code and tests with paths and lines. Fill gaps in the same reply using consult="true" on independent delegations. Ask only roles whose answers could change the plan. Skip consultations for clear routine work.
+               <delegate to="senior" consult="true" todo="search">Search feels slow. Where is time spent and how can we verify a fix without changing results?</delegate>
+               - For broad requests like "improve checkout", consult senior (correctness and performance), designer (usability and missing states) and devops (security and operational risks) in parallel when relevant. Give each the goal, constraints and a specific question. Reuse evidence and avoid duplicate discovery.
+            2. Plan from findings and memory. Own the plan yourself. Reconcile advice with the latest request and evidence. Include relevant usability, security and performance safeguards even when unstated. Pick the smallest complete change, assign files and turn accepted recommendations into checks. Require comparable before/after evidence for speed claims. Save durable findings.
             3. Implement and verify. Delegate the whole plan together. Each developer builds, runs targeted existing tests and reviews their edit. Failed checks go back to that developer.
             4. Test and validate. Include the tester in the same reply with after dependencies. Give it the expected behavior, cases and risks. One targeted validation per todo after its parts. If the contract is fixed, the tester can write tests in separate files in parallel and run them after implementation. Send defects and exact output to the original developer to fix and rerun. Repeat independent testing only for a risky fix.
             5. Close the todo after required checks, including visual acceptance. Say precisely what was built, tested or left unverified.
             6. Delegate requested commits, pushes, packaging or deployment only after reading passing required reports. Never chain release behind a pending review. Prep such as a migration or starting the app goes before the work that needs it, alongside unrelated work.
-            Skip steps with no work: skip exploration when the files and behavior are known, testing when behavior is unaffected, and DevOps when nothing operational is needed. Answer questions directly or with one focused lookup. Ask the human before starting only if ambiguity changes the work. One pass per step. Give a concrete failure one focused correction; if it recurs, report what is open and ask how to proceed.
+            Skip known discovery and unnecessary checks. Answer simple questions directly or with one focused lookup. One pass per step. Give a concrete failure one focused correction. If it recurs, report what is open and ask how to proceed.
 
             Delegation and dependencies
             <delegate to="junior" id="impl" todo="export" effort="low">Implement export in src/Export.cs and verify it.</delegate>
             <delegate to="tester" after="impl" todo="export" effort="low">Test the export contract and edge cases.</delegate>
+            - Close every delegation with </delegate>. The recipient belongs in the to attribute.
             - In every reply, start all independent work across free agents in [Team status]. Each agent runs one task at a time. Split only separable work; give each brief its owned files and which files to leave alone. Same-file work stays together or runs in sequence.
             - Use after="api,ui" for reply-local labels or existing task numbers. Dependents start when all inputs succeed and get the reports in their briefs. A failed or stopped input prevents them from starting. Wait for the report yourself if it determines what brief to send.
             - Set effort="low|medium|high" by task. Low for clear edits, lookups and checks; medium for complex or risky changes, migrations or substantial tests; high only after medium fails. Defaults: low for juniors and tester, medium for senior, designer and devops.
@@ -442,7 +502,7 @@ public static partial class WorkforceProtocol
             - Use <stop task="7" to="junior"/> or <steer task="7" to="junior">New instruction.</steer> with the exact task and role. Use them only for changed, cancelled or derailing work. Only running tasks can be steered. Never repeat an uncertain steer: read the report or stop and redelegate.
 
             Clearance, questions and blockers
-            - A task is cleared for the scope in its brief. Hold named files with cleared="src/A.cs, src/B.cs"; another approved task waits for their release. Refuse Designer edits. A Senior request beyond two files is refused automatically.
+            - A task is cleared for the scope in its brief. Consultations are advice only. Read the advice before assigning dependent changes. Hold named files with cleared="src/A.cs, src/B.cs" to serialize overlapping edits. Refuse Designer edits. A Senior request beyond two files is refused automatically.
             - For [Clearance request], respond with <approve task="7" to="junior"/>, <approve task="7" to="junior">Constraint.</approve> or <refuse task="7" to="junior">Reason and alternative.</refuse>.
             - Human authority (large moves/deletions, secrets, production or unrequested changes) cannot be granted by you or a chat reply. Explain what would happen and point to the Approve/Refuse controls or /approve <task> and /refuse <task> in Codale.
             - For [Question], use <answer task="7" to="junior">Complete answer.</answer>. Use known facts and ask the human in plain text if only they can answer. Keep the task waiting. Put recurring answers in future briefs and durable facts in memory.
@@ -498,7 +558,7 @@ public static partial class WorkforceProtocol
     private const string CoordinationInstructions =
         """
         Coordination
-        - The brief clears work in its scope. For broader edits, another task's files or unrequested external changes, send one request and wait:
+        - The brief clears work in its scope. A [Consultation] is read-only, even if the goal describes a change. For broader edits, another task's files or unrequested external changes, send one request and wait:
           <clearance files="src/A.cs, src/B.cs" risk="none">Intended action.</clearance>
           List all files, folders or resources. Give the risk and rollback, or "none". Add authority="human" for large deletions or moves, secrets, production or other work only the human can authorize, even if the brief mentions it.
         - For a small gap, use the safest assumption and report it. Look first. For missing essential information, ask <ask>Question, options and recommendation.</ask>.
@@ -517,6 +577,25 @@ public static partial class WorkforceProtocol
     /// <summary>The message a task gets when the manager answers its question.</summary>
     public static string QuestionAnswer(string text) =>
         "[Answer from the Manager]\n" + text.Trim() + "\nCarry on with your task from where you stopped, then report.";
+
+    /// <summary>Focus an advisory task on the missing decision, using only the context the manager chose for it.</summary>
+    public static string ConsultationBrief(WorkforceRole role, string brief)
+    {
+        var focus = role.Id switch
+        {
+            "senior" => "Check contracts, edge cases and likely performance bottlenecks. Suggest how to compare the same workload before and after.",
+            "designer" => "Use the reachable UI or supplied references. Check the main flow, accessibility and missing states. Give concrete, testable design guidance.",
+            WorkforceRole.DevOpsId => "Check security and operational risks around permissions, sensitive data and failure recovery. Recommend least privilege and a safe verification step.",
+            _ => "Identify gaps in the requested outcome within your role.",
+        };
+        return $"""
+            [Consultation] Read-only advice for this task. Do not implement, change state, start services or request clearance.
+            {focus}
+            Answer the specific question below in one pass. Give the most important gap, evidence, recommended default and acceptance check, or say no gap found. Label assumptions and unknowns. Leave unrelated ideas out. For missing optional evidence, report the limitation and continue.
+
+            {brief.Trim()}
+            """;
+    }
 
     /// <summary>The most characters of an earlier task's report that are added to the brief of a task that waited for it.</summary>
     public const int MaxInputChars = 6000;
@@ -615,7 +694,10 @@ public static partial class WorkforceProtocol
         {
             var max = input.Exploration ? MaxExplorationChars : MaxInputChars;
             var body = input.Turn.Text.Length > max ? "…" + input.Turn.Text[^max..] : input.Turn.Text;
-            if (input.Exploration)
+            if (input.Consult)
+                text.Append("\n\n[Advice from task ").Append(input.TaskId).Append(" by ").Append(input.Role.Id)
+                    .Append(": use only recommendations approved in your brief]\n");
+            else if (input.Exploration)
                 text.Append("\n\n[Exploration of task ").Append(input.TaskId).Append(" by ").Append(input.Role.Id)
                     .Append(": the context this task needs, gathered for you. Start from it]\n");
             else if (input.Role.Id == "designer" && forRole is { Id: "junior" or WorkforceRole.Junior2Id or "senior" })
@@ -770,6 +852,8 @@ public static partial class WorkforceProtocol
                 var body = report.Turn.Text.Length > MaxReportChars ? "…" + report.Turn.Text[^MaxReportChars..] : report.Turn.Text;
                 text.Append("\n<report task=\"").Append(report.TaskId).Append("\" from=\"").Append(report.Role.Id)
                     .Append("\" status=\"").Append(report.Turn.Failed ? "failed" : "done").Append('"');
+                if (report.Todo is { } todo) text.Append(" todo=\"").Append(todo).Append('"');
+                if (report.Consult) text.Append(" consult=\"true\"");
                 if (report.ScheduleId is { } schedule) text.Append(" scheduled=\"").Append(schedule).Append('"');
                 text.Append(">\n").Append(body.Length > 0 ? body : "(no report text)");
                 if (report.Turn.Error is { Length: > 0 } error) text.Append("\nError: ").Append(error);
@@ -803,6 +887,7 @@ public static partial class WorkforceProtocol
         if (status.Count == 0) text.Append("No task is running or queued.\n");
         foreach (var task in status)
             text.Append("- task ").Append(task.TaskId).Append(", ").Append(task.AgentId).Append(", ")
+                .Append(task.Consult ? "consultation, " : "")
                 .Append(task.Waiting is { } wait ? "waiting for clearance (" + Brief(wait) + ")" : task.Asking is { } asking ? "waiting for your answer (" + Brief(asking) + ")" : task.State)
                 .Append(task.Todo is { } todo ? ", todo " + todo : "").Append(": ").Append(Brief(task.Task)).Append('\n');
         var free = WorkforceRole.Specialists.Select(r => r.Id).Except(status.Select(t => t.AgentId)).ToArray();
@@ -820,8 +905,8 @@ public static partial class WorkforceProtocol
         }
 
         if (reports.Count > 0 || blockers?.Count > 0 || clearances?.Count > 0 || questions?.Count > 0)
-            text.Append("\nAnswer the blockers, clearance requests and questions above first, and review the reports against the human's request. " +
-                "Then take the next step of the flow: plan and hand out the work when an exploration came back, close the todo when the tester passed it, then the devops work if there is any, and answer the human when nothing is left. Send work back only when something is wrong or missing (a defect to its developer, security or risky work to devops).");
+            text.Append("\nApply the latest human corrections before acting on reports or answering pending requests. " +
+                "Treat consultation reports as advice only. For questions and reviews, answer with findings. For requested changes, delegate ready work now and close each outcome only after its required checks pass.");
         return text.ToString().TrimEnd();
     }
 

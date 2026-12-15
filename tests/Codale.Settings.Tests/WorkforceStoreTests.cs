@@ -1,4 +1,5 @@
 using Codale.Agents.Workforce;
+using Codale.Workspace;
 
 namespace Codale.Settings.Tests;
 
@@ -148,7 +149,11 @@ public sealed class WorkforceStoreTests
         {
             var store = Store(database, root);
             store.AppendLines(Shop, [.. Enumerable.Range(1, 30).Select(i => new WorkforceSavedLine("manager", "Manager", "Manager", "line " + i, false, "manager", "") { Seq = i })]);
-            store.AppendLines(Shop, [new WorkforceSavedLine("senior", "Report", "Senior Developer", new string('x', 20000), false, "senior", "") { Seq = 31 }]);
+            store.AppendLines(Shop,
+            [
+                new WorkforceSavedLine("senior", "Report", "Senior Developer", "Specialist report", false, "senior", "") { Seq = 31 },
+                new WorkforceSavedLine("manager", "Step", "", "Manager tool call", false, "manager", "") { Seq = 32 },
+            ]);
             store.SaveCliSessions(Shop, [new("manager", "session-1", "KEY")]);
         }
 
@@ -161,7 +166,7 @@ public sealed class WorkforceStoreTests
         var earlier = later.LinesBefore(Shop, "manager", recent[0].Seq, 15);
         Assert.Equal(Enumerable.Range(6, 15).Select(i => "line " + i), earlier.Select(l => l.Text));
         Assert.Equal(5, later.LinesBefore(Shop, "manager", earlier[0].Seq, 15).Count);
-        Assert.True(Assert.Single(later.RecentLines(Shop, "senior", 10)).Text.Length < 13000);
+        Assert.Empty(later.RecentLines(Shop, "senior", 10));
         Assert.Equal(new WorkforceSavedSession("manager", "session-1", "KEY"), Assert.Single(later.LoadCliSessions(Shop)));
 
         // Another project has its own, empty session.
@@ -194,16 +199,38 @@ public sealed class WorkforceStoreTests
     });
 
     [Fact]
-    public void Old_lines_are_dropped_once_an_agent_has_too_many() => InTemp(root =>
+    public void Old_messages_are_dropped_once_the_manager_has_too_many() => InTemp(root =>
     {
         using var database = new ApplicationDatabase(root);
         var store = Store(database, root);
         var total = WorkforceStore.MaxStoredLines + 250;
-        store.AppendLines(Shop, [.. Enumerable.Range(1, total).Select(i => new WorkforceSavedLine("junior", "Step", "", "step " + i, false, "junior", "") { Seq = i })]);
+        store.AppendLines(Shop, [.. Enumerable.Range(1, total).Select(i => new WorkforceSavedLine("manager", "Manager", "Manager", "reply " + i, false, "manager", "") { Seq = i })]);
 
-        var all = store.RecentLines(Shop, "junior", int.MaxValue);
+        var all = store.RecentLines(Shop, "manager", int.MaxValue);
         Assert.Equal(WorkforceStore.MaxStoredLines, all.Count);
-        Assert.Equal("step " + total, all[^1].Text);
+        Assert.Equal("reply " + total, all[^1].Text);
+    });
+
+    [Fact]
+    public void Opening_an_existing_conversation_keeps_manager_messages_and_removes_old_activity() => InTemp(root =>
+    {
+        using var database = new ApplicationDatabase(root);
+        var workspace = Path.Combine(root, "workspaces", "shop");
+        WorkforceSavedLine[] lines =
+        [
+            new("manager", "Human", "You", "Build it", false, "human", "") { Seq = 1 },
+            new("manager", "Report", "Senior reported back", "Details", true, "senior", "") { Seq = 2 },
+            new("senior", "Step", "", "Read a file", false, "senior", "") { Seq = 3 },
+            new("manager", "Manager", "Manager", "Done", false, "manager", "") { Seq = 4 },
+        ];
+        WorkspaceDb.Use(workspace, db => db.Record<WorkforceSavedLine>().PutMany(
+            lines.Select(line => KeyValuePair.Create(FormattableString.Invariant($"{line.AgentId}/{line.Seq:D20}"), line))));
+
+        var store = Store(database, root);
+        var latest = Assert.Single(store.RecentLines(Shop, "manager", 1));
+        Assert.Equal("Done", latest.Text);
+        Assert.Equal("Build it", Assert.Single(store.LinesBefore(Shop, "manager", latest.Seq, 1)).Text);
+        Assert.Equal(2, WorkspaceDb.Use(workspace, db => db.Record<WorkforceSavedLine>().Keys().Count));
     });
 
     [Fact]

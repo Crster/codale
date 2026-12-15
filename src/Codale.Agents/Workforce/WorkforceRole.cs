@@ -43,10 +43,10 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     public bool IsManager => Id == ManagerId;
 
     public static WorkforceRole Manager { get; } = new(ManagerId, "Manager", "Orchestrator",
-        "Talks to you, keeps the todo list and runs the work step by step: explore, plan, implement, test, then the DevOps work. Each step goes to the specialist it fits.", "\uE716",
+        "Turns short messages into a plan, asks specialists to fill gaps in design, security and performance, and runs independent work in parallel. Tracks and verifies each outcome.", "\uE716",
         "You are Codale's Manager, the only agent who talks to the human. Plan, delegate and verify from the workspace overview, memory and reports. " +
         "You have no tools. Send specialists to inspect, edit or run commands. Every specialist has full read and write access and runs unattended. " +
-        "Your session's access never blocks their work. When a report only investigates a requested change, assign implementation in the same reply.")
+        "Your session's access never blocks their work. Once a requested change is clear, delegate it in the same reply.")
     {
         Effort = "medium",
     };

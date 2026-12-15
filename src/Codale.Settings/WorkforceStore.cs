@@ -16,7 +16,7 @@ namespace Codale.Settings;
 /// <item>Codale's application database (outside every workspace): each agent's global memory, which follows it
 /// into every project, and which CLI, account, model and effort each one runs with.</item>
 /// <item>Each workspace's own database: each agent's knowledge of that project, and the team's session there
-/// (every line said, stored one record per line, and the CLI conversation each agent continues).</item>
+/// (the manager's messages with the human, stored one record per line, and its CLI conversation).</item>
 /// </list>
 /// </summary>
 public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedule, IWorkforceTodos
@@ -276,52 +276,70 @@ public sealed partial class WorkforceStore : IWorkforceMemory, IWorkforceSchedul
 
     #region Session
 
-    /// <summary>Lines kept per agent in a project's database; the oldest go once there are this many and a margin more.</summary>
+    /// <summary>Manager messages kept per project; the oldest go once there are this many and a margin more.</summary>
     public const int MaxStoredLines = 2000;
     private const int PruneMargin = 200;
     private const int MaxSavedText = 12000;
+    private const string ManagerMessagesOnlyKey = "workforce.manager-messages-only";
 
     private static string LineKey(string agentId, long seq) => Prefix(agentId) + seq.ToString("D20", CultureInfo.InvariantCulture);
+
+    private static bool IsManagerMessage(WorkforceSavedLine line) =>
+        line.AgentId == WorkforceRole.ManagerId && line.Kind is "Human" or "Manager";
 
     private static WorkforceSavedLine Cut(WorkforceSavedLine line) =>
         line.Text.Length > MaxSavedText ? line with { Text = line.Text[..MaxSavedText] + "\n\n(cut)" } : line;
 
     /// <summary>
-    /// Writes new lines of the session, each as its own record, in one transaction. Only what is new is written,
-    /// so a long session costs no more to save than a short one.
+    /// Appends the manager's exchange with the human in one transaction.
     /// </summary>
     public void AppendLines(string projectPath, IReadOnlyCollection<WorkforceSavedLine> lines)
     {
         if (lines.Count == 0) return;
+        var messages = lines.Where(IsManagerMessage).ToArray();
+        if (messages.Length == 0) return;
         UseWorkspace(projectPath, db =>
         {
+            RemoveLegacyActivity(db);
             db.WriteBatch(batch =>
             {
-                foreach (var line in lines) batch.Put(LineKey(line.AgentId, line.Seq), Cut(line));
+                foreach (var line in messages) batch.Put(LineKey(line.AgentId, line.Seq), Cut(line));
             });
 
             var records = db.Record<WorkforceSavedLine>();
-            foreach (var agentId in lines.Select(line => line.AgentId).Distinct())
-            {
-                var keys = records.Keys(Prefix(agentId));
-                if (keys.Count <= MaxStoredLines + PruneMargin) continue;
-                var stale = keys.Order(StringComparer.Ordinal).Take(keys.Count - MaxStoredLines).ToArray();
-                db.WriteBatch(batch => { foreach (var key in stale) batch.Delete<WorkforceSavedLine>(key); });
-            }
+            var keys = records.Keys(Prefix(WorkforceRole.ManagerId));
+            if (keys.Count <= MaxStoredLines + PruneMargin) return true;
+            var stale = keys.Order(StringComparer.Ordinal).Take(keys.Count - MaxStoredLines).ToArray();
+            db.WriteBatch(batch => { foreach (var key in stale) batch.Delete<WorkforceSavedLine>(key); });
             return true;
         });
     }
 
-    /// <summary>The agent's newest lines in the project, oldest first.</summary>
+    private static void RemoveLegacyActivity(CodaleDatabase db)
+    {
+        if (db.Record<bool>().Key(ManagerMessagesOnlyKey).Get()) return;
+        var managerPrefix = Prefix(WorkforceRole.ManagerId);
+        var records = db.Record<WorkforceSavedLine>();
+        var specialistKeys = records.Keys().Where(key => !key.StartsWith(managerPrefix, StringComparison.Ordinal));
+        var managerActivityKeys = records.FindPrefix(managerPrefix, line => !IsManagerMessage(line)).Select(row => row.Key);
+        db.WriteBatch(batch =>
+        {
+            foreach (var key in specialistKeys.Concat(managerActivityKeys)) batch.Delete<WorkforceSavedLine>(key);
+            batch.Put(ManagerMessagesOnlyKey, true);
+        });
+    }
+
+    /// <summary>The manager's newest messages in the project, oldest first.</summary>
     public IReadOnlyList<WorkforceSavedLine> RecentLines(string projectPath, string agentId, int limit) =>
         LinesBefore(projectPath, agentId, long.MaxValue, limit);
 
-    /// <summary>Up to <paramref name="limit"/> of the agent's lines said before <paramref name="beforeSeq"/>, oldest first.</summary>
+    /// <summary>Up to <paramref name="limit"/> manager messages before <paramref name="beforeSeq"/>, oldest first.</summary>
     public IReadOnlyList<WorkforceSavedLine> LinesBefore(string projectPath, string agentId, long beforeSeq, int limit)
     {
-        if (limit <= 0) return [];
+        if (agentId != WorkforceRole.ManagerId || limit <= 0) return [];
         return UseWorkspace(projectPath, db =>
         {
+            RemoveLegacyActivity(db);
             var records = db.Record<WorkforceSavedLine>();
             var until = beforeSeq == long.MaxValue ? End(Prefix(agentId)) : LineKey(agentId, beforeSeq);
             // Only the keys are listed; just the page asked for is read.

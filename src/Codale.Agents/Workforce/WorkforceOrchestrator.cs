@@ -223,6 +223,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         public string? Todo { get; } = todo;
         public string? Effort { get; } = effort;
         public bool Early { get; } = early;
+        public bool Consult { get; init; }
         public JobState State;
 
         /// <summary>
@@ -504,6 +505,10 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         var body = WorkforceProtocol.ManagerMessage(human, reports, reminders, notes, status, scheduled, _time.GetUtcNow(), _time.LocalTimeZone, todos,
             blockers, clearances, questions);
         var query = string.Join('\n', human.Concat(reminders.Select(r => r.Task)));
+        // Short follow-ups ("also on mobile") can omit every term that identifies the feature.
+        // Use a single open outcome for memory ranking only. Leave ambiguous references to the manager.
+        if (human.Length > 0 && todos.Where(t => t.IsOpen).Take(2).ToArray() is [var outcome])
+            query += "\n" + outcome.Title;
         var prompt = query.Length > 0 ? WorkforceProtocol.WithMemory(body, Recall(manager.Role.MemoryId, query), "") : body;
         Raise(new WorkforceAgentChanged(manager.Role.Id, WorkforceAgentState.Working,
             human.Length > 1 ? $"Reading your {human.Length} messages" : human.Length == 1 ? "Reading your message"
@@ -665,17 +670,20 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
                 var todo = delegation.Todo is { } named ? WorkOnTodoLocked(named, delegation.Task) : null;
                 // The manager sets every specialist's effort per task; the role's own is the fallback when it names none.
-                var job = new Job(id, role, delegation.Task, batch, scheduleId, delegation.Effort, delegation.Early, todo);
+                var job = new Job(id, role, delegation.Task, batch, scheduleId, delegation.Effort, delegation.Early, todo)
+                {
+                    Consult = delegation.Consult,
+                    Cleared = delegation.Cleared,
+                };
                 foreach (var earlier in after) job.After.Add(earlier.Id);
                 // When the manager asks for it, a junior gathers the code first and the heavy role's task starts with its findings in
                 // the brief. Not when the task builds on other reports. It costs a whole agent turn, so it is never added unasked.
                 if (role.PrefersGuides && delegation.Explore && after.Count == 0 && delegation.After.Count == 0)
                     job.After.Add(AddExplorationLocked(role, delegation.Task, batch, scheduleId, todo, added));
-                job.Cleared = delegation.Cleared;
                 if (delegation.Label is { } own) labels[own] = id;
                 _jobs[id] = job;
                 _queue.Add(job);
-                _tasks[id] = new(id, role.Id, delegation.Task, Running: false) { Todo = todo, After = [.. job.After.Order()] };
+                _tasks[id] = new(id, role.Id, delegation.Task, Running: false) { Todo = todo, Consult = job.Consult, After = [.. job.After.Order()] };
                 added.Add(job);
                 _workers.Add(Task.Run(() => RunJobAsync(job)));
             }
@@ -786,7 +794,11 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 // The agent is released only now, after the agent's process has been torn down.
                 // An exploration reports to the task it explored for, not to the manager.
                 if (turn is not null && !job.Exploration)
-                    DeliverLocked(job.Batch, new(job.Id, job.AnsweredBy?.Role ?? job.Role, turn, job.ScheduleId), job.Early || job.Stopping, counted: !job.Early);
+                    DeliverLocked(job.Batch, new(job.Id, job.AnsweredBy?.Role ?? job.Role, turn, job.ScheduleId)
+                    {
+                        Todo = job.Todo,
+                        Consult = job.Consult,
+                    }, job.Early || job.Stopping, counted: !job.Early);
                 _tasks.Remove(job.Id);
                 _jobs.Remove(job.Id);
                 _queue.Remove(job);
@@ -813,7 +825,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                         if (job.Exploration && WorkforceProtocol.WorkspaceFacts(turn.Text) is { } facts)
                             _notes.Add($"[Workspace facts from an exploration] {job.Role.Id} explored for task {follower.Id} ({follower.Role.Id}). Save what is durable:\n{facts}");
                         follower.After.Remove(job.Id);
-                        follower.Inputs.Add(new(job.Id, job.Role, turn) { Exploration = job.Exploration });
+                        follower.Inputs.Add(new(job.Id, job.Role, turn) { Exploration = job.Exploration, Consult = job.Consult });
                         if (_tasks.TryGetValue(follower.Id, out var waiting)) _tasks[follower.Id] = waiting with { After = [.. follower.After.Order()] };
                     }
                     else if (job.Exploration && turn is not null && !job.Stopping)
@@ -897,8 +909,9 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         }
 
         // The brief, then the reports of the tasks it waited for: with its memory, that is all the specialist knows.
+        var brief = job.Consult ? WorkforceProtocol.ConsultationBrief(role, job.Brief) : job.Brief;
         var prompt = WorkforceProtocol.WithMemory(
-            (cleared ? WorkforceProtocol.ClearedInAdvance(job.Cleared!) : "") + WorkforceProtocol.BriefWithResults(job.Brief, inputs, job.Role), notes, "[Task from the Manager]");
+            (cleared ? WorkforceProtocol.ClearedInAdvance(job.Cleared!) : "") + WorkforceProtocol.BriefWithResults(brief, inputs, role), notes, "[Task from the Manager]");
 
         while (true)
         {
@@ -1263,7 +1276,11 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 var pending = new WorkforceClearanceRequest(job.Id, role.Id, draft.Action, draft.Files, draft.Risk, draft.NeedsHuman);
                 job.Clearance = pending;
                 job.Decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (role.PrefersGuides && !draft.NeedsHuman && draft.Files.Count > WorkforceRole.HeavyMaxFiles)
+                if (job.Consult)
+                {
+                    job.Decision.TrySetResult(new(false, "This consultation is read-only. Report the recommendation and checks instead."));
+                }
+                else if (role.PrefersGuides && !draft.NeedsHuman && draft.Files.Count > WorkforceRole.HeavyMaxFiles)
                 {
                     // A heavy role changes at most a short edit itself. Refused at once, without a manager turn:
                     // the agent reports what the work needs, and the manager gives it to a junior from that report.

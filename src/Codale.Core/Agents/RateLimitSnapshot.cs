@@ -25,6 +25,18 @@ public readonly record struct RateLimitSnapshot
     /// <summary>Length of the long window in minutes when the CLI reports it (Codex free plans have one 30-day window); null means weekly.</summary>
     public long? LongWindowMins { get; init; }
 
+    /// <summary>
+    /// The reading as it stands at <paramref name="now"/>: a window whose reset time has passed starts again empty,
+    /// so its last utilisation is no longer true and its reset time is unknown until the CLI reports the next one.
+    /// </summary>
+    public RateLimitSnapshot At(DateTimeOffset now) => this with
+    {
+        FiveHourUtilization = FiveHourResetsAt <= now && FiveHourUtilization is not null ? 0 : FiveHourUtilization,
+        FiveHourResetsAt = FiveHourResetsAt <= now ? null : FiveHourResetsAt,
+        SevenDayUtilization = SevenDayResetsAt <= now && SevenDayUtilization is not null ? 0 : SevenDayUtilization,
+        SevenDayResetsAt = SevenDayResetsAt <= now ? null : SevenDayResetsAt,
+    };
+
     /// <summary>The window closest to exhaustion — what the status bar should lead with.</summary>
     public double? WorstUtilization => new[] { FiveHourUtilization, SevenDayUtilization }
         .Where(u => u is not null)

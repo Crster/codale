@@ -83,6 +83,14 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
     private string? _sessionCli;
 
+    /// <summary>
+    /// Tools a specialist never has a use for: it runs one delegated task unattended, so it starts no agents of its own,
+    /// schedules nothing and reports to the manager in text. Their definitions are sent with every model call, so leaving
+    /// them in makes each call of every task several thousand tokens larger for nothing.
+    /// </summary>
+    internal const string UnattendedDisallowedTools =
+        "Agent,Task,Workflow,ListAgents,SendMessage,ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings,ShareOnboardingGuide";
+
     private async Task<WorkforceTurn> RunTurnAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments,
         string? effortOverride)
     {
@@ -132,7 +140,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                         })],
                         // The role's instructions, then how to use the tools the host gave it.
                         SystemPromptAppend = request.SystemPromptAppend is { Length: > 0 } tools ? instructions + "\n\n" + tools : instructions,
-                        DisallowedTools = string.Join(',', new[] { request.DisallowedTools, "Agent,Task" }.Where(s => !string.IsNullOrEmpty(s))),
+                        DisallowedTools = string.Join(',', new[] { request.DisallowedTools, UnattendedDisallowedTools }.Where(s => !string.IsNullOrEmpty(s))),
                         PromptSuggestions = false,
                     });
                     await _session.StartAsync(ct);
@@ -254,7 +262,10 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
 
         await foreach (var item in session.Events.ReadAllAsync(ct))
         {
-            if (item is AssistantMessageCompleted { Usage: { } tokens } counted) calls[counted.MessageId] = tokens;
+            if (item is AssistantMessageCompleted { Usage: { } tokens } counted) calls[counted.MessageId] = Latest(calls, counted.MessageId, tokens);
+            // The assistant message carries the count from when the call started (a few output tokens). The call's
+            // real output arrives when it stops, so without this a turn's output is reported many times too small.
+            if (item is UsageUpdated { MessageId: { Length: > 0 } call, Usage: var final }) calls[call] = Latest(calls, call, final);
             if (item is TurnCompleted finished) ReportUsage(finished.Usage);
             if (item is SessionEnded) ReportUsage(null);
             switch (item)
@@ -337,6 +348,20 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         }
         return new(string.Join("\n\n", messages), true, error ?? "The CLI stopped before finishing.");
     }
+
+    /// <summary>One call's tokens from every reading of it: each count only grows while the call runs, so the largest is the latest.</summary>
+    private static UsageSnapshot Latest(Dictionary<string, UsageSnapshot> calls, string id, UsageSnapshot next) =>
+        calls.TryGetValue(id, out var seen)
+            ? new UsageSnapshot
+            {
+                InputTokens = Math.Max(seen.InputTokens, next.InputTokens),
+                OutputTokens = Math.Max(seen.OutputTokens, next.OutputTokens),
+                CacheReadInputTokens = Math.Max(seen.CacheReadInputTokens, next.CacheReadInputTokens),
+                CacheCreationInputTokens = Math.Max(seen.CacheCreationInputTokens, next.CacheCreationInputTokens),
+                CacheUsageReported = seen.CacheUsageReported || next.CacheUsageReported,
+                ThinkingTokens = Math.Max(seen.ThinkingTokens, next.ThinkingTokens),
+            }
+            : next;
 
     /// <summary>The refusal Codale's PreToolUse guard gives a background shell: the agent reads it and retries in a terminal.</summary>
     internal static bool IsShellGuardRefusal(PermissionDenied denied) =>

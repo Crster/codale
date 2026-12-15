@@ -86,18 +86,20 @@ public sealed partial class WorkforceAgentCard : UserControl
             value.PropertyChanged += OnAgentPropertyChanged;
             TranscriptToolbar.Visibility = value.Role.IsManager ? Visibility.Visible : Visibility.Collapsed;
             value.SetShowActivity(ShowActivity.IsChecked == true);
-            EmptyTitle.Text = value.Role.IsManager ? "No messages here yet" : value.Role.Name + " is on call";
+            EmptyTitle.Text = value.Role.IsManager ? "No messages here yet" : "No activity yet";
             EmptyText.Text = value.Role.IsManager
                 ? "Send a message below to start working with the team."
-                : value.Role.Summary + " It starts when the manager calls it; its briefs, steps and reports show here.";
+                : "New activity appears here while this card is open.";
             Bindings.Update();
             UpdateStatusLine();
-            if (IsExpanded) TalkList.ItemsSource = value.Shown;
         }
     }
 
     /// <summary>At least this wide, a grown card lays its activity into the first row instead of under it.</summary>
     private const double WideWidth = 560;
+    private const double CompactSpecialistMaxHeight = 160;
+    private const int CompactStatusMaxCharacters = 1024;
+    private const int CompactStatusMaxLines = 4;
 
     private bool? _wide;
 
@@ -112,13 +114,20 @@ public sealed partial class WorkforceAgentCard : UserControl
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas");
 
     /// <summary>
-    /// Small cards wrap the full activity status and colour commands the way the task peek does.
+    /// Compact specialist cards wrap a bounded status preview and colour commands the way the task peek does.
     /// Expanded cards keep a one-line status and show only the program for commands.
     /// </summary>
     private void UpdateStatusLine()
     {
         var status = Agent?.StatusText ?? "";
         const string prefix = "Running ";
+        var compactSpecialist = !IsExpanded && Agent is { Role.IsManager: false };
+        if (compactSpecialist && status.Length > CompactStatusMaxCharacters)
+        {
+            var end = CompactStatusMaxCharacters - 1;
+            if (char.IsHighSurrogate(status[end - 1])) end--;
+            status = status[..end] + "…";
+        }
 
         // Clear first: the attached property only redraws when its value changes.
         CommandText.SetCommand(StatusLine, null);
@@ -126,8 +135,11 @@ public sealed partial class WorkforceAgentCard : UserControl
 
         var isCommand = status.StartsWith(prefix, StringComparison.Ordinal) && status.Length > prefix.Length;
         var wrap = !IsExpanded;
+        MaxHeight = compactSpecialist ? CompactSpecialistMaxHeight : double.PositiveInfinity;
         StatusLine.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
-        StatusLine.TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+        StatusLine.MaxLines = compactSpecialist ? CompactStatusMaxLines : 0;
+        StatusLine.TextTrimming = wrap && !compactSpecialist ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(StatusHost, status);
 
         if (isCommand && wrap)
         {
@@ -195,7 +207,7 @@ public sealed partial class WorkforceAgentCard : UserControl
     /// How tall the card has to be to show its header whole, wrapped status included (plus its border). The header sits
     /// in an Auto row, so this is what it needs even when the slot it was given is shorter.
     /// </summary>
-    public double NaturalHeight => Header.DesiredSize.Height + 2;
+    public double NaturalHeight => Math.Min(MaxHeight, Header.DesiredSize.Height + 2);
 
     /// <summary>The header grew or shrank (its text wrapped differently): the board makes the card's slot fit.</summary>
     public event EventHandler? NaturalHeightChanged;
@@ -228,12 +240,13 @@ public sealed partial class WorkforceAgentCard : UserControl
         get;
         set
         {
+            if (field == value) return;
             field = value;
-            // Only the grown card holds list rows: a small card's conversation costs nothing to keep off screen.
-            TalkList.ItemsSource = value ? Agent.Shown : null;
-            // Closed, it lets go of any earlier lines that were read back: they are still in the database.
-            if (!value) Agent?.TrimToRecent();
-            Talk.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            if (!value)
+            {
+                HideConversation();
+                if (Agent.Role.IsManager) Agent.TrimToRecent();
+            }
             // Small, the card is as tall as what it says, not as its slot on the board; grown, it fills the slot.
             VerticalAlignment = value ? VerticalAlignment.Stretch : VerticalAlignment.Center;
             Tokens.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
@@ -243,6 +256,21 @@ public sealed partial class WorkforceAgentCard : UserControl
             if (value) Wash.Opacity = 0;
             GrowHint.Glyph = ((char)(value ? 0xE73F : 0xE740)).ToString();
         }
+    }
+
+    internal void ShowConversation()
+    {
+        Agent.IsTranscriptOpen = true;
+        TalkList.ItemsSource = Agent.Shown;
+        Talk.Visibility = Visibility.Visible;
+    }
+
+    internal void HideConversation()
+    {
+        Talk.Visibility = Visibility.Collapsed;
+        TalkList.ItemsSource = null;
+        Agent.IsTranscriptOpen = false;
+        if (!Agent.Role.IsManager) Agent.ClearConversation();
     }
 
     public Visibility Not(bool value) => value ? Visibility.Collapsed : Visibility.Visible;

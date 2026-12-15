@@ -22,8 +22,7 @@ namespace Codale.App.ViewModels;
 public sealed partial class WorkforceAgentItem : ObservableObject
 {
     /// <summary>
-    /// The lines kept in memory per agent. Every line is in the workspace's database as soon as it is saved, so older
-    /// ones drop off here and are read back a page at a time when the conversation is scrolled to its start.
+    /// The recent lines kept in memory per agent. Older manager messages can be read back a page at a time.
     /// </summary>
     public const int RecentWindow = 120;
 
@@ -33,6 +32,7 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// <summary>The most lines held now: the window, plus what was read back while the card was open.</summary>
     private int _cap = RecentWindow;
     private bool _loadingEarlier;
+    private int _historyVersion;
     private bool _showActivity;
     private static readonly Brush IdleBorder = new SolidColorBrush(Color.FromArgb(0x38, 0x80, 0x80, 0x80));
     private static readonly Brush IdleDot = new SolidColorBrush(Color.FromArgb(0xFF, 0x94, 0xA3, 0xB8));
@@ -59,6 +59,7 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     }
 
     public WorkforceRole Role { get; }
+    internal bool IsTranscriptOpen { get; set; }
     public Color AccentColor { get; }
     public Brush Accent { get; }
     public Brush AccentTint { get; }
@@ -161,8 +162,9 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     {
         while (Conversation.Count > _cap)
         {
+            if (Role.IsManager && Conversation[0].Kind is WorkforceFeedKind.Human or WorkforceFeedKind.Manager)
+                HasEarlier = true;
             Conversation.RemoveAt(0);
-            HasEarlier = true;
         }
     }
 
@@ -181,8 +183,10 @@ public sealed partial class WorkforceAgentItem : ObservableObject
         _loadingEarlier = true;
         try
         {
+            var version = _historyVersion;
             var before = Conversation.Count > 0 ? Conversation[0].Seq : long.MaxValue;
             var page = await EarlierSource(before);
+            if (version != _historyVersion) return;
             HasEarlier = page.Count >= EarlierPage;
             for (var i = page.Count - 1; i >= 0; i--) Conversation.Insert(0, page[i]);
             _cap += page.Count;
@@ -196,12 +200,14 @@ public sealed partial class WorkforceAgentItem : ObservableObject
     /// <summary>Lets go of what was read back: the card closed, so only the recent window stays in memory.</summary>
     public void TrimToRecent()
     {
+        _historyVersion++;
         _cap = RecentWindow;
         Trim();
     }
 
     public void ClearConversation()
     {
+        _historyVersion++;
         Conversation.Clear();
         _cap = RecentWindow;
         HasEarlier = false;
@@ -472,9 +478,21 @@ public sealed partial class WorkforceQuota(string key, string label) : Observabl
 
     public string LongReset => Countdown(Limits.SevenDayResetsAt);
 
+    /// <summary>The next time a window starts again, when one is known and still ahead.</summary>
+    public DateTimeOffset? NextReset => new[] { Limits.FiveHourResetsAt, Limits.SevenDayResetsAt }
+        .Where(at => at > DateTimeOffset.Now).Min();
+
+    /// <summary>Empties a window whose reset time has passed: what it showed belonged to the window before.</summary>
+    public void Expire()
+    {
+        var current = Limits.At(DateTimeOffset.Now);
+        if (current != Limits) Limits = current;
+    }
+
     /// <summary>The countdowns are read when the details open, so they are current then.</summary>
     public void RefreshCountdowns()
     {
+        Expire();
         OnPropertyChanged(nameof(FiveHourReset));
         OnPropertyChanged(nameof(LongReset));
     }
@@ -520,14 +538,19 @@ public sealed partial class WorkforceQuota(string key, string label) : Observabl
     }
 
     /// <summary>A new reading: the CLI sends only the windows that changed, so the others are kept.</summary>
-    public void Merge(RateLimitSnapshot next) => Limits = next with
+    public void Merge(RateLimitSnapshot next)
     {
-        FiveHourUtilization = next.FiveHourUtilization ?? Limits.FiveHourUtilization,
-        FiveHourResetsAt = next.FiveHourResetsAt ?? Limits.FiveHourResetsAt,
-        SevenDayUtilization = next.SevenDayUtilization ?? Limits.SevenDayUtilization,
-        SevenDayResetsAt = next.SevenDayResetsAt ?? Limits.SevenDayResetsAt,
-        LongWindowMins = next.LongWindowMins ?? Limits.LongWindowMins,
-    };
+        var now = DateTimeOffset.Now;
+        var kept = Limits.At(now);
+        Limits = (next with
+        {
+            FiveHourUtilization = next.FiveHourUtilization ?? kept.FiveHourUtilization,
+            FiveHourResetsAt = next.FiveHourResetsAt ?? kept.FiveHourResetsAt,
+            SevenDayUtilization = next.SevenDayUtilization ?? kept.SevenDayUtilization,
+            SevenDayResetsAt = next.SevenDayResetsAt ?? kept.SevenDayResetsAt,
+            LongWindowMins = next.LongWindowMins ?? kept.LongWindowMins,
+        }).At(now);
+    }
 }
 
 /// <summary>A task that stopped because an MCP server's sign-in expired, and how the human signs that server in again.</summary>
@@ -633,7 +656,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         foreach (var role in WorkforceRole.All)
         {
             var agent = new WorkforceAgentItem(role);
-            agent.EarlierSource = before => EarlierLinesAsync(agent, before);
+            if (role.IsManager) agent.EarlierSource = EarlierLinesAsync;
             Agents.Add(agent);
         }
         LoadSetup();
@@ -647,9 +670,11 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         try
         {
             ShowUsage(_store.LoadUsage());
-            foreach (var reading in _store.LoadQuotas()) Quotas.Add(new WorkforceQuota(reading.Key, reading.Label) { Limits = reading.Limits });
+            foreach (var reading in _store.LoadQuotas())
+                Quotas.Add(new WorkforceQuota(reading.Key, reading.Label) { Limits = reading.Limits.At(DateTimeOffset.Now) });
             HasQuotas = Quotas.Count > 0;
             LinkQuotas();
+            ExpireQuotasLater();
         }
         catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
         {
@@ -788,6 +813,38 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
 
         quota.Merge(limits);
+        ExpireQuotasLater();
+    }
+
+    private DispatcherQueueTimer? _quotaTimer;
+
+    /// <summary>
+    /// Wakes when the next window resets: its bar empties then, and the accounts are asked again for the new window.
+    /// Without this the last reading of a finished window stays up as if the next prompt had used it.
+    /// </summary>
+    private void ExpireQuotasLater()
+    {
+        if (_disposed) return;
+        var next = Quotas.Select(q => q.NextReset).Where(at => at is not null).Min();
+        _quotaTimer?.Stop();
+        if (next is not { } at) return;
+        if (_quotaTimer is null)
+        {
+            _quotaTimer = _dispatcher.CreateTimer();
+            _quotaTimer.IsRepeating = false;
+            _quotaTimer.Tick += (_, _) =>
+            {
+                if (_disposed) return;
+                foreach (var quota in Quotas) quota.Expire();
+                ExpireQuotasLater();
+                _ = RefreshQuotasAsync();
+            };
+        }
+
+        // A few seconds past the reset, capped so a long sleep or a clock change is still noticed within the hour.
+        var wait = at - DateTimeOffset.Now + TimeSpan.FromSeconds(5);
+        _quotaTimer.Interval = wait < TimeSpan.FromHours(1) ? wait : TimeSpan.FromHours(1);
+        _quotaTimer.Start();
     }
 
     /// <summary>Points each agent's card at its account's quota: agents on the same account share one.</summary>
@@ -850,18 +907,21 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     private Brush AccentOf(string id) => id == HumanId ? HumanBrush : id == NoticeId ? NoticeBrush : Agents.FirstOrDefault(a => a.Role.Id == id)?.Accent ?? NoticeBrush;
 
-    /// <summary>Adds an entry to an agent's conversation and queues it to be written to the workspace's database.</summary>
+    /// <summary>Shows live activity and queues only the manager's exchange with the human for storage.</summary>
     private void Say(WorkforceAgentItem agent, WorkforceFeedKind kind, string title, string text, string accentId, string glyph, bool folded = false,
         IReadOnlyList<TurnAttachment>? attachments = null, WorkforceSignIn? signIn = null)
     {
+        if (!agent.Role.IsManager && !agent.IsTranscriptOpen) return;
+        var save = agent.Role.IsManager && kind is WorkforceFeedKind.Human or WorkforceFeedKind.Manager;
         var item = new WorkforceFeedItem(kind, title, text, AccentOf(accentId), glyph)
         {
             IsFolded = folded, AccentId = accentId, Seq = NextSeq(), Attachments = attachments ?? [], SignIn = signIn,
         };
         if (agent.IsRepeat(item)) return;
         agent.Say(item);
-        lock (_unsaved) _unsaved.Add(new(agent.Role.Id, kind.ToString(), title, text, folded, accentId, glyph, item.Attachments.Count > 0 ? item.Attachments : null) { Seq = item.Seq });
         HasFeed = true;
+        if (!save) return;
+        lock (_unsaved) _unsaved.Add(new(agent.Role.Id, kind.ToString(), title, text, folded, accentId, glyph, item.Attachments.Count > 0 ? item.Attachments : null) { Seq = item.Seq });
         SaveSoon();
     }
 
@@ -893,22 +953,18 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             : null;
 
     /// <summary>
-    /// Brings back the project's last session from the workspace's database: each agent's newest lines (older ones
-    /// are read when asked for), and the CLI conversation each one continues.
+    /// Brings back the manager's newest messages and its CLI conversation.
     /// </summary>
     private void RestoreSession()
     {
         try
         {
             _store.ImportLegacySession(_projectPath);
-            foreach (var agent in Agents)
-            {
-                var lines = _store.RecentLines(_projectPath, agent.Role.Id, WorkforceAgentItem.RecentWindow);
-                var items = lines.Select(ToFeed).OfType<WorkforceFeedItem>().ToArray();
-                if (lines.Count > 0) _lastSeq = Math.Max(_lastSeq, lines[^1].Seq);
-                agent.Restore(items, more: lines.Count >= WorkforceAgentItem.RecentWindow);
-                if (items.Length > 0) HasFeed = true;
-            }
+            var lines = _store.RecentLines(_projectPath, WorkforceRole.ManagerId, WorkforceAgentItem.RecentWindow);
+            if (lines.Count > 0) _lastSeq = Math.Max(_lastSeq, lines[^1].Seq);
+            Manager.Restore(lines.Select(ToFeed).OfType<WorkforceFeedItem>().ToArray(),
+                more: lines.Count >= WorkforceAgentItem.RecentWindow);
+            HasFeed = Manager.HasConversation;
 
             _savedSessions = _store.LoadCliSessions(_projectPath);
             _orchestrator.RestoreSessions(_savedSessions);
@@ -919,13 +975,13 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
     }
 
-    /// <summary>Reads the agent's lines said before <paramref name="before"/> from the database, once the queue is written.</summary>
-    private async Task<IReadOnlyList<WorkforceFeedItem>> EarlierLinesAsync(WorkforceAgentItem agent, long before)
+    /// <summary>Reads manager messages said before <paramref name="before"/> once the queue is written.</summary>
+    private async Task<IReadOnlyList<WorkforceFeedItem>> EarlierLinesAsync(long before)
     {
         await SaveSessionAsync();
         try
         {
-            var lines = await Task.Run(() => _store.LinesBefore(_projectPath, agent.Role.Id, before, WorkforceAgentItem.EarlierPage));
+            var lines = await Task.Run(() => _store.LinesBefore(_projectPath, WorkforceRole.ManagerId, before, WorkforceAgentItem.EarlierPage));
             return [.. lines.Select(ToFeed).OfType<WorkforceFeedItem>()];
         }
         catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
@@ -934,7 +990,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
     }
 
-    /// <summary>Saves a moment after the last change, so a burst of steps is one write.</summary>
+    /// <summary>Saves a moment after the last message change.</summary>
     private void SaveSoon()
     {
         if (_disposed) return;
@@ -2015,6 +2071,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         if (_disposed) return;
         _saveTimer?.Stop();
         _restTimer?.Stop();
+        _quotaTimer?.Stop();
         _disposed = true;
         WorkforceStore.Changed -= OnStoreChanged;
         _orchestrator.Event -= OnWorkforceEvent;
@@ -2029,6 +2086,10 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         }
         // The last word: what was said since the last save, and the CLI conversations to continue next time.
         await SaveSessionAsync();
-        foreach (var agent in Agents) agent.EarlierSource = null;
+        foreach (var agent in Agents)
+        {
+            agent.EarlierSource = null;
+            agent.ClearConversation();
+        }
     }
 }
