@@ -67,6 +67,8 @@ public sealed partial class ChatTab : UserControl
 
     /// <summary>The prompt box: text with attachments, mentions and links held as pills.</summary>
     private readonly PromptEditor _draftBox;
+    private readonly PromptHistory _draftHistory;
+    private readonly PromptPrediction _draftPrediction;
 
     /// <summary>Whether the / and @ suggestion popup is on screen.</summary>
     private bool IsSuggestOpen => SuggestPopup.IsOpen;
@@ -150,6 +152,8 @@ public sealed partial class ChatTab : UserControl
         InitializeComponent();
 
         _draftBox = new PromptEditor(DraftEditor);
+        _draftHistory = new PromptHistory(_draftBox);
+        _draftPrediction = new PromptPrediction(_draftBox, PredictionPanel, PredictionText, () => IsSuggestOpen);
         _draftBox.TextChanged += OnDraftTextChanged;
         _draftBox.SelectionChanged += OnDraftSelectionChanged;
         _draftBox.PillInvoked += OnComposerPillInvoked;
@@ -176,7 +180,7 @@ public sealed partial class ChatTab : UserControl
         {
             if (_draftBox.FocusState == FocusState.Unfocused)
             {
-                HidePrediction();
+                _draftPrediction.Hide();
             }
 
             // A click on a row keeps focus in the draft (the list never takes it), so
@@ -262,12 +266,11 @@ public sealed partial class ChatTab : UserControl
             }
 
             _viewModel = value;
-            _predictor = string.IsNullOrEmpty(value.ProjectPath) ? null : new ComposerPredictor(value.ProjectPath);
+            _draftPrediction.Predictor = string.IsNullOrEmpty(value.ProjectPath) ? null : new ComposerPredictor(value.ProjectPath);
             _fedContext.Clear();
             _contextDirty = true;
             _viewModel.Items.CollectionChanged += OnTranscriptChanged;
             _viewModel.FilesChanged += OnSessionFilesChanged;
-            HidePrediction();
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
             _viewModel.Suggestions.CollectionChanged += OnSuggestionsChanged;
             _viewModel.Attachments.CollectionChanged += OnAttachmentsChanged;
@@ -1033,18 +1036,15 @@ public sealed partial class ChatTab : UserControl
         }
 
         // Tab takes the prediction at the caret: the rest of the word, or the spelling fix.
-        if (e.Key is VirtualKey.Tab && !IsSuggestOpen && _prediction is not null && !KeyChord.AnyModifierDown())
+        if (e.Key is VirtualKey.Tab && !KeyChord.AnyModifierDown() && _draftPrediction.TryAccept(ApplyDraftEdit))
         {
             e.Handled = true;
-            AcceptPrediction();
             return;
         }
 
-        if (e.Key is VirtualKey.Escape && _prediction is { } shown)
+        if (e.Key is VirtualKey.Escape && _draftPrediction.TryDismiss())
         {
             e.Handled = true;
-            _dismissedPrediction = DismissKey(shown);
-            HidePrediction();
             return;
         }
 
@@ -1121,100 +1121,21 @@ public sealed partial class ChatTab : UserControl
         }
     }
 
-    /// <summary>A composer state for undo: the text, the caret, and which runs of it were pills.</summary>
-    private readonly record struct DraftSnapshot(string Text, int Caret, IReadOnlySet<string>? Pills = null);
-
-    private const int MaxDraftHistory = 200;
-    private static readonly TimeSpan DraftCoalesceWindow = TimeSpan.FromMilliseconds(900);
-
-    private readonly List<DraftSnapshot> _draftUndo = [];
-    private readonly List<DraftSnapshot> _draftRedo = [];
-    private DraftSnapshot _draftLast = new("", 0);
-    private DateTime _draftLastChange;
-    private bool _restoringDraft;
-
-    /// <summary>
-    /// The composer keeps its own history: the text is rewritten programmatically
-    /// (suggestions, paste, send), which leaves the TextBox's native undo unreliable.
-    /// Quick single-character typing coalesces into one step.
-    /// </summary>
-    private void RecordDraftChange()
-    {
-        var text = _draftBox.Text;
-        if (_restoringDraft || text == _draftLast.Text)
-        {
-            return;
-        }
-
-        var now = DateTime.UtcNow;
-        var small = Math.Abs(text.Length - _draftLast.Text.Length) <= 1;
-        var coalesce = small && _draftUndo.Count > 0 && now - _draftLastChange < DraftCoalesceWindow;
-        if (!coalesce)
-        {
-            _draftUndo.Add(_draftLast);
-            if (_draftUndo.Count > MaxDraftHistory)
-            {
-                _draftUndo.RemoveAt(0);
-            }
-        }
-
-        _draftRedo.Clear();
-        _draftLast = CurrentDraft();
-        _draftLastChange = now;
-    }
-
-    private void RestoreDraft(DraftSnapshot snapshot)
-    {
-        _restoringDraft = true;
-        try
-        {
-            _draftBox.SetText(snapshot.Text, Math.Min(snapshot.Caret, snapshot.Text.Length),
-                pill => snapshot.Pills?.Contains(pill.Text) == true);
-            _draftLast = snapshot;
-            _draftLastChange = default;
-        }
-        finally
-        {
-            _restoringDraft = false;
-        }
-    }
-
     private void OnUndoAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (_draftUndo.Count == 0)
-        {
-            return;
-        }
-
-        var current = CurrentDraft();
-        var previous = _draftUndo[^1];
-        _draftUndo.RemoveAt(_draftUndo.Count - 1);
-        _draftRedo.Add(current);
-        RestoreDraft(previous);
+        _draftHistory.Undo();
     }
 
     private void OnRedoAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (_draftRedo.Count == 0)
-        {
-            return;
-        }
-
-        var current = CurrentDraft();
-        var next = _draftRedo[^1];
-        _draftRedo.RemoveAt(_draftRedo.Count - 1);
-        _draftUndo.Add(current);
-        RestoreDraft(next);
+        _draftHistory.Redo();
     }
-
-    private DraftSnapshot CurrentDraft() =>
-        new(_draftBox.Text, _draftBox.SelectionStart, _draftBox.Pills.Select(p => p.Text).ToHashSet(StringComparer.Ordinal));
 
     private void OnDraftTextChanged(object? sender, EventArgs e)
     {
-        RecordDraftChange();
+        _draftHistory.Record();
         if (!_showingViewModelDraft)
         {
             ReconcileAttachments();
@@ -1409,68 +1330,11 @@ public sealed partial class ChatTab : UserControl
             }
         }
 
-        UpdatePrediction();
+        _draftPrediction.Update(FeedPredictorContext);
     }
 
     /// <summary>Set when suggestions are requested; the list may show until it is closed.</summary>
     private bool _suggestArmed;
-
-    private ComposerPredictor? _predictor;
-
-    /// <summary>The prediction on screen, in <see cref="PromptEditor.Text"/> offsets.</summary>
-    private ComposerPrediction? _prediction;
-
-    /// <summary>Esc on a prediction keeps that one away until the word changes.</summary>
-    private string? _dismissedPrediction;
-
-    private static string DismissKey(ComposerPrediction p) => $"{p.Start}:{p.Length}:{p.Replacement}";
-
-    /// <summary>
-    /// Follows the caret: keeps a completion the user is typing along with, then asks the predictor
-    /// (off the UI thread) for the current word. A stale answer is dropped when it lands.
-    /// </summary>
-    private void UpdatePrediction()
-    {
-        if (_predictor is null || !CanPredict(out var text, out var caret))
-        {
-            HidePrediction();
-            return;
-        }
-
-        FeedPredictorContext();
-
-        // Typing the predicted letters: shrink the ghost at once rather than wait for the answer.
-        // Ordinal: the ghost only ever extends exactly what was typed, so a letter in another case is a different word.
-        if (_prediction is { IsCorrection: false } shown &&
-            PromptWords.Before(text, caret) is { } word && word.Start == shown.Start &&
-            word.Length < shown.Replacement.Length &&
-            shown.Replacement.StartsWith(word.Text, StringComparison.Ordinal))
-        {
-            ShowPrediction(shown with { Length = word.Length });
-        }
-        else if (_prediction is not null)
-        {
-            HidePrediction();
-        }
-
-        var predictor = _predictor;
-        predictor.Request(text, caret, prediction => DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!ReferenceEquals(predictor, _predictor) || !CanPredict(out var nowText, out var nowCaret) ||
-                nowText != text || nowCaret != caret)
-            {
-                return;
-            }
-
-            if (prediction is null || DismissKey(prediction) == _dismissedPrediction)
-            {
-                HidePrediction();
-                return;
-            }
-
-            ShowPrediction(prediction);
-        }));
-    }
 
     /// <summary>Transcript items (and finished tool calls) already handed to the predictor.</summary>
     private readonly HashSet<object> _fedContext = [with(ReferenceEqualityComparer.Instance)];
@@ -1483,7 +1347,8 @@ public sealed partial class ChatTab : UserControl
         if (e.Action == NotifyCollectionChangedAction.Reset)
         {
             _fedContext.Clear();
-            _predictor?.ResetSession();
+            _draftPrediction.Hide();
+            _draftPrediction.Predictor?.ResetSession();
             _showLatestTranscript = true;
         }
 
@@ -1501,7 +1366,7 @@ public sealed partial class ChatTab : UserControl
     /// </summary>
     private void FeedPredictorContext()
     {
-        if (_predictor is not { } predictor || _viewModel is null)
+        if (_draftPrediction.Predictor is not { } predictor || _viewModel is null)
         {
             return;
         }
@@ -1578,174 +1443,6 @@ public sealed partial class ChatTab : UserControl
         }
     }
 
-    /// <summary>A prediction only makes sense with a caret (no selection) at the end of a line, in a focused box, with no list open.</summary>
-    private bool CanPredict(out string text, out int caret)
-    {
-        text = "";
-        caret = 0;
-        if (!_draftBox.IsEnabled || _draftBox.FocusState == FocusState.Unfocused || IsSuggestOpen || _draftBox.SelectionLength != 0)
-        {
-            return false;
-        }
-
-        text = _draftBox.Text;
-        caret = _draftBox.SelectionStart;
-        return caret == text.Length || text[caret] is '\r' or '\n';
-    }
-
-    private void ShowPrediction(ComposerPrediction prediction)
-    {
-        _prediction = prediction;
-        PredictionText.Text = prediction.IsCorrection
-            ? "→ " + prediction.Replacement
-            : prediction.Replacement[prediction.Length..];
-
-        PlacePrediction();
-    }
-
-    /// <summary>The box's own scroller: when it scrolls, the caret moves under the ghost.</summary>
-    private ScrollViewer? _draftScroll;
-
-    /// <summary>
-    /// Puts the ghost at the caret. It runs again whenever the box grows, shrinks or scrolls:
-    /// a prediction placed while the text was still wrapping onto a new line, before the box
-    /// had grown to show it, stayed where the caret had been.
-    /// </summary>
-    private void PlacePrediction()
-    {
-        if (_prediction is not { } prediction)
-        {
-            return;
-        }
-
-        HookDraftLayout();
-        DraftEditor.Document.Selection.GetRect(Microsoft.UI.Text.PointOptions.ClientCoordinates, out var rect, out _);
-        rect.Y = DrawnY(rect.Y);
-        var padding = DraftEditor.Padding;
-        var textWidth = DraftEditor.ActualWidth - padding.Left - padding.Right;
-        var viewport = DraftEditor.ActualHeight - padding.Top - padding.Bottom;
-
-        // Scrolled out of view: nothing to sit next to.
-        if (rect.Y < -1 || rect.Y > viewport)
-        {
-            PredictionPanel.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        PredictionText.MaxWidth = double.PositiveInfinity;
-        PredictionPanel.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-        var panelWidth = PredictionPanel.DesiredSize.Width;
-
-        // After the caret, or - when the ghost can't fit before the right edge - at the start
-        // of the next line, where the text itself would wrap to.
-        var x = rect.X + (prediction.IsCorrection ? 6 : 1);
-        var y = rect.Y;
-        if (x + panelWidth > textWidth && x > textWidth / 2 && rect.Height > 0)
-        {
-            x = 0;
-            y += rect.Height;
-        }
-
-        PredictionText.MaxWidth = Math.Max(40, textWidth - x - 48);
-        Canvas.SetLeft(PredictionPanel, padding.Left + x);
-        Canvas.SetTop(PredictionPanel, padding.Top + y);
-        PredictionPanel.Visibility = Visibility.Visible;
-    }
-
-    /// <summary>
-    /// The document's reported line tops run a little ahead of the lines it draws - about a
-    /// pixel a line - so a ghost right on line one sat visibly low by line four. The text's
-    /// drawn height (the scroller's extent) over its reported height gives the true pitch;
-    /// when they agree this changes nothing.
-    /// </summary>
-    private double DrawnY(double reportedY)
-    {
-        if (_draftScroll is not { ExtentHeight: > 0 } scroll)
-        {
-            return reportedY;
-        }
-
-        var document = DraftEditor.Document;
-        document.GetRange(0, 0).GetRect(Microsoft.UI.Text.PointOptions.ClientCoordinates, out var first, out _);
-        var end = document.GetRange(0, 0);
-        end.EndOf(Microsoft.UI.Text.TextRangeUnit.Story, false);
-        end.GetRect(Microsoft.UI.Text.PointOptions.ClientCoordinates, out var last, out _);
-
-        var reported = last.Y + last.Height - first.Y;
-        var ratio = reported > 0 ? scroll.ExtentHeight / reported : 1;
-
-        // One line, or a reading far from a small rounding drift: trust the document.
-        if (last.Y - first.Y < 1 || ratio is < 0.85 or > 1.15)
-        {
-            return reportedY;
-        }
-
-        // Measured from the first line's drawn top, which sits a scroll offset above the view.
-        return -scroll.VerticalOffset + (reportedY - first.Y) * ratio;
-    }
-
-    private void HookDraftLayout()
-    {
-        if (_draftScroll is not null)
-        {
-            return;
-        }
-
-        _draftScroll = FindDescendant<ScrollViewer>(DraftEditor);
-        if (_draftScroll is null)
-        {
-            return;
-        }
-
-        _draftScroll.ViewChanged += (_, _) => PlacePrediction();
-        DraftEditor.SizeChanged += (_, _) => PlacePrediction();
-    }
-
-    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
-            if (child is T found)
-            {
-                return found;
-            }
-
-            if (FindDescendant<T>(child) is { } deeper)
-            {
-                return deeper;
-            }
-        }
-
-        return null;
-    }
-
-    private void HidePrediction()
-    {
-        _prediction = null;
-        PredictionPanel?.Visibility = Visibility.Collapsed;
-    }
-
-    private void AcceptPrediction()
-    {
-        if (_prediction is not { } prediction)
-        {
-            return;
-        }
-
-        HidePrediction();
-        var text = _draftBox.Text;
-        if (prediction.End > text.Length)
-        {
-            return;
-        }
-
-        var caret = _draftBox.SelectionStart;
-        var updated = text[..prediction.Start] + prediction.Replacement + text[prediction.End..];
-        var newCaret = caret + prediction.Replacement.Length - prediction.Length;
-        ApplyDraftEdit(new ComposerCompletion.Edit(updated, newCaret));
-    }
-
     private void OnSuggestionsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
         ShowSuggestions();
 
@@ -1754,7 +1451,7 @@ public sealed partial class ChatTab : UserControl
         if (_viewModel is null || SuggestPopup is null) return;
         if (_suggestArmed && ViewModel.Suggestions.Count > 0)
         {
-            HidePrediction();
+            _draftPrediction.Hide();
             SuggestHeader.Text = ViewModel.Suggestions[0].IsCommand ? "Commands" : "Files";
 
             if (!IsSuggestOpen)

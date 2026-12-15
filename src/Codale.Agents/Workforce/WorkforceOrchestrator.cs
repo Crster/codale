@@ -18,6 +18,7 @@ public sealed record WorkforceAgentChanged(string AgentId, WorkforceAgentState S
 
 /// <summary>The manager wrote to the human.</summary>
 public sealed record WorkforceManagerSaid(string Text) : WorkforceEvent;
+public sealed record WorkforcePromptSuggestionChanged(long MessageId, string? Text) : WorkforceEvent;
 
 /// <summary>A specialist started a task the manager (or the schedule) handed it.</summary>
 public sealed record WorkforceDelegated(string AgentId, string Task, int TaskId = 0) : WorkforceEvent;
@@ -474,11 +475,20 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         _ = UpdateBusy();
     }
 
+    private long _latestHumanMessageId;
+    private long _managerTurn;
+
     private async Task ManagerTurnAsync(InboxItem[] items, string[] notes, CancellationToken ct)
     {
         var manager = _agents[WorkforceRole.ManagerId];
-        var human = items.OfType<HumanItem>().Select(h => h.Text).ToArray();
-        var files = items.OfType<HumanItem>().SelectMany(h => h.Attachments).ToArray();
+        var messages = items.OfType<HumanItem>().ToArray();
+        var human = messages.Select(h => h.Text).ToArray();
+        var files = messages.SelectMany(h => h.Attachments).ToArray();
+        foreach (var message in messages)
+            _latestHumanMessageId = Math.Max(_latestHumanMessageId, message.Id);
+        var messageId = _latestHumanMessageId;
+        var managerTurn = Interlocked.Increment(ref _managerTurn);
+        if (messageId != 0) Raise(new WorkforcePromptSuggestionChanged(messageId, null));
         var reports = items.OfType<ReportsItem>().SelectMany(r => r.Reports).ToArray();
         var reminders = items.OfType<ReminderItem>().Select(r => r.Task).ToArray();
         var blockers = items.OfType<BlockerItem>().Select(b => b.Blocker).ToArray();
@@ -517,7 +527,11 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
 
         try
         {
-            var turn = await manager.RunAsync(prompt, ct, files);
+            var turn = await manager.RunAsync(prompt, ct, files, suggestPrompt: messageId == 0 ? null : text =>
+            {
+                if (!ct.IsCancellationRequested && managerTurn == Volatile.Read(ref _managerTurn))
+                    Raise(new WorkforcePromptSuggestionChanged(messageId, text));
+            });
             var reply = WorkforceProtocol.Parse(turn.Text);
             Remember(manager.Role, reply);
             string? announced;
@@ -1998,6 +2012,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     public async Task ResetAsync()
     {
         await StopAsync();
+        _latestHumanMessageId = 0;
         lock (_gate)
         {
             _todos.Clear();

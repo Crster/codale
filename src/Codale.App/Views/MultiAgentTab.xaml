@@ -17,6 +17,7 @@
     Unloaded="OnUnloaded">
 
     <UserControl.Resources>
+        <views:BoolToVisibilityConverter x:Key="BoolToVisibility" />
         <views:UsageToBrushConverter x:Key="UsageToBrush" />
         <views:SuggestionGlyphConverter x:Key="SuggestionGlyph" />
 
@@ -874,7 +875,7 @@
                     LostFocus="OnInputFocusChanged"
                     KeyDown="OnComposerKeyDown"
                     Paste="OnInputPaste"
-                    PlaceholderText="Tell the manager what you want done, now or later. You can keep writing while the team works."
+                    PlaceholderText="{x:Bind ViewModel.ComposerPlaceholder, Mode=OneWay}"
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                     Style="{StaticResource ComposerRichEditBox}"
                     TextWrapping="Wrap">
@@ -882,8 +883,56 @@
                           Shift+Enter does not match and falls through to the normal new line.  -->
                     <views:PillRichEditBox.KeyboardAccelerators>
                         <KeyboardAccelerator Key="Enter" Invoked="OnEnterAccelerator" />
+                        <KeyboardAccelerator Key="Z" Invoked="OnUndoAccelerator" Modifiers="Control" />
+                        <KeyboardAccelerator Key="Y" Invoked="OnRedoAccelerator" Modifiers="Control" />
+                        <KeyboardAccelerator Key="Z" Invoked="OnRedoAccelerator" Modifiers="Control,Shift" />
                     </views:PillRichEditBox.KeyboardAccelerators>
                 </views:PillRichEditBox>
+
+                <Canvas
+                    x:Name="PredictionLayer"
+                    Grid.Row="1"
+                    IsHitTestVisible="False">
+                    <StackPanel
+                        x:Name="PredictionPanel"
+                        Orientation="Horizontal"
+                        Spacing="6"
+                        Visibility="Collapsed">
+                        <TextBlock
+                            x:Name="PredictionText"
+                            FontSize="14"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                        <Border
+                            Padding="5,0,5,1"
+                            VerticalAlignment="Center"
+                            Background="{StaticResource PillBackgroundBrush}"
+                            CornerRadius="4">
+                            <TextBlock
+                                FontSize="10"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Text="Tab" />
+                        </Border>
+                    </StackPanel>
+                </Canvas>
+
+                <!--  Cue for the suggested next prompt shown as the placeholder above.  -->
+                <Border
+                    Grid.Row="1"
+                    Margin="0,0,8,0"
+                    Padding="6,1"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Background="{StaticResource PillBackgroundBrush}"
+                    CornerRadius="4"
+                    IsHitTestVisible="False"
+                    Visibility="{x:Bind ViewModel.ShowSuggestionHint, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock
+                        FontSize="10"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Text="Tab" />
+                </Border>
 
                 <Grid Grid.Row="2" Margin="0,4,0,0" ColumnSpacing="2">
                     <Grid.ColumnDefinitions>

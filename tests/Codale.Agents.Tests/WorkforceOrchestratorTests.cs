@@ -77,6 +77,39 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
+    public async Task Only_the_manager_relays_a_next_prompt_after_its_turn_ends()
+    {
+        var factory = new ScriptedFactory((role, prompt) => role switch
+        {
+            "manager" when prompt.Contains("Review the draft") && prompt.Contains("[Message from the human]") =>
+                "I'll ask the team.\n<delegate to=\"senior\">Review the draft.</delegate>",
+            "manager" => "The review is complete.",
+            _ => "The draft is ready.",
+        });
+        var suggestions = new ConcurrentQueue<WorkforcePromptSuggestionChanged>();
+        await using var team = new WorkforceOrchestrator(factory, new FakeMemory(), @"C:\work\shop", [],
+            role => Request(role) with { PromptSuggestions = true });
+        team.Event += item =>
+        {
+            if (item is WorkforcePromptSuggestionChanged suggestion) suggestions.Enqueue(suggestion);
+        };
+
+        await team.SendAsync("Review the draft", id: 1);
+        var manager = Assert.Single(factory.Sessions, session => session.Role == "manager");
+        var specialist = Assert.Single(factory.Sessions, session => session.Role == "senior");
+        Assert.True(manager.Request.PromptSuggestions);
+        Assert.False(specialist.Request.PromptSuggestions);
+
+        manager.Emit(new PromptSuggested("Apply the review feedback."));
+        await Until(() => suggestions.Contains(new(1, "Apply the review feedback.")));
+
+        await team.SendAsync("Apply the review feedback.", id: 2);
+        Assert.Equal(new WorkforcePromptSuggestionChanged(2, null), suggestions.Last());
+        manager.Emit(new PromptSuggested("Check the revised draft."));
+        await Until(() => suggestions.Contains(new(2, "Check the revised draft.")));
+    }
+
+    [Fact]
     public async Task Saved_and_restored_sessions_keep_manager_context_and_ignore_legacy_specialist_ids()
     {
         var factory = new ScriptedFactory((role, prompt) => role == "manager" ? "Manager context retained." : "Specialist report.");
@@ -2419,6 +2452,8 @@ public sealed class WorkforceOrchestratorTests
         }
 
         public AgentEvent[] Emits { get; init; } = [];
+
+        public void Emit(AgentEvent item) => _events.Writer.TryWrite(item);
 
         private void Answer(string prompt)
         {

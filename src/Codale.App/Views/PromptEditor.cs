@@ -39,7 +39,7 @@ internal sealed class PromptEditor
     {
         Box = box;
 
-        // The composer keeps its own undo history (see ChatTab); RichEdit's would bring back
+        // The composer keeps its own undo history (see PromptHistory); RichEdit's would bring back
         // pills behind this class's back.
         Box.Document.UndoLimit = 0;
         Box.DisabledFormattingAccelerators = DisabledFormattingAccelerators.All;
@@ -108,7 +108,13 @@ internal sealed class PromptEditor
     /// Only the span that differs is rewritten, so pills outside it stay as they are; inside it,
     /// the runs <see cref="PromptPills.Find"/> reports and <paramref name="pill"/> accepts become pills.
     /// </summary>
-    public void SetText(string text, int caret, Func<PromptPill, bool>? pill = null)
+    public void SetText(string text, int caret, Func<PromptPill, bool>? pill = null) =>
+        SetTextCore(text, caret, pill, null);
+
+    internal void Restore(string text, int caret, IReadOnlyList<PromptPill> pills) =>
+        SetTextCore(text, caret, null, pills.Count > 0 || _pills.Count > 0 ? pills : null);
+
+    private void SetTextCore(string text, int caret, Func<PromptPill, bool>? pill, IReadOnlyList<PromptPill>? restoredPills)
     {
         caret = Math.Clamp(caret, 0, text.Length);
         caret = Normalize(text[..caret]).Length;
@@ -116,7 +122,7 @@ internal sealed class PromptEditor
 
         var old = Text;
         var prefix = 0;
-        var limit = Math.Min(old.Length, text.Length);
+        var limit = restoredPills is null ? Math.Min(old.Length, text.Length) : 0;
         while (prefix < limit && old[prefix] == text[prefix])
         {
             prefix++;
@@ -159,7 +165,7 @@ internal sealed class PromptEditor
 
             var position = documentStart;
             var at = 0;
-            var found = pill is null ? [] : PromptPills.Find(replacement).Where(pill);
+            var found = restoredPills ?? (pill is null ? [] : PromptPills.Find(replacement).Where(pill));
             foreach (var next in found)
             {
                 position = InsertText(position, replacement[at..next.Start]);
@@ -394,6 +400,9 @@ internal sealed class PromptEditor
 
         return builder.ToString();
     }
+
+    internal PromptPill[] CapturePills() =>
+        _pills.Count == 0 ? [] : [.. PillSpans().Zip(_pills, (span, pill) => pill with { Start = span.Start })];
 
     /// <summary>Where each pill sits in <see cref="Text"/>.</summary>
     private IEnumerable<(int Start, int End)> PillSpans()

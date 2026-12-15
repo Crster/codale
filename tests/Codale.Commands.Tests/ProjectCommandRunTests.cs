@@ -23,7 +23,7 @@ public sealed class ProjectCommandRunTests
 
             // A detector stands in for the app's package.json: "dev" runs vite.
             var service = new ProjectCommandService(detectors: [new FolderDetector(app, Cmd("dev", "npm run dev"))]);
-            var all = ProjectCommandRun.ForWorkspace(service, [Cmd("build", "dotnet build")], [(app, "app")]);
+            var all = ProjectCommandRun.ForWorkspace(service, [Cmd("dev", "npm run dev")], [(app, "app")]);
 
             var dev = Assert.Single(all, c => c.Folder is not null);
             Assert.StartsWith("app: ", dev.Name, StringComparison.Ordinal);
@@ -32,11 +32,14 @@ public sealed class ProjectCommandRunTests
             Assert.Equal(app, ProjectCommandRun.WorkingDirectoryFor(dev, project));
 
             // The project's own commands keep their names and run at the project root.
-            var build = Assert.Single(all, c => c.Name == "build");
-            Assert.Equal(project, ProjectCommandRun.WorkingDirectoryFor(build, project));
+            var primaryDev = Assert.Single(all, c => c.Name == "dev");
+            var primaryDirectory = ProjectCommandRun.WorkingDirectoryFor(primaryDev, project);
+            Assert.Equal(project, primaryDirectory);
 
             // "app: dev" and the project's own commands resolve side by side.
             Assert.Same(dev, ProjectCommandRun.Resolve(all, dev.Name));
+            Assert.False(ProjectCommandRun.IsCoveredBy(dev, app, primaryDev.Name, primaryDev.Command, primaryDirectory));
+            Assert.True(ProjectCommandRun.IsCoveredBy(dev, app, dev.Name, dev.Command, app));
         }
         finally { root.Delete(recursive: true); }
     }
@@ -114,17 +117,21 @@ public sealed class ProjectCommandRunTests
 
     [Fact]
     public void ALiveRunWithTheSameNameCoversTheCommand() =>
-        Assert.True(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), "Dev Server", "something else"));
+        Assert.True(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), @"X:\app", "Dev Server", "something else", @"X:\app"));
 
     [Fact]
     public void ALiveRunWithTheSameCommandLineCoversTheCommand() =>
-        Assert.True(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), "other", "npm run dev"));
+        Assert.True(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), @"X:\app", "other", "npm run dev", @"x:\App\"));
+
+    [Fact]
+    public void ALiveRunWithTheSameNameInAnotherDirectoryDoesNotCover() =>
+        Assert.False(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), @"X:\app", "Dev Server", "npm run dev", @"X:\server"));
 
     [Fact]
     public void ALiveRunForAnotherCommandDoesNotCover() =>
-        Assert.False(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), "build", "dotnet build"));
+        Assert.False(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), @"X:\app", "build", "dotnet build", @"X:\app"));
 
     [Fact]
     public void ACommandLineIsComparedExactly() =>
-        Assert.False(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), null, "NPM RUN DEV"));
+        Assert.False(ProjectCommandRun.IsCoveredBy(Cmd("dev server", "npm run dev"), @"X:\app", null, "NPM RUN DEV", @"X:\app"));
 }

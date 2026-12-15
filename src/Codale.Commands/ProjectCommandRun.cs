@@ -83,11 +83,17 @@ public static class ProjectCommandRun
     }
 
     /// <summary>
-    /// Whether a live run already covers this command: the same name, or the same command line. A second dev server
-    /// would only fight over the port, so the caller shows the live run instead.
+    /// Whether a live run has the same working directory and matches the command's name or command line.
     /// </summary>
-    public static bool IsCoveredBy(ProjectCommand command, string? liveName, string? liveCommand)
+    public static bool IsCoveredBy(
+        ProjectCommand command, string workingDirectory, string? liveName, string? liveCommand, string liveWorkingDirectory)
     {
+        if (!string.Equals(Path.TrimEndingDirectorySeparator(workingDirectory),
+                Path.TrimEndingDirectorySeparator(liveWorkingDirectory), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         var name = command.Name.Trim();
         var line = command.Command.Trim();
         return string.Equals(liveName?.Trim(), name, StringComparison.OrdinalIgnoreCase)

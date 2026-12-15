@@ -509,25 +509,25 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IAsyncDisposa
     public partial int RunningCommandCount { get; private set; }
 
     /// <summary>
-    /// Opens a terminal running the command and returns it. A live terminal for the
-    /// same command is reused rather than starting a second copy - a second dev
-    /// server would only fight over the port - so the caller surfaces that tab.
+    /// Opens a terminal running the command and returns it. The caller can surface an existing
+    /// terminal if the command is already running in the same directory.
     /// </summary>
     public TerminalViewModel RunProjectCommand(ProjectCommand command)
     {
+        var directory = ProjectCommandRun.WorkingDirectoryFor(command, ProjectPath);
         lock (_terminals)
         {
             if (_terminals.FirstOrDefault(t =>
                     t.IsCommandTerminal &&
                     t.IsRunning &&
                     t.Activity == TerminalActivity.Busy &&
-                    ProjectCommandRun.IsCoveredBy(command, t.CommandName, t.CommandText)) is { } live)
+                    ProjectCommandRun.IsCoveredBy(command, directory, t.CommandName, t.CommandText, t.HistoryKey)) is { } live)
             {
                 return live;
             }
         }
 
-        var terminal = new TerminalViewModel(Smart.Settings, _commandHistory, ProjectCommandRun.WorkingDirectoryFor(command, ProjectPath), command.Command, command.Name);
+        var terminal = new TerminalViewModel(Smart.Settings, _commandHistory, directory, command.Command, command.Name);
         terminal.PropertyChanged += OnCommandTerminalPropertyChanged;
         lock (_terminals)
         {

@@ -53,11 +53,15 @@ public sealed partial class MultiAgentTab : UserControl
 
     /// <summary>The composer's text, with attachments held inline as pills, as in a chat's composer.</summary>
     private readonly PromptEditor _draft;
+    private readonly PromptHistory _draftHistory;
+    private readonly PromptPrediction _draftPrediction;
 
     public MultiAgentTab()
     {
         InitializeComponent();
         _draft = new PromptEditor(Input);
+        _draftHistory = new PromptHistory(_draft);
+        _draftPrediction = new PromptPrediction(_draft, PredictionPanel, PredictionText, () => _closed || _suggestArmed);
         _draft.TextChanged += OnDraftTextChanged;
         _draft.PillInvoked += OnPillInvoked;
         _draft.SelectionChanged += OnDraftSelectionChanged;
@@ -197,7 +201,20 @@ public sealed partial class MultiAgentTab : UserControl
         get => field!;
         set
         {
+            if (field is { } previous)
+            {
+                previous.Signal -= OnSignal;
+                previous.UsageChanged -= OnUsageChanged;
+                previous.ActivityChanged -= OnActivityChanged;
+                previous.PropertyChanged -= OnViewModelPropertyChanged;
+                previous.Attachments.CollectionChanged -= OnAttachmentsChanged;
+                previous.Manager.Conversation.CollectionChanged -= OnManagerConversationChanged;
+            }
+
             field = value;
+            _draftPrediction.Predictor = new ComposerPredictor(value.ProjectPath);
+            value.Manager.Conversation.CollectionChanged += OnManagerConversationChanged;
+            foreach (var item in value.Manager.Conversation) FeedPrediction(item);
             ManagerCard.Agent = value.Agent(WorkforceRole.ManagerId);
             SeniorCard.Agent = value.Agent("senior");
             JuniorCard.Agent = value.Agent("junior");
@@ -212,6 +229,7 @@ public sealed partial class MultiAgentTab : UserControl
             value.Attachments.CollectionChanged += OnAttachmentsChanged;
             Bindings.Update();
             ShowViewModelDraft();
+            _draftHistory.Reset();
             OnUsageChanged(value, EventArgs.Empty);
             Grow(ManagerCard, animate: false);
         }
@@ -261,6 +279,8 @@ public sealed partial class MultiAgentTab : UserControl
         ViewModel.ActivityChanged -= OnActivityChanged;
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         ViewModel.Attachments.CollectionChanged -= OnAttachmentsChanged;
+        ViewModel.Manager.Conversation.CollectionChanged -= OnManagerConversationChanged;
+        _draftPrediction.Predictor = null;
         Wires.RemoveFromVisualTree();
     }
 
@@ -274,6 +294,7 @@ public sealed partial class MultiAgentTab : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _draftPrediction.Hide();
         CloseAgentMemory();
         _timer?.Stop();
         _growTimer?.Stop();
@@ -741,9 +762,15 @@ public sealed partial class MultiAgentTab : UserControl
     }
 
     /// <summary>The card, not the text box, shows focus: its border takes the accent colour.</summary>
-    private void OnInputFocusChanged(object sender, RoutedEventArgs e) =>
+    private void OnInputFocusChanged(object sender, RoutedEventArgs e)
+    {
         InputBox.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
             Input.FocusState != FocusState.Unfocused ? "AccentFillColorDefaultBrush" : "ShellInputStrokeBrush"];
+        if (Input.FocusState == FocusState.Unfocused)
+            _draftPrediction?.Hide();
+        else
+            RefreshSuggestions();
+    }
 
     private void OnSendClick(object sender, RoutedEventArgs e) => _ = SendAsync();
 
@@ -876,7 +903,9 @@ public sealed partial class MultiAgentTab : UserControl
     private void ReplaceDraft(string text, int caret, IReadOnlyCollection<string> newPills)
     {
         var kept = _draft.Pills.Select(p => p.Text).Concat(newPills).ToHashSet(StringComparer.Ordinal);
+        _draftHistory.BreakGroup();
         _draft.SetText(text, Math.Clamp(caret, 0, text.Length), pill => kept.Contains(pill.Text));
+        _draftHistory.BreakGroup();
     }
 
     /// <summary>The "@filename.ext" mention an attachment's pill stands for in the message.</summary>
@@ -894,6 +923,7 @@ public sealed partial class MultiAgentTab : UserControl
     private void OnDraftTextChanged(object? sender, EventArgs e)
     {
         if (_syncing) return;
+        _draftHistory.Record();
         _syncing = true;
         try
         {
@@ -941,9 +971,11 @@ public sealed partial class MultiAgentTab : UserControl
         {
             // The view model replaced the draft (sent, cleared, or restored): an open list belongs to the old text.
             CloseSuggestions();
+            _draftPrediction.Hide();
             var attached = ViewModel.Attachments.Select(a => AttachmentMention(a.Path)).ToHashSet(StringComparer.Ordinal);
             _draft.SetText(draft, draft.Length, pill => attached.Contains(pill.Text));
-            if (draft.Length == 0) _detached.Clear();
+            _draftHistory.Reset();
+            _detached.Clear();
         }
         finally
         {
@@ -976,6 +1008,37 @@ public sealed partial class MultiAgentTab : UserControl
     {
         var attachment = ViewModel.Attachments.FirstOrDefault(a => AttachmentMention(a.Path) == pill.Text);
         await PromptPillVisuals.OpenAsync(XamlRoot, pill.Kind, pill.Title, attachment?.Path);
+    }
+
+    private void OnUndoAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        _draftHistory.Undo();
+    }
+
+    private void OnRedoAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        _draftHistory.Redo();
+    }
+
+    private void OnManagerConversationChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+        {
+            _draftPrediction.Hide();
+            _draftPrediction.Predictor?.ResetSession();
+        }
+
+        if (e.NewItems is { } items)
+            foreach (WorkforceFeedItem item in items) FeedPrediction(item);
+    }
+
+    private void FeedPrediction(WorkforceFeedItem item)
+    {
+        if (item.Kind is WorkforceFeedKind.Human or WorkforceFeedKind.Manager)
+            _draftPrediction.Predictor?.Feed(item.Text,
+                item.Kind == WorkforceFeedKind.Human ? VocabularySource.User : VocabularySource.Assistant);
     }
 
     #region Suggestions: the / and @ popup, as in a chat's composer
@@ -1028,7 +1091,22 @@ public sealed partial class MultiAgentTab : UserControl
             return;
         }
 
-        if (!IsSuggestOpen) return;
+        if (!IsSuggestOpen)
+        {
+            if (e.Key is VirtualKey.Escape && _draftPrediction.TryDismiss())
+                e.Handled = true;
+            else if (e.Key is VirtualKey.Tab && !KeyChord.AnyModifierDown() &&
+                _draftPrediction.TryAccept(edit => ReplaceDraft(edit.Text, edit.Caret, [])))
+                e.Handled = true;
+            else if (e.Key is VirtualKey.Tab or VirtualKey.Right && !KeyChord.AnyModifierDown() &&
+                _draft.Text.Length == 0 && ViewModel.NextPromptSuggestion is { Length: > 0 } suggestion)
+            {
+                e.Handled = true;
+                ViewModel.NextPromptSuggestion = null;
+                ReplaceDraft(suggestion, suggestion.Length, []);
+            }
+            return;
+        }
 
         if (e.Key is VirtualKey.Tab && SuggestList.SelectedItem is SuggestionItem picked)
         {
@@ -1073,17 +1151,19 @@ public sealed partial class MultiAgentTab : UserControl
     private void RunSuggestionRefresh()
     {
         _suggestionRefreshQueued = false;
-        if (_closed || !_suggestArmed) return;
+        if (_closed || _draftPrediction is null) return;
 
-        var text = _draft.Text;
-        var token = ComposerCompletion.FindToken(text, Math.Min(_draft.SelectionStart, text.Length));
-        if (token is null)
+        if (_suggestArmed)
         {
-            CloseSuggestions();
-            return;
+            var text = _draft.Text;
+            var token = ComposerCompletion.FindToken(text, Math.Min(_draft.SelectionStart, text.Length));
+            if (token is null)
+                CloseSuggestions();
+            else
+                RequestSuggestions(token.Value);
         }
 
-        RequestSuggestions(token.Value);
+        _draftPrediction.Update();
     }
 
     /// <summary>

@@ -4,7 +4,10 @@ using Codale.Core.Agents;
 namespace Codale.Agents.Workforce;
 
 /// <summary>What one agent turn produced: everything it wrote, and whether it failed.</summary>
-public sealed record WorkforceTurn(string Text, bool Failed, string? Error = null);
+public sealed record WorkforceTurn(string Text, bool Failed, string? Error = null)
+{
+    internal string? PromptSuggestion { get; init; }
+}
 
 /// <summary>
 /// One team member's CLI session. It starts when the agent is given a turn, can be released when the
@@ -16,6 +19,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     private IAgentSession? _session;
     private string? _resumeId;
     private string? _sessionKey;
+    private bool _sessionPromptSuggestions;
+    private readonly Lock _suggestionGate = new();
+    private (CancellationTokenSource Cancellation, Task Reader)? _suggestionReader;
 
     /// <summary>The model and effort the live session runs with.</summary>
     private string? _sessionModel;
@@ -46,12 +52,12 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
     /// </summary>
     public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false,
-        string? effortOverride = null, int taskId = 0)
+        string? effortOverride = null, int taskId = 0, Action<string>? suggestPrompt = null)
     {
         Volatile.Write(ref _activeTask, taskId);
         try
         {
-            return await RunTurnAsync(prompt, ct, attachments, effortOverride);
+            return await RunTurnAsync(prompt, ct, attachments, effortOverride, suggestPrompt);
         }
         finally
         {
@@ -92,8 +98,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         "Agent,Task,Workflow,ListAgents,SendMessage,ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings,ShareOnboardingGuide";
 
     private async Task<WorkforceTurn> RunTurnAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments,
-        string? effortOverride)
+        string? effortOverride, Action<string>? suggestPrompt)
     {
+        await StopSuggestionReaderAsync();
         var effort = effortOverride ?? Role.Effort;
         for (var attempt = 0; ; attempt++)
         {
@@ -105,7 +112,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 // Hash the route because the environment can contain an endpoint's API key.
                 var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
                     request.CliId + "|" + string.Join(';', (request.Environment ?? new Dictionary<string, string>()).OrderBy(p => p.Key).Select(p => p.Key + "=" + p.Value)))));
-                if (_session is not null && (key != _sessionKey || request.Model != _sessionModel))
+                var promptSuggestions = Role.IsManager && request.PromptSuggestions;
+                if (_session is not null && (key != _sessionKey || request.Model != _sessionModel ||
+                    promptSuggestions != _sessionPromptSuggestions))
                     await ReleaseAsync();
 
                 if (_session is { } live && _sessionEffort != effort)
@@ -124,6 +133,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     _sessionModel = request.Model;
                     _sessionCli = request.CliId;
                     _sessionEffort = effort;
+                    _sessionPromptSuggestions = promptSuggestions;
                     _session = factory.Create(request with
                     {
                         Effort = effort,
@@ -141,7 +151,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                         // The role's instructions, then how to use the tools the host gave it.
                         SystemPromptAppend = request.SystemPromptAppend is { Length: > 0 } tools ? instructions + "\n\n" + tools : instructions,
                         DisallowedTools = string.Join(',', new[] { request.DisallowedTools, UnattendedDisallowedTools }.Where(s => !string.IsNullOrEmpty(s))),
-                        PromptSuggestions = false,
+                        PromptSuggestions = promptSuggestions,
                     });
                     await _session.StartAsync(ct);
                 }
@@ -152,7 +162,18 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 Activity?.Invoke("Thinking");
                 var turn = await ReadTurnAsync(session, ct);
                 if (session.SessionId is { Length: > 0 } id) _resumeId = id;
-                if (turn.Failed) await ReleaseAsync();
+                if (turn.Failed)
+                {
+                    await ReleaseAsync();
+                }
+                else if (promptSuggestions && suggestPrompt is not null)
+                {
+                    if (turn.PromptSuggestion is { } suggestion)
+                        suggestPrompt(suggestion);
+                    else
+                        StartSuggestionReader(session, suggestPrompt, ct);
+                }
+
                 return turn;
             }
             catch (OperationCanceledException)
@@ -227,6 +248,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         string? error = null;
         var usageReported = false;
         var liveActivity = "";
+        string? promptSuggestion = null;
 
         void ShowActivity(string detail)
         {
@@ -313,6 +335,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                 case AgentError failure:
                     error = failure.Message;
                     break;
+                case PromptSuggested { Text.Length: > 0 } suggestion when Role.IsManager && messages.Count > 0:
+                    promptSuggestion = suggestion.Text;
+                    break;
                 case RateLimitUpdated limits:
                     Limits?.Invoke(limits.Limits);
                     break;
@@ -339,7 +364,10 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     return StopForBlock(turnAccess);
                 case TurnCompleted turn:
                     return new(string.Join("\n\n", messages), turn.IsError,
-                        turn.IsError ? (turn.Errors.Count > 0 ? string.Join("; ", turn.Errors) : error ?? turn.Subtype) : null);
+                        turn.IsError ? (turn.Errors.Count > 0 ? string.Join("; ", turn.Errors) : error ?? turn.Subtype) : null)
+                    {
+                        PromptSuggestion = promptSuggestion,
+                    };
                 case SessionEnded { Error: { } details } when AccessFailure(details) is { } endAccess:
                     return StopForBlock(endAccess);
                 case SessionEnded ended:
@@ -347,6 +375,63 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
             }
         }
         return new(string.Join("\n\n", messages), true, error ?? "The CLI stopped before finishing.");
+    }
+
+    private void StartSuggestionReader(IAgentSession session, Action<string> suggest, CancellationToken ct)
+    {
+        lock (_suggestionGate)
+        {
+            if (!ReferenceEquals(session, _session)) return;
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _suggestionReader = (cancellation, ReadSuggestionAsync(session, suggest, cancellation.Token));
+        }
+    }
+
+    // Both providers can send the suggestion after TurnCompleted. Hand the channel back before
+    // the next turn starts so the idle reader can never take an event from the new turn.
+    private async Task ReadSuggestionAsync(IAgentSession session, Action<string> suggest, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var item in session.Events.ReadAllAsync(ct))
+            {
+                if (ct.IsCancellationRequested || item is SessionEnded) return;
+                if (item is PromptSuggested { Text.Length: > 0 } prediction)
+                {
+                    suggest(prediction.Text);
+                    return;
+                }
+                if (item is RateLimitUpdated limits) Limits?.Invoke(limits.Limits);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task StopSuggestionReaderAsync()
+    {
+        (CancellationTokenSource Cancellation, Task Reader) reader;
+        lock (_suggestionGate)
+        {
+            if (_suggestionReader is not { } active) return;
+            reader = active;
+            reader.Cancellation.Cancel();
+        }
+
+        try
+        {
+            await reader.Reader;
+        }
+        finally
+        {
+            lock (_suggestionGate)
+            {
+                if (_suggestionReader?.Cancellation == reader.Cancellation)
+                {
+                    _suggestionReader = null;
+                    reader.Cancellation.Dispose();
+                }
+            }
+        }
     }
 
     /// <summary>One call's tokens from every reading of it: each count only grows while the call runs, so the largest is the latest.</summary>
@@ -437,10 +522,11 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// <summary>Ends the CLI process; the conversation is resumed on the next turn.</summary>
     public async Task ReleaseAsync()
     {
-        if (_session is { } session)
+        var session = Interlocked.Exchange(ref _session, null);
+        if (session?.SessionId is { Length: > 0 } id) _resumeId ??= id;
+        await StopSuggestionReaderAsync();
+        if (session is not null)
         {
-            _session = null;
-            if (session.SessionId is { Length: > 0 } id) _resumeId ??= id;
             try { await session.DisposeAsync(); }
             catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException) { }
         }

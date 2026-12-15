@@ -640,6 +640,8 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
 
     public const string HumanId = "human";
 
+    internal string ProjectPath => _projectPath;
+
     public MultiAgentViewModel(string projectPath, IAgentSessionFactory agentSessions, AppSettingsStore settings,
         CliEndpointViewModel profiles, McpServerSettings mcp, WorkforceStore store, Func<IReadOnlyList<string>> extraRoots,
         Func<IBackgroundTaskOwner, Codale.Core.Tasks.ITerminalSource>? terminals = null)
@@ -1071,7 +1073,18 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public partial bool IsBusy { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowSuggestionHint))]
     public partial string Draft { get; set; } = "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ComposerPlaceholder))]
+    [NotifyPropertyChangedFor(nameof(ShowSuggestionHint))]
+    public partial string? NextPromptSuggestion { get; set; }
+
+    public string ComposerPlaceholder => NextPromptSuggestion ??
+        "Tell the manager what you want done, now or later. You can keep writing while the team works.";
+
+    public bool ShowSuggestionHint => NextPromptSuggestion is { Length: > 0 } && Draft.Length == 0;
 
     /// <summary>Files staged in the composer for the next message to the manager, shown as chips.</summary>
     public ObservableCollection<ComposerAttachment> Attachments { get; } = [];
@@ -1237,6 +1250,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         {
             CliId = config.CliId,
             WorkingDirectory = _projectPath,
+            PromptSuggestions = role.IsManager && _settings.SuggestNextPrompt,
             Model = model,
             Effort = role.Effort,
             Environment = environment,
@@ -1390,6 +1404,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         var staged = Attachments.ToList();
         var files = staged.Select(a => a.ToTurnAttachment()).ToList();
         if ((text.Length == 0 && files.Count == 0) || _disposed) return;
+        NextPromptSuggestion = null;
         // A decision on a change that needs the human's authority is the human's alone: it is answered here and never queued to the manager.
         _toldWaiting = false;
         if (AnswerClearanceCommand(text))
@@ -1583,6 +1598,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public async Task StopAsync()
     {
         await _orchestrator.StopAsync();
+        NextPromptSuggestion = null;
         ReturnQueueToComposer();
     }
 
@@ -1696,6 +1712,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
     public async Task StartOverAsync()
     {
         await _orchestrator.ResetAsync();
+        NextPromptSuggestion = null;
         ReturnQueueToComposer();
         _saveTimer?.Stop();
         HasFeed = false;
@@ -1753,6 +1770,9 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
                     agent.TaskText = task.Trim();
                 }
                 ActivityChanged?.Invoke(this, EventArgs.Empty);
+                break;
+            case WorkforcePromptSuggestionChanged suggestion when suggestion.MessageId == _nextMessage:
+                NextPromptSuggestion = _settings.SuggestNextPrompt ? suggestion.Text : null;
                 break;
             case WorkforceManagerSaid said:
                 Say(manager, WorkforceFeedKind.Manager, manager.Role.Name, said.Text, manager.Role.Id, manager.Role.Glyph);
