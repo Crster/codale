@@ -831,14 +831,15 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task PullAsync()
     {
-        await RunWriteAsync(_repository.PullAsync()).ConfigureAwait(true);
+        // A failed pull can still fetch commits and leave a merge to resolve.
+        await RunWriteAsync(_repository.PullAsync(), refreshOnFailure: true).ConfigureAwait(true);
     }
 
     /// <summary>
     /// Runs one write, then brings the panel and everything listening to it up to date.
     /// Returns whether git accepted the operation.
     /// </summary>
-    private async Task<bool> RunWriteAsync(Task<GitRepository.GitWriteResult> operation)
+    private async Task<bool> RunWriteAsync(Task<GitRepository.GitWriteResult> operation, bool refreshOnFailure = false)
     {
         IsBusy = true;
         ActionError = null;
@@ -850,12 +851,15 @@ public sealed partial class GitViewModel : ObservableObject, IDisposable
             if (!result.Success)
             {
                 ActionError = result.Error;
-                return false;
             }
 
-            await RefreshCoreAsync(waitForRunning: true).ConfigureAwait(true);
-            WorkingTreeChanged?.Invoke(this, EventArgs.Empty);
-            return true;
+            if (result.Success || refreshOnFailure)
+            {
+                await RefreshCoreAsync(waitForRunning: true).ConfigureAwait(true);
+                WorkingTreeChanged?.Invoke(this, EventArgs.Empty);
+            }
+
+            return result.Success;
         }
         finally
         {

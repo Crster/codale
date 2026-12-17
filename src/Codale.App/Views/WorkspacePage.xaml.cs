@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 
 using Codale.Agents;
+using Codale.Agents.Codex;
 using Codale.App.Controls;
 using Codale.App.Services;
 using Codale.App.Themes;
@@ -1049,6 +1050,28 @@ public sealed partial class WorkspacePage : Page
             return false;
         }
 
+        if (cli.Id == "codex" && CodexTerminalLaunch.NeedsNoDaemon(args))
+        {
+            _ = OpenCodexYoloTabAsync(promptLine, cli, args, origin);
+            return true;
+        }
+
+        return OpenCliTab(promptLine, cli, args, origin);
+    }
+
+    private async Task OpenCodexYoloTabAsync(string promptLine, CliDescriptor cli, string args, TerminalTabEntry? origin)
+    {
+        var workspace = ViewModel;
+        var version = await CliVersionCheck.InstalledAsync(cli);
+        if (ViewModel == workspace)
+        {
+            var updatedArgs = CodexTerminalLaunch.AddNoDaemon(args, version);
+            OpenCliTab(promptLine[..^args.Length] + updatedArgs, cli, updatedArgs, origin);
+        }
+    }
+
+    private bool OpenCliTab(string promptLine, CliDescriptor cli, string args, TerminalTabEntry? origin)
+    {
         ChatViewModel? session = null;
         try
         {

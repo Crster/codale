@@ -214,7 +214,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
     /// One task handed to an agent. It starts when its agent is free (<see cref="ScheduleLocked"/>), and may pause for a clearance
     /// request, then resume on the same conversation, or end blocked. <paramref name="early"/>: its report comes back alone.
     /// </summary>
-    private sealed class Job(int id, WorkforceRole role, string brief, Batch batch, string? scheduleId, string? effort, bool early, string? todo)
+    private sealed class Job(int id, WorkforceRole role, string brief, Batch batch, string? scheduleId, bool early, string? todo)
     {
         public int Id { get; } = id;
         public WorkforceRole Role { get; } = role;
@@ -222,7 +222,6 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
         public Batch Batch { get; } = batch;
         public string? ScheduleId { get; } = scheduleId;
         public string? Todo { get; } = todo;
-        public string? Effort { get; } = effort;
         public bool Early { get; } = early;
         public bool Consult { get; init; }
         public JobState State;
@@ -683,8 +682,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
                 }
 
                 var todo = delegation.Todo is { } named ? WorkOnTodoLocked(named, delegation.Task) : null;
-                // The manager sets every specialist's effort per task; the role's own is the fallback when it names none.
-                var job = new Job(id, role, delegation.Task, batch, scheduleId, delegation.Effort, delegation.Early, todo)
+                var job = new Job(id, role, delegation.Task, batch, scheduleId, delegation.Early, todo)
                 {
                     Consult = delegation.Consult,
                     Cleared = delegation.Cleared,
@@ -722,7 +720,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             .First();
         var id = ++_nextTask;
         var brief = WorkforceProtocol.ExplorationBrief(forRole, task);
-        var job = new Job(id, junior, brief, batch, scheduleId, null, early: false, todo) { Exploration = true };
+        var job = new Job(id, junior, brief, batch, scheduleId, early: false, todo) { Exploration = true };
         _jobs[id] = job;
         _queue.Add(job);
         _tasks[id] = new(id, junior.Id, brief, Running: false) { Todo = todo };
@@ -934,7 +932,7 @@ public sealed class WorkforceOrchestrator : IAsyncDisposable
             lock (_gate) job.Attempt = attempt;
             try
             {
-                turn = await _agents[role.Id].RunAsync(prompt, attempt.Token, files, effortOverride: job.Effort, taskId: job.Id).ConfigureAwait(false);
+                turn = await _agents[role.Id].RunAsync(prompt, attempt.Token, files, taskId: job.Id).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!job.Cts.IsCancellationRequested)
             {

@@ -55,18 +55,19 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
     /// </summary>
     public async Task<IReadOnlyList<AgentModelInfo>> AllModelsAsync(string providerName, ProviderModelCatalog? catalog = null)
     {
-        var models = Models(providerName).ToList();
-        if (settings.FindByok(providerName) is not { IsAccount: false } provider) return models;
+        if (settings.FindByok(providerName) is not { IsAccount: false } provider) return Models(providerName);
         var listed = await (catalog ?? ProviderModelCatalog.Shared).ListAsync(provider).ConfigureAwait(false);
+        var models = Models(providerName).ToList();
         var known = new HashSet<string>(models.Select(m => m.Id), StringComparer.OrdinalIgnoreCase);
-        foreach (var (id, window) in listed.Models.Where(m => !string.IsNullOrWhiteSpace(m.Id)).OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        foreach (var listedModel in listed.Models)
         {
-            if (!known.Add(id.Trim())) continue;
+            var id = listedModel.Id;
+            if (!known.Add(id)) continue;
             models.Add(new AgentModelInfo
             {
-                Id = id.Trim(),
-                DisplayName = id.Trim(),
-                ContextWindow = window is > 0 ? window : ContextWindowFor(providerName, id),
+                Id = id,
+                DisplayName = id,
+                ContextWindow = ByokModelDetails.Resolve(provider, id, listedModel).ConfiguredContextWindow,
             });
         }
 
@@ -174,12 +175,8 @@ public sealed class CliEndpointSettings(AppSettingsStore settings)
 
     internal static int? ContextWindowFor(ByokProvider? active, string? model)
     {
-        return active is null || active.IsAccount
-            ? null
-            : Clean(model) is { Length: > 0 } id &&
-            active.ModelContextWindows is not null &&
-            active.ModelContextWindows.TryGetValue(id, out var window) && window > 0
-            ? window
-            : ByokProvider.DefaultContextWindow;
+        if (active is null || active.IsAccount || Clean(model) is not { Length: > 0 } id) return null;
+        var listed = ProviderModelCatalog.Shared.FindCached(active, id);
+        return ByokModelDetails.Resolve(active, id, listed).ConfiguredContextWindow;
     }
 }

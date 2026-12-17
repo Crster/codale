@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 
 using Codale.Core.Agents;
+using Codale.Core.Helper;
 using Codale.Git;
 
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -90,7 +91,10 @@ public sealed partial class StatusViewModel : ObservableObject
     [ObservableProperty]
     public partial decimal EstimatedCostUsd { get; set; }
 
-    public decimal UsageCostUsd => SessionCostUsd > 0 ? SessionCostUsd : EstimatedCostUsd;
+    private ByokModelDetails? _byokModel;
+    private bool _usesReferenceContext;
+    public decimal UsageCostUsd => !IsCustomProvider && SessionCostUsd > 0 ? SessionCostUsd : EstimatedCostUsd;
+    public string CostEstimateNote => _byokModel?.PricingBasis ?? "$2 input / $10 output per 1M tokens";
     private decimal _fallbackCostAdjustment;
     private decimal _fallbackMaxCostAdjustment;
     public decimal FallbackCostUsd => Math.Max(0, UsageCostUsd + _fallbackCostAdjustment);
@@ -135,8 +139,9 @@ public sealed partial class StatusViewModel : ObservableObject
         : "Subscription usage unavailable.";
     public double FallbackUsagePercent => Math.Clamp((double)(FallbackCostUsd / 10m * 100m), 0, 100);
     public double FallbackMaxUsagePercent => Math.Clamp((double)(FallbackMaxCostUsd / 100m * 100m), 0, 100);
-    public string FallbackUsageSummary => $"${FallbackCostUsd:0.00} \u00b7 {FallbackUsagePercent:0}%";
-    public string FallbackMaxUsageSummary => $"${FallbackMaxCostUsd:0.00} \u00b7 {FallbackMaxUsagePercent:0}%";
+    public string FallbackUsageSummary => $"{CostPrefix}${FallbackCostUsd:0.00} \u00b7 {FallbackUsagePercent:0}%";
+    public string FallbackMaxUsageSummary => $"{CostPrefix}${FallbackMaxCostUsd:0.00} \u00b7 {FallbackMaxUsagePercent:0}%";
+    private string CostPrefix => IsCustomProvider ? "≈" : "";
 
     partial void OnSessionCostUsdChanged(decimal value) => NotifyFallbackUsage();
     partial void OnEstimatedCostUsdChanged(decimal value) => NotifyFallbackUsage();
@@ -235,6 +240,29 @@ public sealed partial class StatusViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsCustomProvider { get; set; }
 
+    partial void OnIsCustomProviderChanged(bool value) => NotifyFallbackUsage();
+
+    public void ConfigureByokModel(ByokModelDetails? model)
+    {
+        _byokModel = model;
+        _usesReferenceContext = model?.ReferenceContextWindow is not null;
+        if (model is not null) ContextWindow = model.ConfiguredContextWindow ?? model.ReferenceContextWindow ?? 0;
+        OnPropertyChanged(nameof(CostEstimateNote));
+        OnPropertyChanged(nameof(ContextSummary));
+        OnPropertyChanged(nameof(ContextText));
+    }
+
+    public void ApplyByokCodexContext(int reportedWindow)
+    {
+        if (_usesReferenceContext)
+        {
+            _usesReferenceContext = false;
+            OnPropertyChanged(nameof(ContextSummary));
+            OnPropertyChanged(nameof(ContextText));
+        }
+        ContextWindow = Math.Min(reportedWindow, _byokModel?.ConfiguredContextWindow ?? reportedWindow);
+    }
+
     /// <summary>
     /// True while this chat's CLI talks to a third-party endpoint - Codale's bridge, or an
     /// ANTHROPIC_BASE_URL override inherited from the environment (a Z.ai-style session
@@ -322,13 +350,13 @@ public sealed partial class StatusViewModel : ObservableObject
     public string UsageMeterText => IsOverrideCli ? "" : UsageSummary;
 
     public string ContextText => HasContext && HasContextWindow
-        ? $"{Format(ContextTokens)} / {Format(ContextWindow)}"
+        ? $"{Format(ContextTokens)} / {(_usesReferenceContext ? "≈" : "")}{Format(ContextWindow)}"
         : Format(ContextTokens);
 
     /// <summary>Token count and percentage for the session panel's context bar.</summary>
-    public string ContextSummary => HasContextWindow || !HasContext
-        ? $"{ContextText} · {ContextPercentText}"
-        : ContextText;
+    public string ContextSummary => IsCustomProvider && !HasContextWindow
+        ? HasContext ? $"{ContextText} tokens · limit unavailable" : "Context limit unavailable"
+        : HasContextWindow || !HasContext ? $"{ContextText} · {ContextPercentText}" : ContextText;
 
     public bool HasContextWindow => ContextWindow > 0;
 
@@ -410,8 +438,8 @@ public sealed partial class StatusViewModel : ObservableObject
     {
         // Turn usage is cumulative across every request in the turn; price it once here.
         if (turn.Usage is { } usage)
-            EstimatedCostUsd += (usage.ContextTokens * 2m + usage.OutputTokens * 10m) / 1_000_000m;
-        if (turn.ContextWindow is { } window)
+            EstimatedCostUsd += (_byokModel?.Pricing ?? ModelTokenPricing.StandardEstimate).Estimate(usage);
+        if (!IsCustomProvider && turn.ContextWindow is { } window)
         {
             ContextWindow = window;
         }
@@ -420,7 +448,7 @@ public sealed partial class StatusViewModel : ObservableObject
         // turn's cumulative total (every request summed), not the window's occupancy.
         // ChatViewModel applies the last assistant message's usage instead.
 
-        if (turn.TotalCostUsd is { } cost)
+        if (!IsCustomProvider && turn.TotalCostUsd is { } cost)
         {
             // The CLI reports the running total for the session, not a per-turn delta.
             SessionCostUsd = cost;

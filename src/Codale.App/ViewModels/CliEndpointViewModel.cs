@@ -154,7 +154,7 @@ public sealed partial class CliEndpointViewModel : ObservableObject, IDisposable
                 : $"This chat uses {provider.Name.Trim()}.";
 
     /// <summary>The agent profile rows shown in the chat's dropdown, plus aliases from folded profile names to their row.</summary>
-    public (List<ProviderChoice> Rows, Dictionary<(string Cli, string Name), ProviderChoice> Aliases) BuildChoices(bool includeDefaultAccount = false)
+    public (List<ProviderChoice> Rows, Dictionary<(string Cli, string Name), ProviderChoice> Aliases) BuildChoices(bool keepDefaultForMultipleAccounts = false)
     {
         var wanted = new List<ProviderChoice>();
         var aliases = new Dictionary<(string Cli, string Name), ProviderChoice>();
@@ -169,7 +169,8 @@ public sealed partial class CliEndpointViewModel : ObservableObject, IDisposable
                 : defaultAccount?.Email;
 
             ProviderChoice? defaultRow = null;
-            if (includeDefaultAccount || defaultEmail is not null || defaultAccount is not null || accounts.Count == 0)
+            if (defaultEmail is not null || defaultAccount is not null || accounts.Count == 0
+                || (keepDefaultForMultipleAccounts && accounts.Count > 1))
             {
                 defaultRow = new("", label + ": " + (defaultEmail ?? "Default account"), "", cli, "")
                 {
@@ -196,7 +197,7 @@ public sealed partial class CliEndpointViewModel : ObservableObject, IDisposable
                 wanted.Add(row);
                 if (provider.IsAccount && defaultRow is null)
                 {
-                    // No separate default login row: the chat's default ("") shows as the first account.
+                    // With no separate default login row, the blank selection shows as the first account.
                     defaultRow = row;
                     aliases[(cli, "")] = row;
                 }

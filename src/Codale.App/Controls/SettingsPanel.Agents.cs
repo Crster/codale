@@ -13,8 +13,7 @@ namespace Codale.App.Controls;
 
 /// <summary>
 /// Settings, Agents: the Multi Agent team's setup. One card per agent with the CLI and account it runs
-/// on and its model. Effort is not a setting: the manager picks it for each task. Changes are saved at once to the application
-/// database (the team is global, not per project) and open Multi Agent tabs follow them.
+/// on and its model. Changes are saved to the application database and open Multi Agent tabs follow them.
 /// </summary>
 public sealed partial class SettingsPanel
 {
@@ -54,7 +53,7 @@ public sealed partial class SettingsPanel
             return;
         }
 
-        var (choices, aliases) = _agentProfiles.BuildChoices(includeDefaultAccount: true);
+        var (choices, aliases) = _agentProfiles.BuildChoices(keepDefaultForMultipleAccounts: true);
         _agentConfigs = [.. saved];
         _fillingAgents = true;
         try
@@ -144,7 +143,7 @@ public sealed partial class SettingsPanel
             IReadOnlyList<AgentModelInfo> models = [];
             try
             {
-                var provider = _settings.FindByok(current.Profile);
+                var provider = WorkforceProfile.ProviderFor(_settings, current.CliId, current.Profile);
                 if (!WorkforceProfile.CanUse(current, provider)) return;
                 models = provider is { IsAccount: false }
                     // A custom endpoint: every model it lists, the configured flash and pro first.

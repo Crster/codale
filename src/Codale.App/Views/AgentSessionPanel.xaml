@@ -417,7 +417,7 @@
                                     </Grid>
                                     <TextBlock
                                         Style="{StaticResource RailRowNote}"
-                                        Text="$2 input / $10 output per 1M tokens"
+                                        Text="{x:Bind Session.Status.CostEstimateNote, Mode=OneWay}"
                                         ToolTipService.ToolTip="Click a budget bar to set current spending. Further session costs add to it." />
                                 </StackPanel>
 
@@ -449,6 +449,7 @@
                                     <Grid
                                         AutomationProperties.Name="Session context"
                                         Style="{StaticResource RailMeterTrack}"
+                                        Visibility="{x:Bind Session.Status.HasContextWindow, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"
                                         ToolTipService.ToolTip="{x:Bind Session.Status.ContextSummary, Mode=OneWay}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="{x:Bind Star(Session.Status.ContextPercent), Mode=OneWay}" />

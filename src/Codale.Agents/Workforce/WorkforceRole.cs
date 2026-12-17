@@ -21,10 +21,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     /// </summary>
     public bool SearchGrounded { get; init; }
 
-    /// <summary>
-    /// How long the model reasons before it acts. The manager sets it on every task it delegates; this is the fallback when it names none,
-    /// and the manager's own.
-    /// </summary>
+    /// <summary>The reasoning effort every session for this role uses.</summary>
     public string Effort { get; init; } = "low";
 
     /// <summary>
@@ -84,7 +81,6 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
             """ + "\n" + DeveloperVerification)
         {
             SearchGrounded = true,
-            Effort = "medium",
             PrefersGuides = true,
         },
         new("junior", "Junior Developer 1", "Implements and explores",
@@ -158,8 +154,7 @@ public sealed record WorkforceRole(string Id, string Name, string Title, string 
     }
 }
 
-/// <summary>Which CLI, account or endpoint and model one team member runs with. Saved globally. Effort is not here: the manager
-/// sets it on each task, and a role's own (<see cref="WorkforceRole.Effort"/>) is the fallback.</summary>
+/// <summary>Which CLI, account or endpoint and model one team member runs with. Saved globally.</summary>
 public sealed record WorkforceAgentConfig(string AgentId, string CliId, string Profile, string? Model);
 
 /// <summary>

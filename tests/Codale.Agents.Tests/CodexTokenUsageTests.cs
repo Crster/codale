@@ -62,10 +62,16 @@ public sealed class CodexTokenUsageTests
         Assert.Equal(40000, running.Total);
     }
 
-    [Fact]
-    public async Task Workforce_turn_completion_uses_deduplicated_cumulative_snapshots()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Workforce_and_BYOK_use_deduplicated_cumulative_snapshots(bool byok)
     {
-        var session = WorkforceSession();
+        var session = byok ? new CodexAgentSession(new CodexSessionOptions
+        {
+            WorkingDirectory = ".",
+            CustomProvider = new("example", "https://example.test/v1"),
+        }) : WorkforceSession();
         session.AdoptThread("main");
 
         await session.HandleNotificationAsync("turn/started", Json("""{"turnId":"t1"}"""));
@@ -79,6 +85,31 @@ public sealed class CodexTokenUsageTests
         Assert.Equal(160, completed.Usage.Value.ContextTokens);
         Assert.Equal(35, completed.Usage.Value.OutputTokens);
         Assert.Equal(4, completed.Usage.Value.CacheReadInputTokens);
+    }
+
+    [Fact]
+    public async Task A_resumed_BYOK_session_prices_new_usage_without_the_old_thread_total()
+    {
+        var session = new CodexAgentSession(new CodexSessionOptions
+        {
+            WorkingDirectory = ".",
+            CustomProvider = new("example", "https://example.test/v1"),
+            ResumeSessionId = "main",
+        });
+        session.AdoptThread("main");
+        await session.HandleNotificationAsync("turn/started", Json("""{"turnId":"t1"}"""));
+        await session.HandleNotificationAsync("thread/tokenUsage/updated", Json("""
+            {"turnId":"t1","tokenUsage":{
+              "total":{"inputTokens":100000,"outputTokens":500},
+              "last":{"inputTokens":100,"outputTokens":20}}}
+            """));
+        await Snapshot(session, "t1", 100060, 515, 4);
+        await session.HandleNotificationAsync("turn/completed", Json("""{"turnId":"t1","status":"completed"}"""));
+
+        var usage = Assert.Single(Drain(session).OfType<TurnCompleted>()).Usage!.Value;
+        Assert.Equal(160, usage.ContextTokens);
+        Assert.Equal(35, usage.OutputTokens);
+        Assert.Equal(4, usage.CacheReadInputTokens);
     }
 
     [Fact]

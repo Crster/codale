@@ -1,4 +1,18 @@
+using Codale.Core.Helper;
+
 namespace Codale.Agents.Providers;
+
+public sealed record ProviderModelOverride(int? ContextWindow = null, decimal? InputUsdPerMillion = null, decimal? OutputUsdPerMillion = null,
+    decimal? CacheReadUsdPerMillion = null, decimal? CacheWriteUsdPerMillion = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ModelTokenPricing? Pricing =>
+        InputUsdPerMillion is >= 0 and var input && OutputUsdPerMillion is >= 0 and var output
+            ? new(input / 1_000_000m, output / 1_000_000m, PerToken(CacheReadUsdPerMillion), PerToken(CacheWriteUsdPerMillion))
+            : null;
+
+    private static decimal? PerToken(decimal? rate) => rate is >= 0 ? rate / 1_000_000m : null;
+}
 
 /// <summary>
 /// An agent profile: a signed-in account with an isolated CLI home, or a compatible
@@ -49,9 +63,10 @@ public sealed class ByokProvider
             : flash ?? pro;
     }
 
-    /// <summary>Context windows discovered from each model's metadata, in tokens.</summary>
-    public Dictionary<string, int> ModelContextWindows { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
+    /// <summary>User-supplied limits and rates, keyed by the endpoint's model ID.</summary>
+    public Dictionary<string, ProviderModelOverride> ModelOverrides { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
 
-    /// <summary>Context size in tokens assumed for models whose endpoint publishes no metadata.</summary>
-    public const int DefaultContextWindow = 200000;
+    public ProviderModelOverride? OverrideFor(string? model) => string.IsNullOrWhiteSpace(model)
+        ? null
+        : ModelOverrides?.GetValueOrDefault(model.Trim());
 }

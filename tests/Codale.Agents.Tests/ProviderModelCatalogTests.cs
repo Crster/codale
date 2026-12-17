@@ -74,4 +74,22 @@ public sealed class ProviderModelCatalogTests
         Assert.Empty(account.Models);
         Assert.Single(handler.Requests);
     }
+
+    [Fact]
+    public async Task Metadata_is_scoped_to_the_protocol_in_use()
+    {
+        var handler = new FakeHandler(request => request.Headers.Contains("anthropic-version")
+            ? Json("""{"data":[{"id":"shared","max_input_tokens":64000,"max_tokens":4096}]}""")
+            : Json("""{"data":[{"id":"shared","context_length":128000,"pricing":{"prompt":"0","completion":"0"}}]}"""));
+        var catalog = new ProviderModelCatalog(handler);
+        var provider = Endpoint();
+        provider.AnthropicBaseUrl = provider.BaseUrl;
+
+        await catalog.ListAsync(provider, cli: "claude");
+        await catalog.ListAsync(provider, cli: "codex");
+
+        Assert.Equal(64000, catalog.FindCached(provider, "shared", "claude")?.ContextWindow);
+        Assert.Equal(128000, catalog.FindCached(provider, "shared", "codex")?.ContextWindow);
+        Assert.Equal(2, handler.Requests.Count);
+    }
 }

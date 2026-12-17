@@ -2142,7 +2142,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
 
         _smart.Settings.RememberProfile(CliId, EndpointName);
         _connectedProvider = SelectedProviderName();
-        Status.IsCustomProvider = endpointEnv is not null;
+        var byokProfile = endpointEnv is null ? null : _smart.Settings.FindByok(EndpointName);
+        Status.IsCustomProvider = byokProfile is not null;
         var endpointModels = endpointEnv is not null ? EndpointModels() : [];
         if (endpointModels.Count > 0)
         {
@@ -2182,7 +2183,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
         var model = LaunchValue(RequestedModel);
         if (endpointEnv is not null)
         {
-            model = _smart.Settings.FindByok(EndpointName)?.ResolveEndpointModel(model);
+            model = byokProfile?.ResolveEndpointModel(model);
             if (model is null)
             {
                 Add(new NoticeItem { Text = $"Set a Flash or Pro model for {ProviderName} in Settings → AI & Providers before starting a chat.", Severity = NoticeSeverity.Error });
@@ -2205,6 +2206,14 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
         IAgentSession? starting = null;
         try
         {
+            ByokModelDetails? byokModel = null;
+            if (byokProfile is not null && model is not null)
+            {
+                var listed = await ProviderModelCatalog.Shared.ListAsync(byokProfile, cli: cliId);
+                var metadata = listed.Models.FirstOrDefault(entry => string.Equals(entry.Id, model, StringComparison.OrdinalIgnoreCase));
+                byokModel = ByokModelDetails.Resolve(byokProfile, model, metadata);
+            }
+
             var workingDirectory = ProjectPath;
             IReadOnlyList<McpServerSpec> mcpServers = _mcpSettings is null ? [] : await Task.Run(_mcpSettings.Servers);
             if (_mcpSettings is { } mcpSettings)
@@ -2251,6 +2260,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
             }
 
             Status.CliName = cliName;
+            Status.ConfigureByokModel(byokModel);
 
             var accountId = _smart.Settings.FindByok(EndpointName)?.AccountId;
             environment[IsCodexSession ? CodaleAccount.CodexVariable : CodaleAccount.ClaudeVariable] =
@@ -2262,7 +2272,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
                 WorkingDirectory = workingDirectory,
                 Executable = cliExecutable,
                 Model = model,
-                ContextWindow = IsCodexSession ? _endpointSettings?.ContextWindowFor(EndpointName, model) : null,
+                ContextWindow = IsCodexSession ? byokModel?.ConfiguredContextWindow : null,
                 Effort = effort,
                 PermissionMode = permissionMode,
                 McpServers = mcpServers,
@@ -2610,7 +2620,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
                     _sessionModel = init.Model;
                 }
                 _reportedEffort = init.Effort;
-                if (init.ContextWindow is int contextWindow && contextWindow > 0)
+                if (!Status.IsCustomProvider && init.ContextWindow is int contextWindow && contextWindow > 0)
                 {
                     Status.ContextWindow = contextWindow;
                 }
@@ -2841,10 +2851,12 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
 
                 // Codex reports the effective window for each request, which can change
                 // after a live model switch. Other CLIs only fill in a missing window.
-                if (usage.ContextWindow is > 0 and int reportedWindow &&
-                    (IsCodexSession || Status.ContextWindow <= 0))
+                if (usage.ContextWindow is > 0 and int reportedWindow)
                 {
-                    Status.ContextWindow = reportedWindow;
+                    if (Status.IsCustomProvider && IsCodexSession)
+                        Status.ApplyByokCodexContext(reportedWindow);
+                    else if (!Status.IsCustomProvider && (IsCodexSession || Status.ContextWindow <= 0))
+                        Status.ContextWindow = reportedWindow;
                 }
                 break;
 
@@ -2866,7 +2878,7 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
                 {
                     Status.Apply(last);
                 }
-                else if (turn.Usage is { } usage)
+                else if (!Status.IsCustomProvider && turn.Usage is { } usage)
                 {
                     // No message seen this turn; an inflated reading beats none.
                     Status.Apply(usage);
@@ -4759,7 +4771,8 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
             if (Status.IsCustomProvider)
             {
                 model = _smart.Settings.FindByok(EndpointName)?.ResolveEndpointModel(model);
-                if (model is null)
+                // The new model needs its own context limit and pricing at session start.
+                if (model is null || !string.Equals(model, _sessionModel, StringComparison.OrdinalIgnoreCase))
                 {
                     return false;
                 }
@@ -4775,10 +4788,6 @@ public sealed partial class ChatViewModel : ObservableObject, IAsyncDisposable, 
                 _liveEffort = effort;
                 _sessionModel = model ?? _sessionModel;
                 OnPropertyChanged(nameof(ModelDisplay));
-                if (_endpointSettings?.ContextWindowFor(EndpointName, model) is { } window && window > 0)
-                {
-                    Status.ContextWindow = window;
-                }
             }
 
             return applied;

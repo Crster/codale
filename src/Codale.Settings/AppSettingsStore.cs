@@ -446,8 +446,8 @@ public sealed class AppSettingsStore : IDisposable
         ApiKey = apiKey ?? p.ApiKey,
         FlashModel = p.FlashModel,
         ProModel = p.ProModel,
-        ModelContextWindows = p.ModelContextWindows is not null
-            ? new(p.ModelContextWindows, StringComparer.OrdinalIgnoreCase)
+        ModelOverrides = p.ModelOverrides is not null
+            ? new(p.ModelOverrides, StringComparer.OrdinalIgnoreCase)
             : new(StringComparer.OrdinalIgnoreCase),
     };
 

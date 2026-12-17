@@ -1019,7 +1019,7 @@
                                 Style="{StaticResource ShellIconButton}"
                                 Command="{x:Bind ViewModel.Git.PullCommand}"
                                 IsEnabled="{x:Bind ViewModel.Git.IsBusy, Mode=OneWay, Converter={StaticResource NotBool}}"
-                                ToolTipService.ToolTip="Pull (fast-forward)">
+                                ToolTipService.ToolTip="Pull changes from upstream">
                                 <FontIcon FontSize="12" Glyph="&#xE896;" />
                             </Button>
                             <!--  Stash: shelve the working changes, and pop them back later  -->
@@ -1138,33 +1138,6 @@
                         </StackPanel>
                         </Grid>
 
-                        <!--  git's own complaint when a write fails  -->
-                        <Border
-                            Grid.Row="1"
-                            Margin="2,0,2,6"
-                            Padding="10,6"
-                            Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
-                            CornerRadius="{StaticResource ControlCornerRadius}"
-                            Visibility="{x:Bind ViewModel.Git.ActionError, Mode=OneWay, Converter={StaticResource NullToVisibility}}">
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon
-                                    VerticalAlignment="Top"
-                                    Margin="0,2,0,0"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                                    Glyph="&#xEA39;" />
-                                <TextBlock
-                                    Grid.Column="1"
-                                    FontSize="11"
-                                    Text="{x:Bind ViewModel.Git.ActionError, Mode=OneWay}"
-                                    TextWrapping="Wrap" />
-                            </Grid>
-                        </Border>
-
                         <Border Grid.Row="1" Margin="2,0,2,6" Padding="10,6"
                                 CornerRadius="{StaticResource ControlCornerRadius}"
                                 Visibility="{x:Bind ViewModel.Git.IsGeneratingCommitMessage, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
@@ -1177,6 +1150,30 @@
                         <!--  Commit: a roomy multi-line message (first line is the subject);
                               Enter breaks lines, Ctrl+Enter commits  -->
                         <StackPanel Grid.Row="2" Margin="2,0,2,10" Spacing="6">
+                            <Border
+                                Padding="10,6"
+                                Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
+                                CornerRadius="{StaticResource ControlCornerRadius}"
+                                Visibility="{x:Bind ViewModel.Git.ActionError, Mode=OneWay, Converter={StaticResource NullToVisibility}}">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon
+                                        VerticalAlignment="Top"
+                                        Margin="0,2,0,0"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                        Glyph="&#xEA39;" />
+                                    <ScrollViewer Grid.Column="1" MaxHeight="100" VerticalScrollBarVisibility="Auto">
+                                        <TextBlock
+                                            FontSize="11"
+                                            Text="{x:Bind ViewModel.Git.ActionError, Mode=OneWay}"
+                                            TextWrapping="Wrap" />
+                                    </ScrollViewer>
+                                </Grid>
+                            </Border>
                             <Grid>
                                 <TextBox
                                     x:Name="CommitMessageBox"

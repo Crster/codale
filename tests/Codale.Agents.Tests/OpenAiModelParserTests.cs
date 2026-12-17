@@ -1,12 +1,14 @@
 using System.Text.Json;
 
+using Codale.Agents.Providers;
+using Codale.Core.Agents;
 using Codale.Core.Helper;
 
 namespace Codale.Agents.Tests;
 
 public sealed class OpenAiModelParserTests
 {
-    private static List<(string Id, int? ContextWindow)> Parse(string json)
+    private static List<ProviderModelMetadata> Parse(string json)
     {
         using var doc = JsonDocument.Parse(json);
         return OpenAiModelParser.ReadModels(doc.RootElement);
@@ -46,7 +48,7 @@ public sealed class OpenAiModelParserTests
     }
 
     [Fact]
-    public void Parses_models_envelope_with_max_tokens()
+    public void Ambiguous_max_tokens_does_not_define_context()
     {
         var models = Parse("""
         {
@@ -58,7 +60,7 @@ public sealed class OpenAiModelParserTests
 
         Assert.Single(models);
         Assert.Equal("anthropic/claude-3.5-sonnet", models[0].Id);
-        Assert.Equal(200000, models[0].ContextWindow);
+        Assert.Null(models[0].ContextWindow);
     }
 
     [Fact]
@@ -138,10 +140,10 @@ public sealed class OpenAiModelParserTests
         Assert.Equal(6, models.Count);
         Assert.Equal(1000, models.First(m => m.Id == "model-1").ContextWindow);
         Assert.Equal(2000, models.First(m => m.Id == "model-2").ContextWindow);
-        Assert.Equal(3000, models.First(m => m.Id == "model-3").ContextWindow);
+        Assert.Equal(4000, models.First(m => m.Id == "model-3").ContextWindow);
         Assert.Equal(4000, models.First(m => m.Id == "model-4").ContextWindow);
-        Assert.Equal(5000, models.First(m => m.Id == "model-5").ContextWindow);
-        Assert.Equal(6000, models.First(m => m.Id == "model-6").ContextWindow);
+        Assert.Null(models.First(m => m.Id == "model-5").ContextWindow);
+        Assert.Null(models.First(m => m.Id == "model-6").ContextWindow);
     }
 
     [Fact]
@@ -179,6 +181,57 @@ public sealed class OpenAiModelParserTests
         Assert.Single(models);
         Assert.Equal("ollama-model", models[0].Id);
         Assert.Equal(131072, models[0].ContextWindow);
+    }
+
+    [Fact]
+    public void Catalog_rates_are_per_token_and_cache_is_priced_separately()
+    {
+        var model = Assert.Single(Parse("""
+            {"data":[{"id":"example","pricing":{"prompt":"0.000002","completion":0.00001,
+                "input_cache_read":"2e-7","input_cache_write":"0.0000025"}}]}
+            """));
+
+        Assert.Equal(0.0002375m, model.Pricing!.Estimate(new UsageSnapshot
+        {
+            InputTokens = 40,
+            OutputTokens = 10,
+            CacheReadInputTokens = 100,
+            CacheCreationInputTokens = 15,
+        }));
+    }
+
+    [Theory]
+    [InlineData("""{"prompt":"0","completion":0}""", true)]
+    [InlineData("""{"prompt":"-1","completion":0}""", false)]
+    [InlineData("""{"prompt":"0.000002"}""", false)]
+    public void Complete_nonnegative_rates_include_free_models(string prices, bool hasPricing)
+    {
+        Assert.Equal(hasPricing, Assert.Single(Parse($$"""[{"id":"example","pricing":{{prices}}}]""")).Pricing is not null);
+    }
+
+    [Fact]
+    public void Model_details_prefer_overrides_then_endpoint_then_exact_model_reference()
+    {
+        var provider = new ByokProvider();
+        var model = "gpt-6.2-sol";
+        var reference = ByokModelDetails.Resolve(provider, model, null);
+        Assert.Null(reference.ConfiguredContextWindow);
+        Assert.Equal(1_050_000, reference.ReferenceContextWindow);
+        Assert.Equal(0.00000010m, reference.Pricing.CacheRead);
+
+        var listed = new ProviderModelMetadata(model, 128_000, new(0, 0));
+        var endpoint = ByokModelDetails.Resolve(provider, model, listed);
+        Assert.Equal(128_000, endpoint.ConfiguredContextWindow);
+        Assert.Equal(0, endpoint.Pricing.Input);
+
+        provider.ModelOverrides[model] = new(64_000, 1m, 4m);
+        var overridden = ByokModelDetails.Resolve(provider, model, listed);
+        Assert.Equal(64_000, overridden.ConfiguredContextWindow);
+        Assert.Equal(0.000004m, overridden.Pricing.Output);
+
+        var unknown = ByokModelDetails.Resolve(provider, "gpt-6.2-sol-compatible", null);
+        Assert.Null(unknown.ReferenceContextWindow);
+        Assert.Same(ModelTokenPricing.StandardEstimate, unknown.Pricing);
     }
 
     [Fact]

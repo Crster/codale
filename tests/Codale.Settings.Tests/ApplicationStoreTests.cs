@@ -1,3 +1,4 @@
+using Codale.Agents.Providers;
 using Codale.Db;
 using Codale.Workspace;
 
@@ -5,6 +6,26 @@ namespace Codale.Settings.Tests;
 
 public sealed class ApplicationStoreTests
 {
+    [Fact]
+    public void Byok_model_overrides_are_preserved_by_settings_copies_and_reloads()
+    {
+        var root = Directory.CreateTempSubdirectory("codale-byok-settings-");
+        try
+        {
+            var model = new ProviderModelOverride(128_000, 0m, 3.125m, 0.25m);
+            using (var settings = new AppSettingsStore(root.FullName))
+            {
+                settings.ByokProviders = [new() { Name = "Gateway", ModelOverrides = new() { ["model-one"] = model } }];
+                Assert.Equal(model, settings.FindByok("Gateway")!.OverrideFor("MODEL-ONE"));
+            }
+
+            using var reopened = new AppSettingsStore(root.FullName);
+            Assert.Equal(model, Assert.Single(reopened.ByokProviders).OverrideFor("model-one"));
+            Assert.Null(Assert.Single(reopened.ByokProviders).OverrideFor("model-two"));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public void An_idle_application_store_releases_its_lock_for_another_owner()
     {

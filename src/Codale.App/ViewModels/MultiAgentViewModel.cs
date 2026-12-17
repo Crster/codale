@@ -600,15 +600,24 @@ internal static class WorkforceProfile
         var choice = choices.FirstOrDefault(c => c.CliId == config.CliId && string.Equals(c.Name, config.Profile, StringComparison.OrdinalIgnoreCase));
         if (choice is not null) return choice;
         if (aliases.TryGetValue((config.CliId, config.Profile.ToLowerInvariant()), out var alias))
-            return alias with { Name = config.Profile };
+            return alias;
         return new(config.Profile, $"{CliName(config.CliId)}: Unavailable profile ({config.Profile})", "", config.CliId);
+    }
+
+    // A blank profile falls back to the sole configured account when no default login is known.
+    public static ByokProvider? ProviderFor(AppSettingsStore settings, string cli, string profile)
+    {
+        if (profile.Length > 0) return settings.FindByok(profile);
+        if (settings.AccountLabel(cli) != "Sign-in account") return null;
+
+        var accounts = settings.ByokProviders.Where(p => p.IsAccount && p.Supports(cli)).Take(2).ToArray();
+        return accounts is [var account] && account.AccountId.Length > 0 ? account : null;
     }
 
     public static bool CanUse(WorkforceAgentConfig config, ByokProvider? provider) =>
         config.CliId is "codex" or "claude" && (config.Profile.Length == 0 || provider?.Supports(config.CliId) == true);
 }
 
-/// <summary>Each role's effort, as the tab and Settings say it.</summary>
 /// <summary>
 /// The Multi Agent tab: a manager who talks to the human and a fixed team of specialists the manager calls on.
 /// Shows who is doing what and what each one said. Which CLI, account and model each agent runs with is
@@ -697,7 +706,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             return;
         }
 
-        var (choices, aliases) = _profiles.BuildChoices(includeDefaultAccount: true);
+        var (choices, aliases) = _profiles.BuildChoices(keepDefaultForMultipleAccounts: true);
         foreach (var item in Agents)
         {
             var config = saved.First(c => c.AgentId == item.Role.Id);
@@ -874,7 +883,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
         var wanted = new HashSet<string>();
         foreach (var agent in Agents.ToList())
         {
-            var provider = _settings.FindByok(agent.Profile);
+            var provider = WorkforceProfile.ProviderFor(_settings, agent.CliId, agent.Profile);
             if (!WorkforceProfile.CanUse(agent.ToConfig(), provider) || provider is { IsAccount: false }) continue;
             if (!wanted.Add(QuotaKey(agent))) continue;
             var home = CodaleAccount.ProfileHome(agent.CliId, provider?.AccountId);
@@ -1221,7 +1230,7 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             throw new WorkforceSessionBlockedException("Could not load the saved agent settings. Open Settings > Agents and try again.");
         }
 
-        var provider = _settings.FindByok(config.Profile);
+        var provider = WorkforceProfile.ProviderFor(_settings, config.CliId, config.Profile);
         if (!WorkforceProfile.CanUse(config, provider))
             throw new WorkforceSessionBlockedException($"{role.Name}'s saved CLI or account is unavailable. Choose its CLI and account in Settings > Agents.");
 
@@ -1252,7 +1261,6 @@ public sealed partial class MultiAgentViewModel : ObservableObject, IAsyncDispos
             WorkingDirectory = _projectPath,
             PromptSuggestions = role.IsManager && _settings.SuggestNextPrompt,
             Model = model,
-            Effort = role.Effort,
             Environment = environment,
             // Codale's tools the role needs (browser, desktop, phone), then the user's own MCP servers (asset generators,
             // data tools), which are part of each specialist's kit.

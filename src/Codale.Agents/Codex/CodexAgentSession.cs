@@ -49,8 +49,9 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
 
     private string? _threadId;
     private string? _currentTurnId;
-    private UsageSnapshot? _workforceSessionUsage;
-    private UsageSnapshot? _workforceTurnUsage;
+    private UsageSnapshot? _sessionUsageTotal;
+    private UsageSnapshot? _turnUsageTotal;
+    private bool TracksTurnUsage => _options.CustomProvider is not null || _options.WorkforceAccess != WorkforceSessionAccess.Default;
     private bool _turnHadUserInputRequest;
     private volatile string? _predictionSourceTurnId;
     private readonly CancellationTokenSource _predictionLifetime = new();
@@ -1320,7 +1321,7 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 return;
 
             case "turn/started":
-                _workforceTurnUsage = null;
+                _turnUsageTotal = null;
                 _predictionSourceTurnId = null;
                 _predictionTurn?.Cancel();
                 _currentTurnId = parameters.Prop("turn")?.Str("id") ?? parameters.Str("turnId") ?? _currentTurnId;
@@ -1348,26 +1349,28 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
                 // .total sums every call of the thread, the running count BYOK shows.
                 if (parameters.Prop("tokenUsage") is { } tokenUsage)
                 {
-                    if (_options.WorkforceAccess != WorkforceSessionAccess.Default &&
+                    if (TracksTurnUsage &&
                         tokenUsage.Prop("total") is { } totalUsage && ReadUsage(totalUsage) is { } cumulative)
                     {
-                        var previous = _workforceSessionUsage;
-                        var increment = previous is { } prior
+                        var increment = _sessionUsageTotal is { } prior
                             ? new UsageSnapshot
                             {
                                 InputTokens = Math.Max(0, cumulative.InputTokens - prior.InputTokens),
                                 CacheReadInputTokens = Math.Max(0, cumulative.CacheReadInputTokens - prior.CacheReadInputTokens),
+                                CacheCreationInputTokens = Math.Max(0, cumulative.CacheCreationInputTokens - prior.CacheCreationInputTokens),
                                 OutputTokens = Math.Max(0, cumulative.OutputTokens - prior.OutputTokens),
                             }
+                            : _options.ResumeSessionId is null ? cumulative
                             : tokenUsage.Prop("last") is { } first ? ReadUsage(first) ?? default : default;
-                        var accumulated = _workforceTurnUsage ?? default;
-                        _workforceTurnUsage = new UsageSnapshot
+                        var accumulated = _turnUsageTotal ?? default;
+                        _turnUsageTotal = new UsageSnapshot
                         {
                             InputTokens = accumulated.InputTokens + increment.InputTokens,
                             CacheReadInputTokens = accumulated.CacheReadInputTokens + increment.CacheReadInputTokens,
+                            CacheCreationInputTokens = accumulated.CacheCreationInputTokens + increment.CacheCreationInputTokens,
                             OutputTokens = accumulated.OutputTokens + increment.OutputTokens,
                         };
-                        _workforceSessionUsage = cumulative;
+                        _sessionUsageTotal = cumulative;
                     }
                     if (tokenUsage.Prop("last") is { } last && ReadUsage(last) is { } known)
                     {
@@ -1797,8 +1800,9 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
         };
 
         UsageSnapshot? usage = turn.Prop("usage") is { } rawUsage ? ReadUsage(rawUsage) : null;
+        usage ??= _turnUsageTotal;
         if (_options.WorkforceAccess != WorkforceSessionAccess.Default)
-            usage ??= _workforceTurnUsage ?? default(UsageSnapshot);
+            usage ??= default(UsageSnapshot);
         _currentTurnId = null;
         var errorText = turn.Prop("error") is { } error ? ReadErrorText(error) : null;
         if (_options.WorkforceAccess != WorkforceSessionAccess.Default && turn.Prop("error") is { } failed &&
@@ -1897,21 +1901,27 @@ public sealed partial class CodexAgentSession(CodexSessionOptions options) : IAg
     /// <summary>Reads codex usage figures, tolerating snake_case and camelCase field names.</summary>
     private static UsageSnapshot? ReadUsage(JsonElement usage)
     {
-        long Field(params string[] names) => names
-            .Select(name => usage.Prop(name))
+        static long? Field(JsonElement element, params string[] names) => names
+            .Select(name => element.Prop(name))
             .FirstOrDefault(value => value is { ValueKind: JsonValueKind.Number }) is { } number
-            && number.TryGetInt64(out var parsed) ? parsed : 0;
+            && number.TryGetInt64(out var parsed) ? parsed : null;
 
         // Codex counts cached tokens inside the input total (OpenAI style); the snapshot
         // keeps them apart, as ContextTokens adds the two back together.
-        var cached = Field("cached_input_tokens", "cachedInputTokens", "cacheReadInputTokens");
+        var details = usage.Prop("input_tokens_details") ?? default;
+        var input = Math.Max(0, Field(usage, "input_tokens", "inputTokens", "preTokens") ?? 0);
+        var cached = Field(usage, "cached_input_tokens", "cachedInputTokens", "cacheReadInputTokens")
+            ?? Field(details, "cached_tokens");
+        var cacheRead = Math.Clamp(cached ?? 0, 0, input);
+        var cacheWrite = Math.Clamp(Field(usage, "cacheCreationInputTokens", "cache_creation_input_tokens")
+            ?? Field(details, "cache_write_tokens") ?? 0, 0, input - cacheRead);
         var snapshot = new UsageSnapshot
         {
-            InputTokens = (int)Math.Max(0, Field("input_tokens", "inputTokens", "preTokens") - cached),
-            CacheReadInputTokens = (int)cached,
-            CacheUsageReported = new[] { "cached_input_tokens", "cachedInputTokens", "cacheReadInputTokens" }
-                .Any(name => usage.Prop(name) is { ValueKind: JsonValueKind.Number }),
-            OutputTokens = (int)Field("output_tokens", "outputTokens"),
+            InputTokens = (int)(input - cacheRead - cacheWrite),
+            CacheReadInputTokens = (int)cacheRead,
+            CacheCreationInputTokens = (int)cacheWrite,
+            CacheUsageReported = cached is not null || cacheWrite > 0,
+            OutputTokens = (int)(Field(usage, "output_tokens", "outputTokens") ?? 0),
         };
         return snapshot.TotalTokens == 0 ? null : snapshot;
     }

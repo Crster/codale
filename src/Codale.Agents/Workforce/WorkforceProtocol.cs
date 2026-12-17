@@ -7,9 +7,8 @@ namespace Codale.Agents.Workforce;
 /// A task the manager handed to a specialist. <paramref name="Writes"/> is a legacy attribute: it is read and kept on the record
 /// but changes nothing, since whether a task may change files is cleared per change, not set by the task.
 /// </summary>
-/// <param name="Effort">How hard the specialist thinks on this task (low, medium, high), as the manager set it, or null for the role's default.</param>
 /// <param name="Early">Its report comes back as soon as it is done, instead of together with the other tasks of the reply.</param>
-public sealed record WorkforceDelegation(string AgentId, string Task, bool Writes = false, string? Effort = null, bool Early = false)
+public sealed record WorkforceDelegation(string AgentId, string Task, bool Writes = false, bool Early = false)
 {
     /// <summary>The todo this task works on (the manager's own id for it), or null.</summary>
     public string? Todo { get; init; }
@@ -46,11 +45,11 @@ public sealed record WorkforceDelegation(string AgentId, string Task, bool Write
 
     // The lists are compared by what they hold, so two delegations that read the same are equal.
     public bool Equals(WorkforceDelegation? other) =>
-        other is not null && AgentId == other.AgentId && Task == other.Task && Writes == other.Writes && Effort == other.Effort &&
+        other is not null && AgentId == other.AgentId && Task == other.Task && Writes == other.Writes &&
         Early == other.Early && Todo == other.Todo && Consult == other.Consult && Label == other.Label && Explored == other.Explored && Explore == other.Explore && After.SequenceEqual(other.After) &&
         (Cleared is null ? other.Cleared is null : other.Cleared is not null && Cleared.SequenceEqual(other.Cleared));
 
-    public override int GetHashCode() => HashCode.Combine(AgentId, Task, Effort, Early, Todo, Label);
+    public override int GetHashCode() => HashCode.Combine(AgentId, Task, Writes, Early, Todo, Label);
 }
 
 /// <summary>The manager asks to stop a task by its number; <paramref name="AgentId"/> is the role it believes owns it (null when it did not say).</summary>
@@ -263,8 +262,8 @@ public static partial class WorkforceProtocol
             .Where(m => m.Text.Length > 0)
             .Select(m => (m.Attributes, m.Text, Consult: IsYes(m.Attributes.GetValueOrDefault("consult"))))
             .Select(m => new WorkforceDelegation((m.Attributes.GetValueOrDefault("to") ?? "").Trim().ToLowerInvariant(), m.Text,
-                IsYes(m.Attributes.GetValueOrDefault("writes")), EffortOf(m.Attributes.GetValueOrDefault("effort")),
-                IsYes(m.Attributes.GetValueOrDefault("early")))
+                Writes: IsYes(m.Attributes.GetValueOrDefault("writes")),
+                Early: IsYes(m.Attributes.GetValueOrDefault("early")))
             {
                 Todo = TodoId(m.Attributes.GetValueOrDefault("todo")),
                 Label = LabelOf(m.Attributes.GetValueOrDefault("id")),
@@ -410,13 +409,6 @@ public static partial class WorkforceProtocol
         (files.Count > 0 ? ", in " + string.Join(", ", files) : "") + ", without asking first. " +
         "If the work turns out to need other files, a larger change, or anything outside the project, stop and send a clearance request.\n\n";
 
-    /// <summary>The effort a delegate asks for; anything other than low, medium or high is null, which keeps the role's default.</summary>
-    private static string? EffortOf(string? value)
-    {
-        var effort = value?.Trim().ToLowerInvariant();
-        return effort is "low" or "medium" or "high" ? effort : null;
-    }
-
     /// <summary>A lesson is the project's unless the agent says it holds everywhere.</summary>
     private static WorkforceMemoryScope ScopeOf(string? scope) => scope?.Trim().ToLowerInvariant() switch
     {
@@ -491,12 +483,11 @@ public static partial class WorkforceProtocol
             Skip known discovery and unnecessary checks. Answer simple questions directly or with one focused lookup. One pass per step. Give a concrete failure one focused correction. If it recurs, report what is open and ask how to proceed.
 
             Delegation and dependencies
-            <delegate to="junior" id="impl" todo="export" effort="low">Implement export in src/Export.cs and verify it.</delegate>
-            <delegate to="tester" after="impl" todo="export" effort="low">Test the export contract and edge cases.</delegate>
+            <delegate to="junior" id="impl" todo="export">Implement export in src/Export.cs and verify it.</delegate>
+            <delegate to="tester" after="impl" todo="export">Test the export contract and edge cases.</delegate>
             - Close every delegation with </delegate>. The recipient belongs in the to attribute.
             - In every reply, start all independent work across free agents in [Team status]. Each agent runs one task at a time. Split only separable work; give each brief its owned files and which files to leave alone. Same-file work stays together or runs in sequence.
             - Use after="api,ui" for reply-local labels or existing task numbers. Dependents start when all inputs succeed and get the reports in their briefs. A failed or stopped input prevents them from starting. Wait for the report yourself if it determines what brief to send.
-            - Set effort="low|medium|high" by task. Low for clear edits, lookups and checks; medium for complex or risky changes, migrations or substantial tests; high only after medium fails. Defaults: low for juniors and tester, medium for senior, designer and devops.
             - Give each agent a short, self-contained brief: goal, known files, approved decisions, constraints, relevant quotes and observable checks. Specialists lack this conversation. Give developers outcomes and constraints, then let them implement.
             - Reports from a reply arrive together; early="true" returns one as soon as it finishes. Use explore="true" on a designer or senior task when it needs a junior's source findings first; omit it if the brief already has them.
             - Use <stop task="7" to="junior"/> or <steer task="7" to="junior">New instruction.</steer> with the exact task and role. Use them only for changed, cancelled or derailing work. Only running tasks can be steered. Never repeat an uncertain steer: read the report or stop and redelegate.

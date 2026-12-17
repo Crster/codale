@@ -37,7 +37,7 @@ public sealed class GitRepositoryIntegrationTests : IDisposable
 
     private readonly string _root = Directory.CreateTempSubdirectory("codale-git-").FullName;
 
-    private static void Git(string workingDirectory, string arguments)
+    private static string Git(string workingDirectory, string arguments)
     {
         var startInfo = new System.Diagnostics.ProcessStartInfo
         {
@@ -55,7 +55,122 @@ public sealed class GitRepositoryIntegrationTests : IDisposable
         }
 
         using var process = System.Diagnostics.Process.Start(startInfo)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"git {arguments} failed: {error.GetAwaiter().GetResult()}");
+        return output.GetAwaiter().GetResult().Trim();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pull_integrates_upstream_when_the_local_branch_is_behind_or_diverged(bool diverged)
+    {
+        var (local, other) = CreatePullRepositories();
+        var localHead = Git(local, "rev-parse HEAD");
+        if (diverged)
+        {
+            localHead = CommitFile(local, "local.txt", "local commit");
+        }
+
+        var upstreamHead = CommitFile(other, "incoming.txt", "incoming commit");
+        Git(other, "push");
+        var repo = new GitRepository(local);
+
+        var result = await repo.PullAsync();
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("incoming commit", File.ReadAllText(Path.Combine(local, "incoming.txt")));
+        var snapshot = await repo.GetSnapshotAsync();
+        Assert.Equal(0, snapshot.Branch.Behind);
+        Assert.Empty(snapshot.Changes);
+        if (diverged)
+        {
+            Assert.Equal(new[] { localHead, upstreamHead }, snapshot.Log[0].Parents);
+        }
+        else
+        {
+            Assert.Equal(upstreamHead, snapshot.Log[0].Sha);
+        }
+    }
+
+    [Fact]
+    public async Task Pull_reports_conflicts_and_leaves_the_merge_available_to_resolve()
+    {
+        var (local, other) = CreatePullRepositories();
+        var localHead = CommitFile(local, "shared.txt", "local edit");
+        var upstreamHead = CommitFile(other, "shared.txt", "incoming edit");
+        Git(other, "push");
+        var repo = new GitRepository(local);
+
+        var result = await repo.PullAsync();
+
+        Assert.False(result.Success);
+        Assert.Contains("shared.txt", result.Error);
+        Assert.Equal(localHead, Git(local, "rev-parse HEAD"));
+        Assert.Contains((await repo.GetSnapshotAsync()).Changes, change => change.Path == "shared.txt" && change.IsConflicted);
+
+        File.WriteAllText(Path.Combine(local, "shared.txt"), "resolved edit");
+        Assert.True((await repo.StageAsync("shared.txt")).Success);
+        Assert.True((await repo.CommitAsync("Resolve the merge")).Success);
+        var snapshot = await repo.GetSnapshotAsync();
+        Assert.Equal(new[] { localHead, upstreamHead }, snapshot.Log[0].Parents);
+        Assert.Empty(snapshot.Changes);
+    }
+
+    [Fact]
+    public async Task Pull_preserves_overlapping_uncommitted_changes_and_can_be_retried()
+    {
+        var (local, other) = CreatePullRepositories();
+        var path = Path.Combine(local, "shared.txt");
+        File.WriteAllText(path, "staged edit");
+        Git(local, "add shared.txt");
+        File.WriteAllText(path, "working edit");
+        var localHead = Git(local, "rev-parse HEAD");
+        var upstreamHead = CommitFile(other, "shared.txt", "incoming edit");
+        Git(other, "push");
+        var repo = new GitRepository(local);
+
+        var result = await repo.PullAsync();
+
+        Assert.False(result.Success);
+        Assert.Contains("shared.txt", result.Error);
+        Assert.Equal(localHead, Git(local, "rev-parse HEAD"));
+        Assert.Equal("staged edit", Git(local, "show :shared.txt"));
+        Assert.Equal("working edit", File.ReadAllText(path));
+
+        Assert.True((await repo.StashPushAsync("Local edits")).Success);
+        var retry = await repo.PullAsync();
+        Assert.True(retry.Success, retry.Error);
+        Assert.Equal(upstreamHead, Git(local, "rev-parse HEAD"));
+        Assert.Single(await repo.GetStashesAsync());
+    }
+
+    private (string Local, string Other) CreatePullRepositories()
+    {
+        Git(_root, "init --bare -b main upstream.git");
+        Git(_root, "clone upstream.git local");
+        var local = Path.Combine(_root, "local");
+        Git(local, "config user.email codale@example.test");
+        Git(local, "config user.name Codale");
+        Git(local, "config pull.ff only");
+        CommitFile(local, "shared.txt", "base");
+        Git(local, "push -u origin main");
+
+        Git(_root, "clone upstream.git other");
+        var other = Path.Combine(_root, "other");
+        Git(other, "config user.email codale@example.test");
+        Git(other, "config user.name Codale");
+        return (local, other);
+    }
+
+    private static string CommitFile(string directory, string path, string contents)
+    {
+        File.WriteAllText(Path.Combine(directory, path), contents);
+        Git(directory, $"add -- {path}");
+        Git(directory, "commit -m Change");
+        return Git(directory, "rev-parse HEAD");
     }
 
     [Fact]

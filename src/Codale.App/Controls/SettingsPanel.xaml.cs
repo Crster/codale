@@ -705,6 +705,7 @@ public sealed partial class SettingsPanel : UserControl
             }
             SaveProviders();
             BuildProviderEditors();
+            if (TabNavAgents.IsChecked == true && _workforce is not null) RefreshAgents();
         }
         finally { _refreshingAccounts = false; }
     }
@@ -836,10 +837,16 @@ public sealed partial class SettingsPanel : UserControl
 
         // Accounts and endpoints share model controls; their catalogues use their own credentials.
         var modelBoxes = new List<AutoSuggestBox>();
+        Action? refreshOverrides = null;
 
         AutoSuggestBox ModelField(string label, string placeholder, string value, Action<string> apply)
         {
-            var box = CreateModelBox(label, placeholder, value, v => { apply(v); SaveProviders(); });
+            var box = CreateModelBox(label, placeholder, value, v =>
+            {
+                apply(v);
+                SaveProviders();
+                refreshOverrides?.Invoke();
+            });
             box.GotFocus += async (_, _) => await LoadModelsAsync(provider, modelBoxes);
             panel.Children.Add(box);
             modelBoxes.Add(box);
@@ -848,6 +855,14 @@ public sealed partial class SettingsPanel : UserControl
 
         ModelField("Flash model", provider.IsAccount ? "CLI default" : "Select or enter a model ID", provider.FlashModel, v => provider.FlashModel = v);
         ModelField("Pro model", "Flash model when blank", provider.ProModel, v => provider.ProModel = v);
+
+        if (!provider.IsAccount)
+        {
+            var (editor, refresh) = CreateModelOverridesEditor(provider);
+            panel.Children.Add(editor);
+            refreshOverrides = refresh;
+            refresh();
+        }
 
         if (accountStatus is not null)
         {
@@ -1009,18 +1024,84 @@ public sealed partial class SettingsPanel : UserControl
 
         var models = listed.Models;
         SetModelStatus(boxes, null);
-        provider.ModelContextWindows ??= [with(StringComparer.OrdinalIgnoreCase)];
-        foreach (var (id, contextWindow) in models)
-        {
-            if (contextWindow is int window && window > 0)
-            {
-                provider.ModelContextWindows[id] = window;
-            }
-        }
         var ids = models.Select(model => model.Id).ToList();
-        SaveProviders();
 
         foreach (var box in boxes) box.ItemsSource = ids;
+    }
+
+    private (Expander Editor, Action Refresh) CreateModelOverridesEditor(ByokProvider provider)
+    {
+        var models = new ComboBox { Header = "Model", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var context = new NumberBox { Header = "Context window (tokens)", PlaceholderText = "Automatic", Minimum = 1, Maximum = int.MaxValue };
+        static NumberBox RateField(string header, string placeholder) =>
+            new()
+            {
+                Header = header,
+                PlaceholderText = placeholder,
+                Minimum = 0,
+                Maximum = 1_000_000,
+                NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter { FractionDigits = 6 },
+            };
+        var input = RateField("Input USD per 1M tokens", "Automatic");
+        var output = RateField("Output USD per 1M tokens", "Automatic");
+        var cacheRead = RateField("Cache read USD per 1M tokens", "Input rate");
+        var cacheWrite = RateField("Cache write USD per 1M tokens", "Input rate");
+        var fields = new StackPanel { Spacing = 8 };
+        NumberBox[] numbers = [context, input, output, cacheRead, cacheWrite];
+        fields.Children.Add(models);
+        foreach (var number in numbers) fields.Children.Add(number);
+        fields.Children.Add(new TextBlock
+        {
+            Text = "Enter input and output rates to use your own prices. Changes apply when a session starts.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var editor = new Expander { Header = "Model limits and pricing", Content = fields, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var filling = false;
+
+        void ReadValues()
+        {
+            var id = models.SelectedItem as string;
+            var saved = provider.OverrideFor(id);
+            foreach (var number in numbers) number.IsEnabled = id is not null;
+            context.Value = saved?.ContextWindow is int window ? window : double.NaN;
+            input.Value = (double?)saved?.InputUsdPerMillion ?? double.NaN;
+            output.Value = (double?)saved?.OutputUsdPerMillion ?? double.NaN;
+            cacheRead.Value = (double?)saved?.CacheReadUsdPerMillion ?? double.NaN;
+            cacheWrite.Value = (double?)saved?.CacheWriteUsdPerMillion ?? double.NaN;
+        }
+
+        static decimal? ReadRate(NumberBox field) => double.IsNaN(field.Value) ? null : (decimal)field.Value;
+
+        void SaveValues(NumberBox sender, NumberBoxValueChangedEventArgs args)
+        {
+            if (filling || models.SelectedItem is not string id) return;
+            var values = new ProviderModelOverride(
+                double.IsNaN(context.Value) ? null : (int)Math.Round(context.Value),
+                ReadRate(input), ReadRate(output), ReadRate(cacheRead), ReadRate(cacheWrite));
+            if (values == new ProviderModelOverride()) provider.ModelOverrides.Remove(id);
+            else provider.ModelOverrides[id] = values;
+            SaveProviders();
+        }
+
+        models.SelectionChanged += (_, _) =>
+        {
+            if (filling) return;
+            filling = true;
+            ReadValues();
+            filling = false;
+        };
+        foreach (var number in numbers) number.ValueChanged += SaveValues;
+        return (editor, () =>
+        {
+            var previous = models.SelectedItem as string;
+            var choices = new[] { provider.FlashModel.Trim(), provider.ProModel.Trim() }
+                .Where(model => model.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            filling = true;
+            models.ItemsSource = choices;
+            models.SelectedItem = choices.FirstOrDefault(model => string.Equals(model, previous, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+            ReadValues();
+            filling = false;
+        });
     }
 
     private void SaveProviders()

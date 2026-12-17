@@ -810,9 +810,28 @@ public sealed class GitRepository(string workingDirectory) : IGitRepository
                 ? RunWriteAsync(["push", "-u", "--end-of-options", "origin", branch], ct)
                 : Task.FromResult(InvalidRef);
 
-    /// <summary>Fast-forwards the current branch from its upstream.</summary>
-    public Task<GitWriteResult> PullAsync(CancellationToken ct = default) =>
-        RunWriteAsync(["pull", "--ff-only"], ct);
+    /// <summary>Fast-forwards from the upstream when possible and merges diverged branches.</summary>
+    public async Task<GitWriteResult> PullAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await RunWriteProcessAsync(
+                ["pull", "--no-rebase", "--ff", "--no-edit", "--no-autostash", "--quiet"], ct).ConfigureAwait(false);
+            if (result.Success)
+            {
+                return GitWriteResult.Ok;
+            }
+
+            // Git reports merge conflicts on stdout and other pull failures on stderr.
+            var error = string.Join("\n", new[] { result.StandardError.Trim(), result.StandardOutput.Trim() }
+                .Where(message => message.Length > 0));
+            return new GitWriteResult(false, error.Length > 0 ? error : "Git pull failed.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new GitWriteResult(false, "Git pull timed out. Check the repository status before retrying.");
+        }
+    }
 
     /// <summary>Turns the working directory into a new repository.</summary>
     public Task<GitWriteResult> InitAsync(CancellationToken ct = default) =>
@@ -827,14 +846,16 @@ public sealed class GitRepository(string workingDirectory) : IGitRepository
 
     private async Task<GitWriteResult> RunWriteAsync(string[] arguments, CancellationToken ct)
     {
-        var result = await GitProcess.RunAsync(
-            _workingDirectory, arguments, readOnly: false, GitProcess.WriteTimeout, ct).ConfigureAwait(false);
+        var result = await RunWriteProcessAsync(arguments, ct).ConfigureAwait(false);
 
         // git puts the useful explanation on stderr; trim it to one line for the panel.
         return result.Success
             ? GitWriteResult.Ok
             : new GitWriteResult(false, FirstLine(result.StandardError) is { Length: > 0 } error ? error : "git failed.");
     }
+
+    private Task<GitResult> RunWriteProcessAsync(string[] arguments, CancellationToken ct) =>
+        GitProcess.RunAsync(_workingDirectory, arguments, readOnly: false, GitProcess.WriteTimeout, ct);
 
     private static string FirstLine(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";

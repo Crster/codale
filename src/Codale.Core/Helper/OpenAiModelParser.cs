@@ -1,6 +1,20 @@
+using System.Globalization;
 using System.Text.Json;
+using Codale.Core.Agents;
 
 namespace Codale.Core.Helper;
+
+public sealed record ProviderModelMetadata(string Id, int? ContextWindow, ModelTokenPricing? Pricing = null);
+
+/// <summary>Published USD rates per token.</summary>
+public sealed record ModelTokenPricing(decimal Input, decimal Output, decimal? CacheRead = null, decimal? CacheWrite = null)
+{
+    public static ModelTokenPricing StandardEstimate { get; } = new(2m / 1_000_000m, 10m / 1_000_000m);
+
+    public decimal Estimate(UsageSnapshot usage) =>
+        usage.InputTokens * Input + usage.OutputTokens * Output +
+        usage.CacheReadInputTokens * (CacheRead ?? Input) + usage.CacheCreationInputTokens * (CacheWrite ?? Input);
+}
 
 /// <summary>
 /// Parses model lists from OpenAI-compatible and Anthropic-compatible /models endpoints,
@@ -14,17 +28,16 @@ public static class OpenAiModelParser
     [
         "context_length",
         "context_window",
-        "max_tokens",
+        "contextWindow",
+        "max_model_len",
         "max_input_tokens",
-        "max_completion_tokens",
-        "max_output_tokens",
     ];
 
     /// <summary>
     /// Models from an OpenAI-style list, including context metadata when the endpoint publishes it.
     /// Supports envelopes (data, models, result, data.data) or a bare array.
     /// </summary>
-    public static List<(string Id, int? ContextWindow)> ReadModels(JsonElement root)
+    public static List<ProviderModelMetadata> ReadModels(JsonElement root)
     {
         static JsonElement? FindArray(JsonElement e, int depth = 0)
         {
@@ -54,12 +67,12 @@ public static class OpenAiModelParser
             return [];
         }
 
-        static (string Id, int? ContextWindow) Model(JsonElement model)
+        static ProviderModelMetadata Model(JsonElement model)
         {
             if (model.ValueKind == JsonValueKind.String)
             {
                 var str = model.GetString()?.Trim() ?? "";
-                return (str, null);
+                return new(str, null);
             }
 
             string id = "";
@@ -91,7 +104,7 @@ public static class OpenAiModelParser
                     }
 
                     if (value.ValueKind == JsonValueKind.String &&
-                        int.TryParse(value.GetString(), out var strParsed) && strParsed > 0)
+                        int.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var strParsed) && strParsed > 0)
                     {
                         window = strParsed;
                         break;
@@ -99,7 +112,7 @@ public static class OpenAiModelParser
                 }
             }
 
-            return (id, window);
+            return new(id, window, ReadPricing(model));
         }
 
         return [.. array
@@ -109,5 +122,28 @@ public static class OpenAiModelParser
             .GroupBy(model => model.Id, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .OrderBy(model => model.Id, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    private static ModelTokenPricing? ReadPricing(JsonElement model)
+    {
+        if (model.ValueKind != JsonValueKind.Object || !model.TryGetProperty("pricing", out var rates)
+            || rates.ValueKind != JsonValueKind.Object)
+            return null;
+
+        return ReadRate(rates, "prompt") is { } input && ReadRate(rates, "completion") is { } output
+            ? new(input, output, ReadRate(rates, "input_cache_read"), ReadRate(rates, "input_cache_write"))
+            : null;
+    }
+
+    private static decimal? ReadRate(JsonElement rates, string key)
+    {
+        if (!rates.TryGetProperty(key, out var rate)) return null;
+        var amount = rate.ValueKind switch
+        {
+            JsonValueKind.Number when rate.TryGetDecimal(out var number) => number,
+            JsonValueKind.String when decimal.TryParse(rate.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) => value,
+            _ => -1,
+        };
+        return amount >= 0 && amount <= decimal.MaxValue / (4m * int.MaxValue) ? amount : null;
     }
 }

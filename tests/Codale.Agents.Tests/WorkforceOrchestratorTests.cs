@@ -1338,27 +1338,30 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public void A_delegation_can_set_an_effort_and_a_bad_value_keeps_the_default()
+    public void Legacy_effort_attributes_are_ignored()
     {
         var reply = WorkforceProtocol.Parse(
-            "<delegate to=\"junior\" effort=\"high\">Refactor.</delegate>" +
-            "<delegate to=\"junior\" effort=\"max\">Unknown level.</delegate>" +
-            "<delegate to=\"junior\" effort=' Medium '>Ordinary change.</delegate>" +
-            "<delegate to=\"junior\">No level.</delegate>");
-        Assert.Equal(
-            [new("junior", "Refactor.", Effort: "high"), new("junior", "Unknown level."), new("junior", "Ordinary change.", Effort: "medium"), new("junior", "No level.")],
-            reply.Delegations);
+            "<delegate to=\"junior\" effort=\"high\" early=\"true\">Refactor.</delegate>" +
+            "<delegate to=\"designer\" effort=\"low\">Review.</delegate>");
+        Assert.Equal([new("junior", "Refactor.", Early: true), new("designer", "Review.")], reply.Delegations);
     }
 
     [Fact]
-    public async Task Every_specialist_runs_each_task_at_the_effort_the_manager_set_or_its_own_default()
+    public async Task Every_role_uses_fixed_effort_across_tasks()
     {
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
-            "manager" when prompt.Contains("[Message from the human]\nBuild it") =>
-                "<delegate to=\"senior\" explored=\"true\" effort=\"low\">Review it.</delegate><delegate to=\"junior\" effort=\"high\">Build it.</delegate>",
             "manager" when prompt.Contains("[Message from the human]\nBuild again") =>
-                "<delegate to=\"senior\" explored=\"true\">Plan it.</delegate><delegate to=\"junior2\" effort=\"medium\">Build again.</delegate>",
+                "<delegate to=\"senior\" effort=\"medium\">Review it again.</delegate>",
+            "manager" when prompt.Contains("[Message from the human]\nBuild it") =>
+                """
+                <delegate to="senior" effort="high">Review it.</delegate>
+                <delegate to="junior" effort="high">Build it.</delegate>
+                <delegate to="junior2" effort="medium">Write the docs.</delegate>
+                <delegate to="designer" effort="low">Review the UI.</delegate>
+                <delegate to="tester" effort="high">Test it.</delegate>
+                <delegate to="devops" effort="low">Check the deployment.</delegate>
+                """,
             "manager" => "Done.",
             _ => "Result: " + role + " finished.",
         });
@@ -1367,15 +1370,22 @@ public sealed class WorkforceOrchestratorTests
         await team.SendAsync("Build it");
         await team.SendAsync("Build again");
 
-        // Once the team is idle the senior's CLI ends, so each job starts its own session: one at the manager's level and one at its default.
-        // The factory keeps its sessions in a bag, so the levels are compared sorted.
-        var levels = factory.Sessions.Where(s => s.Role == "senior").Select(s => s.SpawnEffort).Order().ToList();
-        Assert.Equal(["low", "medium"], levels);
-        // The juniors take the manager's effort too.
-        Assert.Equal("high", factory.Sessions.First(s => s.Role == "junior").SpawnEffort);
-        Assert.Equal("medium", factory.Sessions.First(s => s.Role == "junior2").SpawnEffort);
-        // The manager runs on medium.
-        Assert.All(factory.Sessions.Where(s => s.Role == "manager"), s => Assert.Equal("medium", s.SpawnEffort));
+        (string Role, string Effort)[] expected =
+        [
+            ("manager", "medium"), ("senior", "low"), ("junior", "low"), ("junior2", "low"),
+            ("designer", "medium"), ("tester", "low"), ("devops", "medium"),
+        ];
+        Assert.Equal(2, factory.Sessions.Count(s => s.Role == "senior"));
+        foreach (var (role, effort) in expected)
+        {
+            var sessions = factory.Sessions.Where(s => s.Role == role).ToArray();
+            Assert.NotEmpty(sessions);
+            Assert.All(sessions, session =>
+            {
+                Assert.Equal(effort, session.SpawnEffort);
+                Assert.Empty(session.EffortSwitches);
+            });
+        }
     }
 
     [Fact]
@@ -1384,8 +1394,8 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]\nPlan it") =>
-                "<delegate to=\"senior\" effort=\"medium\" explore=\"true\">Plan the cache in src/Cache.cs.</delegate>" +
-                "<delegate to=\"designer\" effort=\"low\" explore=\"true\">Restyle the card in Card.xaml.</delegate>",
+                "<delegate to=\"senior\" explore=\"true\">Plan the cache in src/Cache.cs.</delegate>" +
+                "<delegate to=\"designer\" explore=\"true\">Restyle the card in Card.xaml.</delegate>",
             "manager" when prompt.Contains("[Message from the human]\nReview it") =>
                 "<delegate to=\"senior\">Review this diff: ...</delegate>",
             "manager" => "Done.",
@@ -1415,9 +1425,6 @@ public sealed class WorkforceOrchestratorTests
         Assert.DoesNotContain(manager, p => p.Contains("Found: src/Cache.cs") || p.Contains("from=\"junior"));
         Assert.Contains(manager, p => p.Contains("from=\"senior\"") && p.Contains("from=\"designer\""));
 
-        // Both heavy roles run at the effort the manager picked.
-        Assert.Equal("medium", factory.Sessions.First(s => s.Role == "senior").SpawnEffort);
-        Assert.Equal("low", factory.Sessions.First(s => s.Role == "designer").SpawnEffort);
 
         // Nothing explores unasked: an exploration costs a whole agent turn.
         var before = factory.Prompts("junior").Count + factory.Prompts("junior2").Count;
@@ -1432,7 +1439,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"senior\" effort=\"low\" id=\"q\" explore=\"true\">Where is the upload size limit set?</delegate>" +
+                "<delegate to=\"senior\" id=\"q\" explore=\"true\">Where is the upload size limit set?</delegate>" +
                 "<delegate to=\"junior2\" after=\"q\">Raise the limit the report names.</delegate>",
             "manager" => "Done.",
             "junior" or "junior2" when prompt.Contains("[Exploration for the Senior Developer]") =>
@@ -1458,7 +1465,7 @@ public sealed class WorkforceOrchestratorTests
         var factory = new ScriptedFactory((role, prompt) => role switch
         {
             "manager" when prompt.Contains("[Message from the human]") =>
-                "<delegate to=\"senior\" id=\"plan\" explored=\"true\" effort=\"low\">Read-only research: check the SDK v3 docs for upload chunk limits. Report the recommended chunk size and source link.</delegate>" +
+                "<delegate to=\"senior\" id=\"plan\" explored=\"true\">Read-only research: check the SDK v3 docs for upload chunk limits. Report the recommended chunk size and source link.</delegate>" +
                 "<delegate to=\"junior\" id=\"build\" after=\"plan\">Use the documented chunk size in src/Upload.cs. Keep the existing chunked upload contract.</delegate>" +
                 "<delegate to=\"tester\" after=\"plan,build\">Check large uploads.</delegate>",
             "manager" => "Done.",
@@ -1482,7 +1489,6 @@ public sealed class WorkforceOrchestratorTests
 
         var manager = WorkforceProtocol.ManagerInstructions("shop");
         Assert.Contains("goal, known files, approved decisions, constraints, relevant quotes and observable checks", manager);
-        Assert.Contains("low for juniors and tester, medium for senior, designer and devops", manager);
         Assert.Contains("Stay in your role and scope", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("senior")!, "shop"));
         Assert.Contains("Implement approved handoffs as given", WorkforceProtocol.SpecialistInstructions(WorkforceRole.Find("junior")!, "shop"));
     }
@@ -1650,13 +1656,11 @@ public sealed class WorkforceOrchestratorTests
     }
 
     [Fact]
-    public void The_manager_dials_every_specialists_effort_and_runs_on_medium()
+    public void Manager_instructions_leave_effort_to_the_role()
     {
         Assert.Equal("medium", WorkforceRole.Manager.Effort);
         var manager = WorkforceProtocol.ManagerInstructions("shop");
-        Assert.Contains("Set effort=\"low|medium|high\" by task", manager);
-        Assert.Contains("Low for clear edits, lookups and checks; medium for complex or risky changes", manager);
-        Assert.Equal("medium", WorkforceProtocol.Parse("<delegate to=\"junior\" effort=\"medium\">Build.</delegate>").Delegations.Single().Effort);
+        Assert.DoesNotContain("effort=", manager);
         Assert.True(WorkforceProtocol.Parse("<delegate to=\"designer\" explored=\"yes\">Look.</delegate>").Delegations.Single().Explored);
         Assert.True(WorkforceProtocol.Parse("<delegate to=\"designer\" explore=\"yes\">Look.</delegate>").Delegations.Single().Explore);
         Assert.False(WorkforceProtocol.Parse("<delegate to=\"designer\" explored=\"yes\">Look.</delegate>").Delegations.Single().Explore);

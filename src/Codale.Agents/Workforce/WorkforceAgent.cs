@@ -23,9 +23,7 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     private readonly Lock _suggestionGate = new();
     private (CancellationTokenSource Cancellation, Task Reader)? _suggestionReader;
 
-    /// <summary>The model and effort the live session runs with.</summary>
     private string? _sessionModel;
-    private string? _sessionEffort;
 
     public WorkforceRole Role { get; } = role;
 
@@ -47,17 +45,14 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
     /// </summary>
     public event Action<int, string, string?>? Blocked;
 
-    /// <summary>
-    /// Runs one turn to its end. A cancelled turn stops the CLI and throws.
-    /// <paramref name="effortOverride"/> sets this turn's effort; null keeps the role's.
-    /// </summary>
+    /// <summary>Runs one turn to its end. A cancelled turn stops the CLI and throws.</summary>
     public async Task<WorkforceTurn> RunAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments = null, bool mayWrite = false,
-        string? effortOverride = null, int taskId = 0, Action<string>? suggestPrompt = null)
+        int taskId = 0, Action<string>? suggestPrompt = null)
     {
         Volatile.Write(ref _activeTask, taskId);
         try
         {
-            return await RunTurnAsync(prompt, ct, attachments, effortOverride, suggestPrompt);
+            return await RunTurnAsync(prompt, ct, attachments, suggestPrompt);
         }
         finally
         {
@@ -98,10 +93,9 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
         "Agent,Task,Workflow,ListAgents,SendMessage,ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings,ShareOnboardingGuide";
 
     private async Task<WorkforceTurn> RunTurnAsync(string prompt, CancellationToken ct, IReadOnlyList<TurnAttachment>? attachments,
-        string? effortOverride, Action<string>? suggestPrompt)
+        Action<string>? suggestPrompt)
     {
         await StopSuggestionReaderAsync();
-        var effort = effortOverride ?? Role.Effort;
         for (var attempt = 0; ; attempt++)
         {
             var resumed = false;
@@ -117,13 +111,6 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     promptSuggestions != _sessionPromptSuggestions))
                     await ReleaseAsync();
 
-                if (_session is { } live && _sessionEffort != effort)
-                {
-                    // Switched live when the CLI can; otherwise the session restarts and resumes the same conversation.
-                    if (await live.TrySetModelEffortAsync(_sessionModel, effort, ct)) _sessionEffort = effort;
-                    else await ReleaseAsync();
-                }
-
                 if (_session is null)
                 {
                     if (key != _sessionKey) _resumeId = null;
@@ -132,11 +119,10 @@ public sealed class WorkforceAgent(WorkforceRole role, IAgentSessionFactory fact
                     Activity?.Invoke("Starting " + (request.CliId == "codex" ? "Codex" : "Claude"));
                     _sessionModel = request.Model;
                     _sessionCli = request.CliId;
-                    _sessionEffort = effort;
                     _sessionPromptSuggestions = promptSuggestions;
                     _session = factory.Create(request with
                     {
-                        Effort = effort,
+                        Effort = Role.Effort,
                         CodexWebSearch = Role.IsManager ? "disabled" : "live",
                         ResumeSessionId = _resumeId,
                         ClaudeSessionId = _resumeId is null ? Guid.NewGuid() : null,
